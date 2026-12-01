@@ -134,6 +134,23 @@ pub const RW_LANE_BYTES: usize = RW_LANE_SECTORS as usize * 512;
 pub const RW_LANE_WORDS: usize = RW_LANE_BYTES / 4;
 /// 数据车道 LBA 锚（试验盘 8192 扇区中段——远离 0 号引导域，回环幂等）。
 pub const RW_LANE_LBA: u64 = 1000;
+/// ATA 命令：FLUSH CACHE EXT（LBA48 冲刷车道——无数据段命令）。
+pub const ATA_FLUSH_CACHE_EXT: u8 = 0xEA;
+/// ATA 命令：FLUSH CACHE（LBA28 冲刷域——语义核分道对账目）。
+pub const ATA_FLUSH_CACHE: u8 = 0xE7;
+/// multi-PRDT 分段车道 LBA 锚（2000 起——与 t181 单分段域 1000 错域零扰）。
+pub const RW_MPRD_LBA: u64 = 2000;
+/// 分段表容量（命令表 PRDT 8 目域——CMDH_PRDTL_MAX 同源）。
+pub const MPRD_SEGS: usize = 8;
+/// 分段字节表（8 目混合分段——4K/2K/1K/512B 逐目异宽，分段算术全谱域）。
+pub const MPRD_SEG_BYTES: [usize; MPRD_SEGS] = [4096, 2048, 1024, 512, 4096, 1024, 2048, 4096];
+/// multi-PRDT 总字节数（18944 B = 37 扇区——奇扇区数 count 拆分域；
+/// 字面量和——const 域 iter/sum 非稳定，运行时对账由 mprd_semantic (d) 承载）。
+pub const MPRD_BYTES: usize = 18_944;
+/// multi-PRDT 总扇区数（37——count 低位域单字节装）。
+pub const MPRD_SECTORS: u16 = (MPRD_BYTES / 512) as u16;
+/// multi-PRDT 总字数（u32 逐字对账粒度——跨段全局字序）。
+pub const MPRD_WORDS: usize = MPRD_BYTES / 4;
 /// 签名族：ATA 盘（PxSIG 金值）。
 pub const SIG_ATA: u32 = 0x0000_0101;
 /// 签名族：ATAPI 盘。
@@ -734,15 +751,25 @@ fn stop_lane(base: u64, preg: usize) {
     }
 }
 
+/// 数据域分段表目（PRDT 单目事实源——物理基址 + 字节数）。
+#[derive(Clone, Copy)]
+pub struct DmaSeg {
+    /// 物理基址（恒等映射域——alloc 单帧或帧内偏移）。
+    pub phys: u64,
+    /// 字节数（DBC 打包域 ≤ 4 MiB，扇区倍数域）。
+    pub bytes: u32,
+}
+
 /// 数据车道单命令执行（写/读共用——每命令单生命周期：停车道清窗 →
-/// 命令表重写〔命令头 + PRDT + CFIS〕→ PxIS 陈旧位全清 → FRE 先于
-/// ST〔上升沿 = HBA 命令表重映射单事实源域——t176 揭雷纪律〕→ CI
-/// slot0 击发 → DHRS/CI 清位有界轮询〔TFES 即时显形〕→ 收尾停车道）。
+/// 命令表重写〔命令头 + PRDT 分段表 + CFIS〕→ PxIS 陈旧位全清 → FRE
+/// 先于 ST〔上升沿 = HBA 命令表重映射单事实源域——t176 揭雷纪律〕→
+/// CI slot0 击发 → DHRS/CI 清位有界轮询〔TFES 即时显形〕→ 收尾停车
+/// 道）。`segs` 空表 = 无数据段命令（FLUSH CACHE EXT——PRDTL=0）。
 ///
 /// SAFETY: 前置——base 为 bring-up 成功映射的 ABAR 窗；preg 为在盘
-/// 端口组；clb/ct 为 bring-up 布点且已恒等映射的 DMA 帧；dbuf 为
-/// alloc 单帧（恒等映射域）。
-#[allow(clippy::too_many_arguments)] // 单命令车道全参域（车道戳/LBA48/数据域五随行）
+/// 端口组；clb/ct 为 bring-up 布点且已恒等映射的 DMA 帧；segs 物理
+/// 基址为恒等映射 DMA 域。
+#[allow(clippy::too_many_arguments)] // 单命令车道全参域（车道戳/LBA48/分段表六随行）
 fn issue_dma_cmd(
     base: u64,
     preg: usize,
@@ -751,22 +778,34 @@ fn issue_dma_cmd(
     cmd: u8,
     lba: u64,
     count: u16,
-    dbuf: u64,
+    segs: &[DmaSeg],
     is_write: bool,
 ) -> RwCmdReport {
+    // (0) 分段表界域守卫（PRDT 8 目容量域——CMDH_PRDTL_MAX 同源）。
+    if segs.len() > CMDH_PRDTL_MAX {
+        return RwCmdReport {
+            op: cmd,
+            ci_rb: 0,
+            done: false,
+            is_rb: 0,
+            tfd_rb: 0,
+        };
+    }
     // (1) 防御性停车道（入域清窗——前命令残态清零域）。
     stop_lane(base, preg);
-    // (2) 命令头 slot0 重写：旗标双字（W 分道 + PRDTL）+ status 零基线
-    //     + CTBA 64 位守恒重写（布点单事实源域）。
-    frame_wr32(clb, CLB_OFF, cmdh_flags_pack(is_write, 1));
+    // (2) 命令头 slot0 重写：旗标双字（W 分道 + PRDTL=分段数）+ status
+    //     零基线 + CTBA 64 位守恒重写（布点单事实源域）。
+    frame_wr32(clb, CLB_OFF, cmdh_flags_pack(is_write, segs.len() as u16));
     frame_wr32(clb, CLB_OFF + 4, 0);
     frame_wr64(clb, CLB_OFF + 8, ct);
     frame_wr32(clb, CLB_OFF + 16, 0);
-    // (3) PRDT slot0 @ ct+128：DBA = 数据帧 + DBC = bytes−1（I=0——
-    //     轮询域零中断依赖，IDENTIFY 同谱）。
-    let bytes = u32::from(count) * 512;
-    frame_wr64(ct, PRDT_BASE, dbuf);
-    frame_wr32(ct, PRDT_BASE + 12, (bytes - 1) & PRDT_DBC_MASK);
+    // (3) PRDT 分段表 @ ct+128：逐目 DBA + DBC=bytes−1（I=0——轮询域
+    //     零中断依赖，IDENTIFY 同谱；混合异宽分段逐目独立打包）。
+    for (i, s) in segs.iter().enumerate() {
+        let prdt_i = PRDT_BASE + PRDT_STRIDE * i;
+        frame_wr64(ct, prdt_i, s.phys);
+        frame_wr32(ct, prdt_i + 12, (s.bytes - 1) & PRDT_DBC_MASK);
+    }
     // (4) CFIS 五双字（LBA48 打包单事实源 + 控制域零基线——**ct 已是
     //     命令表基址（= pframe + CT_OFF），CFIS @ ct+0 起始域**。首割实
     //     录雷：偏移复用 CT_OFF → CFIS 落 ct+1280 越域（帧 2560 处），
@@ -835,7 +874,7 @@ pub fn rw_lane_roundtrip(frames: &FrameAllocator, lba: u64, count: u16) -> Optio
         frame_wr32(wbuf, i * 4, rw_lane_pattern(i, lba));
     }
     let first_w = frame_rd32(wbuf, 0);
-    // 写车道：WRITE DMA EXT (0x35)——W=1。
+    // 写车道：WRITE DMA EXT (0x35)——W=1（单分段表目）。
     let w = issue_dma_cmd(
         base,
         preg,
@@ -844,7 +883,10 @@ pub fn rw_lane_roundtrip(frames: &FrameAllocator, lba: u64, count: u16) -> Optio
         ATA_WRITE_DMA_EXT,
         lba,
         count,
-        wbuf,
+        &[DmaSeg {
+            phys: wbuf,
+            bytes: bytes as u32,
+        }],
         true,
     );
     // 读车道：READ DMA EXT (0x25)——W=0（回读独立帧）。
@@ -856,7 +898,10 @@ pub fn rw_lane_roundtrip(frames: &FrameAllocator, lba: u64, count: u16) -> Optio
         ATA_READ_DMA_EXT,
         lba,
         count,
-        rbuf,
+        &[DmaSeg {
+            phys: rbuf,
+            bytes: bytes as u32,
+        }],
         false,
     );
     let last_r = frame_rd32(rbuf, (words - 1) * 4);
@@ -922,4 +967,259 @@ pub fn rw_lane_semantic() -> bool {
     let dbc = (bytes - 1) & PRDT_DBC_MASK;
     let prdt_ok = (dbc & PRDT_DBC_MASK) + 1 == bytes && bytes <= PRDT_DBC_MASK + 1;
     lba_ok && w_ok && ops_ok && cnt_ok && anchor_ok && pat_ok && prdt_ok
+}
+
+// ---------------------------------------------------------------------------
+// multi-PRDT 分段车道 + FLUSH CACHE EXT（M58 批——笔107/笔108）
+// ---------------------------------------------------------------------------
+
+/// FLUSH CACHE EXT (0xEA) 真车道（笔108——无数据段命令域：PRDTL=0 +
+/// count=0，盘面缓存冲刷 + 完成判据）。前置：bring-up 成功。flush 先
+/// 于回读——持久化序判据（t183 电序：write→flush→read-back 对账）。
+pub fn flush_cache_ext() -> Option<RwCmdReport> {
+    let dev = STATE_LOCKED.lock().clone()?;
+    let base = dev.bar5;
+    let preg = port_base(dev.port);
+    let clb = u64::from(rd32(base, preg));
+    let ct = frame_rd64(clb, CLB_OFF + 8);
+    Some(issue_dma_cmd(
+        base,
+        preg,
+        clb,
+        ct,
+        ATA_FLUSH_CACHE_EXT,
+        0,
+        0,
+        &[],
+        false,
+    ))
+}
+
+/// 只读回读对账车道（t183 VERIFY 段——FLUSH 后盘面回读，与图样发生
+/// 器对账；写读分域——零写域，纯消费判据）。
+#[derive(Clone, Copy)]
+pub struct ReadBackReport {
+    /// 命令字节（0x25——车道戳）。
+    pub op: u8,
+    /// 完成判据。
+    pub done: bool,
+    /// 逐字对账失配数。
+    pub mismatches: u32,
+    /// 对账字数。
+    pub words: usize,
+    /// 读域首字取样。
+    pub first_r: u32,
+    /// 读域尾字取样。
+    pub last_r: u32,
+    /// PxIS 回读。
+    pub is_rb: u32,
+    /// PxTFD 回读。
+    pub tfd_rb: u32,
+}
+
+pub fn read_back_verify(frames: &FrameAllocator, lba: u64, count: u16) -> Option<ReadBackReport> {
+    let dev = STATE_LOCKED.lock().clone()?;
+    let bytes = usize::from(count) * 512;
+    if bytes == 0 || bytes > PRDT_DBC_MASK as usize + 1 {
+        return None;
+    }
+    let base = dev.bar5;
+    let preg = port_base(dev.port);
+    let clb = u64::from(rd32(base, preg));
+    let ct = frame_rd64(clb, CLB_OFF + 8);
+    let rbuf = frames.alloc()?;
+    let r = issue_dma_cmd(
+        base,
+        preg,
+        clb,
+        ct,
+        ATA_READ_DMA_EXT,
+        lba,
+        count,
+        &[DmaSeg {
+            phys: rbuf,
+            bytes: bytes as u32,
+        }],
+        false,
+    );
+    let words = bytes / 4;
+    let mut mismatches = 0u32;
+    for i in 0..words {
+        if frame_rd32(rbuf, i * 4) != rw_lane_pattern(i, lba) {
+            mismatches += 1;
+        }
+    }
+    Some(ReadBackReport {
+        op: r.op,
+        done: r.done,
+        mismatches,
+        words,
+        first_r: frame_rd32(rbuf, 0),
+        last_r: frame_rd32(rbuf, (words - 1) * 4),
+        is_rb: r.is_rb,
+        tfd_rb: r.tfd_rb,
+    })
+}
+
+/// multi-PRDT 分段车道回环（笔182 执行体——WRITE/READ DMA EXT 8 目混
+/// 合异宽分段 18.5 KiB 数据域全谱）。分段算术：逐目独立帧 + 跨段全局
+/// 字序图样（write 填充与 compare 对账单事实源）+ 写/读双份帧域隔离
+/// （8+8 帧零交叠）。回环幂等：同 LBA 同图样——重跑零扰。
+pub fn mprd_roundtrip(frames: &FrameAllocator, lba: u64) -> Option<MprdReport> {
+    let dev = STATE_LOCKED.lock().clone()?;
+    // 界域守卫：分段表容量 + 逐目单帧域 + 总扇区数 LBA48 界。
+    if MPRD_SEGS != CMDH_PRDTL_MAX || MPRD_SECTORS == 0 {
+        return None;
+    }
+    let base = dev.bar5;
+    let preg = port_base(dev.port);
+    let clb = u64::from(rd32(base, preg));
+    let ct = frame_rd64(clb, CLB_OFF + 8);
+    // 双份分段帧域：写域 8 帧 + 读域 8 帧（分域隔离零交叠）。
+    let mut wfr = [0u64; MPRD_SEGS];
+    let mut rfr = [0u64; MPRD_SEGS];
+    for i in 0..MPRD_SEGS {
+        wfr[i] = frames.alloc()?;
+        rfr[i] = frames.alloc()?;
+    }
+    // 图样填充（跨段全局字序——write 填充与 compare 同源发生器）。
+    let mut woff = 0u64;
+    for i in 0..MPRD_SEGS {
+        for k in 0..MPRD_SEG_BYTES[i] / 4 {
+            frame_wr32(wfr[i], k * 4, rw_lane_pattern((woff as usize) + k, lba));
+        }
+        woff += (MPRD_SEG_BYTES[i] / 4) as u64;
+    }
+    let first_w = frame_rd32(wfr[0], 0);
+    // 写车道：8 目分段 WRITE DMA EXT——W=1。
+    let mut wsegs = [DmaSeg { phys: 0, bytes: 0 }; MPRD_SEGS];
+    for i in 0..MPRD_SEGS {
+        wsegs[i] = DmaSeg {
+            phys: wfr[i],
+            bytes: MPRD_SEG_BYTES[i] as u32,
+        };
+    }
+    let w = issue_dma_cmd(
+        base,
+        preg,
+        clb,
+        ct,
+        ATA_WRITE_DMA_EXT,
+        lba,
+        MPRD_SECTORS,
+        &wsegs,
+        true,
+    );
+    // 读车道：8 目分段 READ DMA EXT——W=0（独立读域帧）。
+    let mut rsegs = [DmaSeg { phys: 0, bytes: 0 }; MPRD_SEGS];
+    for i in 0..MPRD_SEGS {
+        rsegs[i] = DmaSeg {
+            phys: rfr[i],
+            bytes: MPRD_SEG_BYTES[i] as u32,
+        };
+    }
+    let r = issue_dma_cmd(
+        base,
+        preg,
+        clb,
+        ct,
+        ATA_READ_DMA_EXT,
+        lba,
+        MPRD_SECTORS,
+        &rsegs,
+        false,
+    );
+    let last_seg = MPRD_SEGS - 1;
+    let last_r = frame_rd32(rfr[last_seg], (MPRD_SEG_BYTES[last_seg] / 4 - 1) * 4);
+    // 逐字对账（跨段全局字序——8 目逐段走查零失配判据）。
+    let mut mismatches = 0u32;
+    let mut roff = 0usize;
+    for i in 0..MPRD_SEGS {
+        for k in 0..MPRD_SEG_BYTES[i] / 4 {
+            if frame_rd32(rfr[i], k * 4) != rw_lane_pattern(roff + k, lba) {
+                mismatches += 1;
+            }
+        }
+        roff += MPRD_SEG_BYTES[i] / 4;
+    }
+    Some(MprdReport {
+        w,
+        r,
+        segs: MPRD_SEGS,
+        bytes: MPRD_BYTES,
+        words: MPRD_WORDS,
+        mismatches,
+        first_w,
+        last_r,
+    })
+}
+
+/// multi-PRDT 回环报告（t182 取证面——8 目分段全谱事实）。
+#[derive(Clone, Copy)]
+pub struct MprdReport {
+    /// WRITE DMA EXT 分段命令报告。
+    pub w: RwCmdReport,
+    /// READ DMA EXT 分段命令报告。
+    pub r: RwCmdReport,
+    /// 分段目数（8）。
+    pub segs: usize,
+    /// 总字节数（18944）。
+    pub bytes: usize,
+    /// 对账字数（4736）。
+    pub words: usize,
+    /// 逐字对账失配数（零 = 回环兑现）。
+    pub mismatches: u32,
+    /// 写域首段首字取样。
+    pub first_w: u32,
+    /// 读域尾段尾字取样。
+    pub last_r: u32,
+}
+
+/// multi-PRDT 分段语义核（t182 NEG 段执行体——纯函数零硬件依赖）。
+pub fn mprd_semantic() -> bool {
+    // (a) 分段表容量与总账：8 目 + 总字节/扇区/字数三账互洽。
+    let cap_ok = MPRD_SEGS == 8
+        && MPRD_BYTES == 18944
+        && MPRD_SECTORS == 37
+        && MPRD_WORDS == 4736
+        && MPRD_BYTES / 512 == MPRD_SECTORS as usize;
+    // (b) 命令头 PRDTL=8 打包回环 + W 位分道守恒。
+    let hw = cmdh_flags_pack(true, MPRD_SEGS as u16);
+    let hr = cmdh_flags_pack(false, MPRD_SEGS as u16);
+    let hdr_ok =
+        hw >> 16 == 8 && hr >> 16 == 8 && hw >> 6 & 1 == 1 && hr >> 6 & 1 == 0 && hw & 0x1F == 5;
+    // (c) 逐目 DBC 打包回环（混合异宽：4K/2K/1K/512B 四域）。
+    let dbc_ok = MPRD_SEG_BYTES.iter().all(|&b| {
+        let dbc = (b as u32 - 1) & PRDT_DBC_MASK;
+        (dbc & PRDT_DBC_MASK) + 1 == b as u32 && b <= 4096
+    });
+    // (d) 分段和账：逐目之和 = 总字节数（分段算术单事实源）。
+    let sum_ok = MPRD_SEG_BYTES.iter().sum::<usize>() == MPRD_BYTES;
+    // (e) count 拆分：37 = 0x25 → DW3 低字节 37 + 高字节 0（奇扇区数域）。
+    let d37 = lba48_cfis_pack(ATA_WRITE_DMA_EXT, RW_MPRD_LBA, MPRD_SECTORS);
+    let cnt_ok = d37[3] & 0xFF == 37 && d37[3] >> 8 & 0xFF == 0;
+    // (f) LBA 锚：2000 = 0x7D0 → DW1 byte0=0xD0/byte1=0x07。
+    let anchor_ok = d37[1] & 0xFF == 0xD0 && d37[1] >> 8 & 0xFF == 0x07;
+    cap_ok && hdr_ok && dbc_ok && sum_ok && cnt_ok && anchor_ok
+}
+
+/// FLUSH 车道语义核（t183 NEG 段执行体——纯函数零硬件依赖）。
+pub fn flush_semantic() -> bool {
+    // (a) 命令域分道：0xEA/0xE7 与读写车道三目互异（LBA48/LBA28 冲刷族）。
+    let ops_ok = ATA_FLUSH_CACHE_EXT == 0xEA
+        && ATA_FLUSH_CACHE == 0xE7
+        && ATA_FLUSH_CACHE_EXT != ATA_FLUSH_CACHE
+        && ATA_FLUSH_CACHE_EXT != ATA_READ_DMA_EXT
+        && ATA_FLUSH_CACHE_EXT != ATA_WRITE_DMA_EXT;
+    // (b) 无数据段命令头：PRDTL=0 + W=0（冲刷无数据域）+ CFL=5。
+    let hf = cmdh_flags_pack(false, 0);
+    let hdr_ok = hf >> 16 == 0 && hf >> 6 & 1 == 0 && hf & 0x1F == 5;
+    // (c) count=0 CFIS：冲刷命令扇区计数域零基线（LBA 域忽略——规范域）。
+    let d0 = lba48_cfis_pack(ATA_FLUSH_CACHE_EXT, 0, 0);
+    let cnt_ok = d0[3] & 0xFF == 0 && d0[3] >> 8 & 0xFF == 0;
+    // (d) 分段空表界域：PRDTL=0 合法域（无数据段 DMA——QEMU ide flush
+    //     不走 sglist，cmdh PRDTL=0 + CFL=5 纯寄存器命令域；容量域
+    //     守恒对账随行）。
+    let seg_ok = CMDH_PRDTL_MAX == 8 && MPRD_SEGS == CMDH_PRDTL_MAX;
+    ops_ok && hdr_ok && cnt_ok && seg_ok
 }

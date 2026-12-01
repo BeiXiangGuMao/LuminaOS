@@ -82,6 +82,12 @@ pub fn init_and_enable(log: &mut DualLog) -> u32 {
             usize::from(crate::ioapic::E1K_IRQ_VECTOR),
             ostd::interrupt::stub_addr(Stub::IrqE1k),
         );
+        // 向量 0x45：xHCI 中断面（M58-XHCIIRQ 笔109；PCI INTx LevelLow
+        // 路由交付域——门表先行惯例，电气源接线随 xhci 中断面 bring-up）
+        idt.set_raw(
+            usize::from(crate::ioapic::XHCI_IRQ_VECTOR),
+            ostd::interrupt::stub_addr(Stub::IrqXhci),
+        );
         let ok = idt.entry_points_to(32, timer_addr)
             && idt.entry_points_to(0, ostd::interrupt::stub_addr(Stub::FaultDe))
             && idt.entry_points_to(14, pf_rec_addr)

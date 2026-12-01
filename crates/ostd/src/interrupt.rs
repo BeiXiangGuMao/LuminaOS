@@ -225,6 +225,9 @@ pub enum Stub {
     /// 路由交付至 BSP LAPIC；LAPIC EOI 在桩主体内发，与 Irq1/Irq12 的
     /// PIC EOI 分域）。
     IrqE1k,
+    /// 向量 0x45（69）：xHCI 中断面（M58-XHCIIRQ 笔109——PCI INTx
+    /// LevelLow 路由交付域；与 IrqE1k 同谱分域，LAPIC EOI 桩主体内发）。
+    IrqXhci,
 }
 
 /// 桩符号地址（供 [`Idt::set_raw`] 注册）。
@@ -248,6 +251,7 @@ pub fn stub_addr(stub: Stub) -> u64 {
         fn isr_kbd();
         fn isr_aux();
         fn isr_e1k();
+        fn isr_xhci();
     }
     let f: unsafe extern "C" fn() = match stub {
         Stub::Timer => isr_timer,
@@ -266,6 +270,7 @@ pub fn stub_addr(stub: Stub) -> u64 {
         Stub::Irq1 => isr_kbd,
         Stub::Irq12 => isr_aux,
         Stub::IrqE1k => isr_e1k,
+        Stub::IrqXhci => isr_xhci,
     };
     f as usize as u64
 }
@@ -877,6 +882,36 @@ pub mod stubs {
         "    pop rax",
         "    pop rbp",
         "    iretq",
+        // ---- xHCI 中断桩（向量 0x45，M58-XHCIIRQ 笔109）----
+        // isr_e1k 同构：对称保存 caller-saved + rbp → 主体 → 对称恢复
+        // → iretq。IMAN 判读（IP 清位）与 LAPIC EOI 全在主体。
+        ".globl isr_xhci",
+        "isr_xhci:",
+        "    push rbp",
+        "    push rax",
+        "    push rcx",
+        "    push rdx",
+        "    push rsi",
+        "    push rdi",
+        "    push r8",
+        "    push r9",
+        "    push r10",
+        "    push r11",
+        "    mov rbp, rsp",
+        "    and rsp, -16",
+        "    call isr_xhci_body",
+        "    mov rsp, rbp",
+        "    pop r11",
+        "    pop r10",
+        "    pop r9",
+        "    pop r8",
+        "    pop rdi",
+        "    pop rsi",
+        "    pop rdx",
+        "    pop rcx",
+        "    pop rax",
+        "    pop rbp",
+        "    iretq",
     }
 
     /// 定时器钩子：返回 true 表示已填写 plan 并完成切换目标布置
@@ -1223,10 +1258,37 @@ pub mod stubs {
         }
     }
 
+    /// xHCI 钩子（M58-XHCIIRQ 笔109 中断面：IMAN 判读属内核 xhci 策略
+    /// 面——IP 清位与计数全在钩子，桩只管 EOI）。
+    static XHCI_HOOK: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+    /// 注册 xHCI 钩子（内核 xhci 中断面 bring-up 时调用；IMAN.IE 武装
+    /// 先于首次投递，钩子注册先于武装——窗口契约同 nic 先例）。
+    pub fn set_xhci_hook(hook: fn()) {
+        XHCI_HOOK.store(hook as usize, core::sync::atomic::Ordering::Release);
+    }
+
+    /// xHCI 主体（向量 0x45 = M58-XHCIIRQ 笔109 中断面）：转交钩子
+    /// （IMAN 读判 + IP 清位 + 计数全在内核策略面）→ LAPIC EOI（PCI
+    /// INTx 路由交付域——与 Irq1/Irq12 PIC EOI、IrqE1k 同谱分域）。
+    #[no_mangle]
+    extern "C" fn isr_xhci_body() {
+        let hook = XHCI_HOOK.load(core::sync::atomic::Ordering::Acquire);
+        if hook != 0 {
+            // SAFETY: 前置条件 —— 地址来自 set_xhci_hook 存入的 fn()。
+            // 并发 —— IOAPIC 路由单目标 BSP（LevelLow 电域单投递），
+            //         串行；钩子侧零共享态（volatile MMIO + 原子计数）。
+            let f: fn() = unsafe { core::mem::transmute(hook) };
+            f();
+        }
+        if crate::hw::lapic::access_ready() {
+            crate::hw::lapic::eoi();
+        }
+    }
+
     /// 可恢复 #PF 钩子（M5：按需分页；参数 = CR2 故障地址 + 错误码，
     /// 返回 true 表示已修复映射、桩将重执行故障指令）。
     static PF_REC_HOOK: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
-
     /// 注册可恢复 #PF 钩子（内核 VMM 初始化时调用；未注册时 #PF 保持
     /// 致命语义——与 M3/M4 行为严格一致）。
     pub fn set_pf_rec_hook(hook: fn(u64, u64) -> bool) {

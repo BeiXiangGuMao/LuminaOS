@@ -33,6 +33,7 @@
 //! 64 位寄存器域高低双字分离写（高位先行）；有界轮询全谱（复位/命令/
 //! 传输三域独立预算，fail-visible）。
 use core::ptr::{read_volatile, write_volatile};
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use ostd::mm::frame::FrameAllocator;
 use ostd::mm::page::{Entry, IdentityAccess, PageError, Walker};
@@ -263,6 +264,22 @@ pub const SET_IDLE_REQ: u8 = 0x0A;
 const RESET_BUDGET: u64 = 300;
 const CMD_BUDGET: u64 = 300;
 const XFER_BUDGET: u64 = 300;
+
+// ---------------------------------------------------------------------------
+// 中断面事实源（M58-XHCIIRQ 笔109——QEMU hcd-xhci.c 宏/语义实录）
+// ---------------------------------------------------------------------------
+
+/// PCI 中断 pin/line 寄存器偏移（0x3C：低 8 位 line / 次 8 位 pin）。
+const PCI_OFF_INTR: u8 = 0x3C;
+/// IMAN.IP（中断悬挂——写 1 清位；QEMU case 0x00 实录）。
+pub const IMAN_IP: u32 = 1;
+/// IMAN.IE（中断使能——三条件之二）。
+pub const IMAN_IE: u32 = 1 << 1;
+/// ERDP.EHB（Event Handler Busy——消费侧回写清位域；QEMU case 0x18：
+/// 客写 EHB=1 清器件侧 EHB + 消费指针≠产者指针时自动再断言）。
+pub const ERDP_EHB: u32 = 1 << 3;
+/// USBSTS.EINT（事件中断状态位——bit3；QEMU 宏实录）。
+pub const STS_EINT: u32 = 1 << 3;
 
 // ---------------------------------------------------------------------------
 // MMIO 访问原语（volatile 单拍；界内偏移——基址自 bring-up 登记面）
@@ -560,13 +577,19 @@ fn ev_pop(dev: &mut XhciDev) -> Option<(u32, u32, u32, u32, u64)> {
     let ep = (d3 >> EV_EP_SHIFT) & 0xFF;
     let slot = (d3 >> EV_SLOT_SHIFT) & 0xFF;
     let param = u64::from(d0) | (u64::from(d1) << 32);
-    // 出队推进 + ERDP 回写（消费域公告——64 位双字分离写）。
+    // 出队推进 + ERDP 回写（消费域公告——64 位双字分离写 + **EHB 位
+    // 置位**：QEMU case 0x18 实录——客写 EHB=1 清器件侧 EHB，后续事
+    // 件 raise 不再早退（丢通知窗竞态翻账）；IE=0 轮询域零扰）。
     dev.ev.idx += 1;
     if dev.ev.idx >= ER_N {
         dev.ev.idx = 0;
         dev.ev.expect ^= 1;
     }
-    wr64_split(dev.rt, RT_ERDP, dev.evr + (dev.ev.idx * TRB_BYTES) as u64);
+    wr64_split(
+        dev.rt,
+        RT_ERDP,
+        (dev.evr + (dev.ev.idx * TRB_BYTES) as u64) | u64::from(ERDP_EHB),
+    );
     Some((ty, cc, slot, ep, param))
 }
 
@@ -1120,4 +1143,143 @@ pub fn event_semantic() -> bool {
         && STS_CNR == 0x800
         && (CMD_RS & CMD_HCRST) == 0;
     dec_ok && lay_ok && op_ok && bits_ok && doorbell_semantic()
+}
+
+// ---------------------------------------------------------------------------
+// 中断面（M58-XHCIIRQ 笔109——PCI INTx LevelLow 路由 + IMAN/IMOD 武装
+// + 桩钩子计数：e1k 中断面同谱，通知/数据双车道分域）
+// ---------------------------------------------------------------------------
+
+/// xHCI 中断面 runtime 基址缓存（ISR 语境零锁域——STATE_LOCKED 死锁
+/// 域封禁：钩子注册先于武装置位，武装后恒非零）。
+static XHCI_RT_BASE: AtomicU64 = AtomicU64::new(0);
+/// IRQ 总送达计数（ISR 语境——IMAN.IP 判读域）。
+pub static XHCI_IRQ: AtomicU64 = AtomicU64::new(0);
+/// spurious 计数（IP=0 送达——零悬挂守卫域）。
+pub static XHCI_IRQ_SPUR: AtomicU64 = AtomicU64::new(0);
+
+/// IRQ 桩钩子（IOAPIC→LAPIC 交付域——ISR 语境）：IMAN 读判 → IP 写 1
+/// 清位（QEMU case 0x00 实录——写清即 INTx 电域解拉：xhci_intr_update
+/// level = IP∧IE∧INTE 重算域）→ 计数。零环访问零分配（通知/数据双车
+/// 道分域——环消费仍由主流程轮询车道承载，ISR 重入零风险）。
+fn xhci_irq_hook() {
+    let rt = XHCI_RT_BASE.load(Ordering::Acquire);
+    if rt == 0 {
+        return;
+    }
+    let iman = rd32(rt, RT_IMAN);
+    if iman & IMAN_IP != 0 {
+        // IP 写 1 清位 + IE 守恒（单写双效——QEMU case 0x00 域）。
+        wr32(rt, RT_IMAN, IMAN_IP | (iman & IMAN_IE));
+        XHCI_IRQ.fetch_add(1, Ordering::AcqRel);
+    } else {
+        XHCI_IRQ_SPUR.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+/// xHCI 中断面 bring-up 成果登记面（t184 断言面——M58-XHCIIRQ 笔109）。
+#[derive(Clone, Copy)]
+pub struct XhciIrqFace {
+    /// PCI 中断 pin（0x1 = INTA#）。
+    pub pin: u8,
+    /// PCI 中断 line（PIRQ 路由落点 ISA IRQ 号——SeaBIOS 装载事实源）。
+    pub line: u8,
+    /// IOAPIC 路由读回（(lo, hi) 双字——LevelLow 口径 vector/trigger/
+    /// polarity/dest 位域）。
+    pub entry: (u32, u32),
+    /// IMOD 读出（0 = 零调制即断言域）。
+    pub imod: u32,
+    /// USBCMD 读出（INTE bit2 武装判据——三条件之根）。
+    pub usbcmd: u32,
+    /// USBSTS 读出（EINT bit3 事件状态域）。
+    pub usbsts: u32,
+    /// IMAN 读出（IE bit1 武装 + IP 清位判据）。
+    pub iman: u32,
+}
+
+/// 中断面 bring-up（轮询数据面之上的通知车道）：IOAPIC probe（幂等）
+/// → PCI int pin/line 读出 → LevelLow 路由（t170 预置域兑现——PCI
+/// INTx 电域口径；IP 清位驱动解拉，布尔电平模型风暴域免疫实录随批）
+/// → 钩子注册 → USBCMD.INTE 武装（三条件之根）→ IMAN stale IP 清位 +
+/// IE 武装（单写双效）→ IMOD=0。未 bring-up = None；route 读回失配 =
+/// None fail-visible。
+pub fn interrupt_face_up(frames: &FrameAllocator) -> Option<XhciIrqFace> {
+    let dev = STATE_LOCKED.lock().as_ref().copied()?;
+    // IOAPIC probe（幂等——e1k 中断面同谱；版本/目数取证面由 t166 承载）。
+    let _apic = crate::ioapic::probe(frames)?;
+    // PCI int pin/line 双字节读出（SeaBIOS 装载事实源）。
+    let w = pci_read_dword(0, dev.slot_pci, 0, PCI_OFF_INTR);
+    let line = (w & 0xFF) as u8;
+    let pin = ((w >> 8) & 0xFF) as u8;
+    if line == 0 || line > 15 || pin == 0 || pin > 4 {
+        crate::console::serial_log_bytes(b"xhci: int line miss\n");
+        return None;
+    }
+    // LevelLow 路由 + 读回对账（PCI INTx 电域口径——t170 RouteProfile
+    // 预置域兑现；e1000 EdgeHigh 金值域零扰）。
+    let entry = crate::ioapic::route_profile(
+        line,
+        crate::ioapic::XHCI_IRQ_VECTOR,
+        crate::ioapic::RouteProfile::LevelLow,
+    )
+    .ok()?;
+    // 钩子注册先于武装（投递窗口契约——kbd/aux/e1k 同谱）+ rt 基址
+    // ISR 语境零锁缓存。
+    XHCI_RT_BASE.store(dev.rt, Ordering::Release);
+    ostd::interrupt::stubs::set_xhci_hook(xhci_irq_hook);
+    // 武装序：USBCMD.INTE（三条件之根——QEMU xhci_intr_raise/update
+    // 源码实录：IP∧IE∧INTE → level）。
+    wr32(dev.op, OP_USBCMD, rd32(dev.op, OP_USBCMD) | CMD_INTE);
+    // IMAN：stale IP 写 1 清位 + IE 武装（单写双效——QEMU case 0x00）。
+    wr32(dev.rt, RT_IMAN, IMAN_IP | IMAN_IE);
+    // IMOD=0（零调制——事件即断言域）。
+    wr32(dev.rt, RT_IMOD, 0);
+    Some(XhciIrqFace {
+        pin,
+        line,
+        entry,
+        imod: rd32(dev.rt, RT_IMOD),
+        usbcmd: rd32(dev.op, OP_USBCMD),
+        usbsts: rd32(dev.op, OP_USBSTS),
+        iman: rd32(dev.rt, RT_IMAN),
+    })
+}
+
+/// 中断面计数读面（(总送达, spurious) 二元——t184 断言域）。
+pub fn irq_counts() -> (u64, u64) {
+    (
+        XHCI_IRQ.load(Ordering::Acquire),
+        XHCI_IRQ_SPUR.load(Ordering::Acquire),
+    )
+}
+
+/// IMAN 取证读面（武装后/事件后 IP/IE 位域——t184 断言域）。
+pub fn iman_read() -> Option<u32> {
+    let dev = STATE_LOCKED.lock().as_ref().copied()?;
+    Some(rd32(dev.rt, RT_IMAN))
+}
+
+/// 中断面语义核（t184 NEG 段执行体——纯函数零硬件依赖）。
+pub fn irq_semantic() -> bool {
+    // (a) 位域金值：IMAN_IP/IE、ERDP_EHB、USBCMD_INTE、USBSTS_EINT
+    //     （QEMU hcd-xhci.c 宏实录对账——IMAN_IP=1<<0/IMAN_IE=1<<1/
+    //     ERDP_EHB=1<<3/USBCMD_INTE=1<<2/USBSTS_EINT=1<<3）。
+    let bits_ok = IMAN_IP == 1
+        && IMAN_IE == 2
+        && ERDP_EHB == 8
+        && CMD_INTE == 4
+        && STS_EINT == 8
+        && (IMAN_IP & IMAN_IE) == 0
+        && (ERDP_EHB & IMAN_IE) == 0;
+    // (b) 三条件断言组合（QEMU xhci_intr_update：IP∧IE∧INTE → level=1；
+    //     任一缺位 → level=0 电域解拉）。
+    let tri_ok = (IMAN_IP != 0 && IMAN_IE != 0 && CMD_INTE != 0) && (IMAN_IE & CMD_INTE) == 0;
+    // (c) EHB 守卫域：pending 时 raise 早退（丢通知窗竞态实录——消费
+    //     侧 ERDP|EHB 回写清域纪律；EHB 与 IP 域分属 ERDP/IMAN 寄存器）。
+    let ehb_ok = (ERDP_EHB >> 3) == 1 && (ERDP_EHB & IMAN_IP) == 0;
+    // (d) 向量域：0x45 与 e1000 0x44 分域零碰撞（IOAPIC 输入线独立）。
+    let vec_ok = crate::ioapic::XHCI_IRQ_VECTOR == 0x45
+        && crate::ioapic::E1K_IRQ_VECTOR == 0x44
+        && crate::ioapic::XHCI_IRQ_VECTOR != crate::ioapic::E1K_IRQ_VECTOR;
+    bits_ok && tri_ok && ehb_ok && vec_ok
 }
