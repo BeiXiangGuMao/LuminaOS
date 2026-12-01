@@ -26,6 +26,8 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod hid;
+
 /// Wayland 键码偏移（官方 wl_keyboard 域：keycode = evdev + 8——
 /// morse 事实源，合成器与客户端测试面同源消费）。
 pub const KEYCODE_WL_OFFSET: u16 = 8;

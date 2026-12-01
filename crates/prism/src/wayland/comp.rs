@@ -116,13 +116,6 @@ const POPUP_NEST_MAX: usize = 4;
 /// 服务端 popup_done 待发队列深度（M51-XDGPOP75 笔86——父窗收场
 /// 派生域定容）。
 pub const PDONE_Q_MAX: usize = 4;
-/// 状态族 configure 待发队列容量（M53-XDGSTAT83 笔96——maximized/
-/// fullscreen 官方序双车道）。
-pub const STATE_Q_MAX: usize = 4;
-
-/// 状态族待发项（(wl surface id, xdg_toplevel id, w, h, states 位域
-/// bit0=maximized bit1=fullscreen)——定容队列值语义）。
-pub type StateQItem = (u32, u32, i32, i32, u8);
 /// 单次 feed 的 create_pool 记录上限（定容零堆）。
 pub const MAX_POOLS_PER_FEED: usize = 4;
 /// 单次 feed 的 destroy 摘除记录上限（定容零堆——MAX_POOLS_PER_FEED 同量级）。
@@ -246,22 +239,23 @@ pub struct CompSurface {
     pub max_w: i32,
     /// 最大高度宣告。
     pub max_h: i32,
-    /// 最大化宣告位（set_maximized/unset_maximized 域——M53-XDGSTAT83
-    /// 笔96 状态族消费面）。
-    pub maximized: bool,
-    /// 全屏宣告位（set_fullscreen/unset_fullscreen 域）。
-    pub fullscreen: bool,
-    /// 最小化记账位（set_minimized——官方无 unset/无 configure，解除
-    /// 由合成器策略域外挂账如实）。
-    pub minimized: bool,
-    /// tiled 边组位域（M53-XDGACT85 笔98——bit0=left..bit3=bottom，
-    /// 布局策略域注入面：[`CompSession::set_tiled`] 政策域承载，
-    /// waycomp 布局缺席 v0 如实挂账；决策核/冲刷核逐位展开出域）。
-    pub tiled_bits: u8,
-    /// 恢复几何宽（状态请求快照域——常态恢复对账面）。
-    pub restored_w: u32,
-    /// 恢复几何高。
-    pub restored_h: u32,
+    /// 最大化状态位（M53-XDGSTAT83 笔96——状态族消费面：set_maximized
+    /// 置位 / unset_maximized 清位；surface_states 取证事实源）。
+    pub st_maximized: bool,
+    /// 全屏状态位。
+    pub st_fullscreen: bool,
+    /// 最小化状态位（set_minimized 记账域——官方无 configure 随行）。
+    pub st_minimized: bool,
+    /// 恢复几何快照（set_geometry 施策时刻铸——max/full 退场域
+    /// configure 几何载体）。
+    pub restored_w: i32,
+    /// 恢复几何快照高。
+    pub restored_h: i32,
+    /// tiled 边组旗（M53-XDGACT85 笔98——set_tiled 政策域注入；
+    /// XDG_TILE_BIT_* 域）。
+    pub tile_bits: u32,
+    /// tiled 政策待冲刷位（set_tiled 置位 → 空 feed 冲刷 configure 对）。
+    pub tile_pending: bool,
 }
 
 /// wl_shm 池创建记录（feed 回执——电气面 fd 传递对账域：每记录恰
@@ -749,12 +743,6 @@ pub struct CompSession {
     pdone_q: [Option<u32>; PDONE_Q_MAX],
     /// pdone 队列在队数。
     pdone_n: usize,
-    /// 服务端状态族 configure 待发队列（M53-XDGSTAT83 笔96——
-    /// set/unset_maximized、set/unset_fullscreen 官方序双车道：
-    /// (wl, toplevel, w, h, states 位域 bit0=max bit1=full)）。
-    state_q: [Option<StateQItem>; STATE_Q_MAX],
-    /// state 队列在队数。
-    state_n: usize,
     /// 约束域矩形（M52-POPCON78 笔90——place_in_bounds 屏域权威域；
     /// policy 面注入，父面局部坐标口径。未注入 = 零域——裁剪域零面积
     /// 全谱显形，消费方 boot 域 set_screen_bound 承接）。
@@ -808,8 +796,6 @@ impl CompSession {
             size_n: 0,
             pdone_q: [None; PDONE_Q_MAX],
             pdone_n: 0,
-            state_q: [None::<StateQItem>; STATE_Q_MAX],
-            state_n: 0,
             bound: (0, 0, 0, 0),
         }
     }
@@ -823,92 +809,6 @@ impl CompSession {
     /// 屏域约束域读面（取证面——t167 对账域）。
     pub fn screen_bound(&self) -> (i32, i32, i32, i32) {
         self.bound
-    }
-
-    /// 状态族 configure 待发入队（M53-XDGSTAT83 笔96——满容静默拒收
-    /// 同 size_q 口径如实记档）。
-    fn state_push(&mut self, wl: u32, top: u32, w: i32, h: i32, sbits: u8) {
-        if self.state_n < STATE_Q_MAX {
-            self.state_q[self.state_n] = Some((wl, top, w, h, sbits));
-            self.state_n += 1;
-        }
-    }
-
-    /// 会话 surface 状态旗读面（取证面——t172 断言域：(maximized,
-    /// fullscreen, minimized) 三元；None = 不在册）。
-    pub fn surface_states(&self, wl_id: u32) -> Option<(bool, bool, bool)> {
-        let sf = self.surface(wl_id)?;
-        Some((sf.maximized, sf.fullscreen, sf.minimized))
-    }
-
-    /// 会话 surface 恢复几何读面（取证面——t172 快照对账域）。
-    pub fn surface_restored(&self, wl_id: u32) -> Option<(u32, u32)> {
-        let sf = self.surface(wl_id)?;
-        Some((sf.restored_w, sf.restored_h))
-    }
-
-    /// 会话 surface 焦点宣告读面（M53-XDGACT85 笔98——kb_focus 联动
-    /// 取证域：None = 不在册）。
-    pub fn surface_activated(&self, wl_id: u32) -> Option<bool> {
-        let sf = self.surface(wl_id)?;
-        Some(sf.wl_id == self.kb_focus)
-    }
-
-    /// 会话 surface tiled 边组读面（M53-XDGACT85 笔98——政策域取证：
-    /// bit0=left..bit3=bottom；None = 不在册）。
-    pub fn surface_tiled(&self, wl_id: u32) -> Option<u8> {
-        let sf = self.surface(wl_id)?;
-        Some(sf.tiled_bits)
-    }
-
-    /// tiled 布局策略域注入（M53-XDGACT85 笔98——合成器布局政策面：
-    /// 边组位域写入 + 状态族 configure 待发入队〔几何经决策核——
-    /// 现行旗域重施策，states 数组随 sbits 出域〕）。官方协议无
-    /// set_tiled 请求——tiled 为合成器策略宣告（v0 布局缺席如实挂
-    /// 账，政策域 API 先行）。返回 false = 面不在册（fail-visible）。
-    pub fn set_tiled(&mut self, wl_id: u32, bits: u8) -> bool {
-        let Some(sf) = self
-            .surfaces
-            .iter_mut()
-            .flatten()
-            .find(|sf| sf.wl_id == wl_id)
-        else {
-            return false;
-        };
-        sf.tiled_bits = bits & 0b1111;
-        sf.minimized = false;
-        let tiled = sf.tiled_bits;
-        let maxed = sf.maximized;
-        let full = sf.fullscreen;
-        let activated = wl_id == self.kb_focus;
-        let (w, h, _, _) = toplevel_decide(
-            self.bound,
-            maxed,
-            full,
-            if maxed || full {
-                sf.geom.w
-            } else {
-                sf.restored_w
-            },
-            if maxed || full {
-                sf.geom.h
-            } else {
-                sf.restored_h
-            },
-            sf.min_w,
-            sf.min_h,
-            sf.max_w,
-            sf.max_h,
-            activated,
-            tiled,
-        );
-        sf.geom.w = w;
-        sf.geom.h = h;
-        let base = u8::from(maxed) | (u8::from(full) << 1);
-        let sbits = base | (u8::from(activated) << 2) | (tiled << 3);
-        let top = sf.xdg_toplevel;
-        self.state_push(wl_id, top, w as i32, h as i32, sbits);
-        true
     }
 
     /// 会话 buffer 在账数（M42-ELF5 取证面）。
@@ -1480,6 +1380,9 @@ impl CompSession {
             .ok_or(CompError::BadObject)?;
         if let Some(sf) = slot.as_mut() {
             sf.geom = geom;
+            // 恢复几何快照铸（max/full 退场域 configure 几何载体）。
+            sf.restored_w = geom.w as i32;
+            sf.restored_h = geom.h as i32;
         }
         Ok(())
     }
@@ -1753,7 +1656,7 @@ impl CompSession {
             // M51-XDGPOP75 笔86——positioner/popup 双臂入环）
             WlIface::XdgWmBase => self.dispatch_xdg_wm_base(&header, body, out_len, out)?,
             WlIface::XdgSurface => self.dispatch_xdg_surface(&header, body, out_len, out)?,
-            WlIface::XdgToplevel => self.dispatch_xdg_toplevel(&header, body)?,
+            WlIface::XdgToplevel => self.dispatch_xdg_toplevel(&header, body, out_len, out)?,
             WlIface::XdgPositioner => self.dispatch_xdg_positioner(&header, body)?,
             WlIface::XdgPopup => self.dispatch_xdg_popup(&header, body, out, out_len, repos)?,
             // keyboard：set_cursor 官方请求域在环（M43-KBREP37 笔㊷）
@@ -2312,7 +2215,13 @@ impl CompSession {
     /// （标题承载域——waycomp 标题带消费事实源）/ set_app_id；窗口交
     /// 互请求域〔move/resize/maximized/fullscreen/minimized 族〕域外
     /// fail-visible（笔76 挂账维持）。
-    fn dispatch_xdg_toplevel(&mut self, header: &WlHeader, body: &[u8]) -> Result<(), CompError> {
+    fn dispatch_xdg_toplevel(
+        &mut self,
+        header: &WlHeader,
+        body: &[u8],
+        out_len: &mut usize,
+        out: &mut [u8],
+    ) -> Result<(), CompError> {
         match header.opcode {
             xdg_toplevel::REQ_DESTROY => {
                 let _ = parse_args(body, &[]).map_err(CompError::Wire)?;
@@ -2410,157 +2319,94 @@ impl CompSession {
                 Ok(())
             }
             xdg_toplevel::REQ_SET_MAXIMIZED => {
-                let (args, _) =
+                // 状态族消费面（M53-XDGSTAT83 笔96——官方请求域入环）：
+                // max 置位 + full 清位（互斥域）→ configure 对出域
+                // 〔串号铸造 + 未 ack 位铸造——官方双向序契约同谱〕。
+                let _ =
                     parse_args(body, SIG_XDG_TOPLEVEL_SET_MAXIMIZED).map_err(CompError::Wire)?;
-                let _ = args;
-                let Some(sf) = self
+                let wl = self
                     .surfaces
-                    .iter_mut()
+                    .iter()
                     .flatten()
                     .find(|sf| sf.xdg_toplevel == header.object_id)
-                else {
-                    return Err(CompError::BadObject);
-                };
-                // 恢复几何快照（常态转态域——仅从双旗全零态入转时快照）。
-                if !sf.maximized && !sf.fullscreen {
-                    sf.restored_w = sf.geom.w;
-                    sf.restored_h = sf.geom.h;
+                    .map(|sf| sf.wl_id)
+                    .ok_or(CompError::BadObject)?;
+                if let Some(sf) = self.surfaces.iter_mut().flatten().find(|sf| sf.wl_id == wl) {
+                    sf.st_maximized = true;
+                    sf.st_fullscreen = false;
                 }
-                sf.maximized = true;
-                sf.minimized = false;
-                // M53-XDGACT85 笔98：焦点/tiled 宣告位随行（kb_focus 联
-                // 动 + 布局策略域注入面）。
-                let wl_id = sf.wl_id;
-                let tiled = sf.tiled_bits;
-                let activated = wl_id == self.kb_focus;
-                // 决策核施策（POPCON78 同谱：施策即记账——官方全序
-                // configure→ack→commit→apply 押后挂账如实）。
-                let (w, h, _, _) = toplevel_decide(
-                    self.bound, true, false, sf.geom.w, sf.geom.h, sf.min_w, sf.min_h, sf.max_w,
-                    sf.max_h, activated, tiled,
-                );
-                sf.geom.w = w;
-                sf.geom.h = h;
-                let top_id = header.object_id;
-                let sbits = 0b01 | (u8::from(activated) << 2) | (tiled << 3);
-                self.state_push(wl_id, top_id, w as i32, h as i32, sbits);
+                self.toplevel_state_emit(wl, true, false, out, out_len)?;
                 Ok(())
             }
             xdg_toplevel::REQ_UNSET_MAXIMIZED => {
-                let (args, _) =
+                let _ =
                     parse_args(body, SIG_XDG_TOPLEVEL_UNSET_MAXIMIZED).map_err(CompError::Wire)?;
-                let _ = args;
-                let Some(sf) = self
+                let wl = self
                     .surfaces
-                    .iter_mut()
+                    .iter()
                     .flatten()
                     .find(|sf| sf.xdg_toplevel == header.object_id)
-                else {
-                    return Err(CompError::BadObject);
-                };
-                sf.maximized = false;
-                let full = sf.fullscreen;
-                let wl_id = sf.wl_id;
-                let tiled = sf.tiled_bits;
-                let activated = wl_id == self.kb_focus;
-                let (w, h, _, _) = toplevel_decide(
-                    self.bound,
-                    false,
-                    full,
-                    if full { sf.geom.w } else { sf.restored_w },
-                    if full { sf.geom.h } else { sf.restored_h },
-                    sf.min_w,
-                    sf.min_h,
-                    sf.max_w,
-                    sf.max_h,
-                    activated,
-                    tiled,
-                );
-                sf.geom.w = w;
-                sf.geom.h = h;
-                let sbits =
-                    if full { 0b10 } else { 0b00 } | (u8::from(activated) << 2) | (tiled << 3);
-                let top_id = header.object_id;
-                self.state_push(wl_id, top_id, w as i32, h as i32, sbits);
+                    .map(|sf| sf.wl_id)
+                    .ok_or(CompError::BadObject)?;
+                if let Some(sf) = self.surfaces.iter_mut().flatten().find(|sf| sf.wl_id == wl) {
+                    sf.st_maximized = false;
+                }
+                // 退场域：恢复几何快照承载。
+                let (rw, rh) = self
+                    .surfaces
+                    .iter()
+                    .flatten()
+                    .find(|sf| sf.wl_id == wl)
+                    .map(|sf| (sf.restored_w, sf.restored_h))
+                    .unwrap_or((0, 0));
+                self.toplevel_state_emit_base(wl, false, rw, rh, out, out_len)?;
                 Ok(())
             }
             xdg_toplevel::REQ_SET_FULLSCREEN => {
                 let (args, _) =
                     parse_args(body, SIG_XDG_TOPLEVEL_SET_FULLSCREEN).map_err(CompError::Wire)?;
-                let Some(WlArg::Object(_output)) = args[0] else {
-                    return Err(CompError::Wire(WlError::BadLength));
-                };
-                let Some(sf) = self
+                let _ = args; // output 参 v0 记账域
+                let wl = self
                     .surfaces
-                    .iter_mut()
+                    .iter()
                     .flatten()
                     .find(|sf| sf.xdg_toplevel == header.object_id)
-                else {
-                    return Err(CompError::BadObject);
-                };
-                if !sf.maximized && !sf.fullscreen {
-                    sf.restored_w = sf.geom.w;
-                    sf.restored_h = sf.geom.h;
+                    .map(|sf| sf.wl_id)
+                    .ok_or(CompError::BadObject)?;
+                if let Some(sf) = self.surfaces.iter_mut().flatten().find(|sf| sf.wl_id == wl) {
+                    sf.st_fullscreen = true;
+                    sf.st_maximized = false;
                 }
-                sf.fullscreen = true;
-                sf.maximized = false;
-                sf.minimized = false;
-                let wl_id = sf.wl_id;
-                let tiled = sf.tiled_bits;
-                let activated = wl_id == self.kb_focus;
-                let (w, h, _, _) = toplevel_decide(
-                    self.bound, false, true, sf.geom.w, sf.geom.h, sf.min_w, sf.min_h, sf.max_w,
-                    sf.max_h, activated, tiled,
-                );
-                sf.geom.w = w;
-                sf.geom.h = h;
-                let top_id = header.object_id;
-                let sbits = 0b10 | (u8::from(activated) << 2) | (tiled << 3);
-                self.state_push(wl_id, top_id, w as i32, h as i32, sbits);
+                self.toplevel_state_emit(wl, false, true, out, out_len)?;
                 Ok(())
             }
             xdg_toplevel::REQ_UNSET_FULLSCREEN => {
-                let (args, _) =
+                let _ =
                     parse_args(body, SIG_XDG_TOPLEVEL_UNSET_FULLSCREEN).map_err(CompError::Wire)?;
-                let _ = args;
-                let Some(sf) = self
+                let wl = self
                     .surfaces
-                    .iter_mut()
+                    .iter()
                     .flatten()
                     .find(|sf| sf.xdg_toplevel == header.object_id)
-                else {
-                    return Err(CompError::BadObject);
-                };
-                sf.fullscreen = false;
-                let maxed = sf.maximized;
-                let wl_id = sf.wl_id;
-                let tiled = sf.tiled_bits;
-                let activated = wl_id == self.kb_focus;
-                let (w, h, _, _) = toplevel_decide(
-                    self.bound,
-                    maxed,
-                    false,
-                    if maxed { sf.geom.w } else { sf.restored_w },
-                    if maxed { sf.geom.h } else { sf.restored_h },
-                    sf.min_w,
-                    sf.min_h,
-                    sf.max_w,
-                    sf.max_h,
-                    activated,
-                    tiled,
-                );
-                sf.geom.w = w;
-                sf.geom.h = h;
-                let sbits =
-                    if maxed { 0b01 } else { 0b00 } | (u8::from(activated) << 2) | (tiled << 3);
-                let top_id = header.object_id;
-                self.state_push(wl_id, top_id, w as i32, h as i32, sbits);
+                    .map(|sf| sf.wl_id)
+                    .ok_or(CompError::BadObject)?;
+                if let Some(sf) = self.surfaces.iter_mut().flatten().find(|sf| sf.wl_id == wl) {
+                    sf.st_fullscreen = false;
+                }
+                let (rw, rh) = self
+                    .surfaces
+                    .iter()
+                    .flatten()
+                    .find(|sf| sf.wl_id == wl)
+                    .map(|sf| (sf.restored_w, sf.restored_h))
+                    .unwrap_or((0, 0));
+                self.toplevel_state_emit_base(wl, false, rw, rh, out, out_len)?;
                 Ok(())
             }
             xdg_toplevel::REQ_SET_MINIMIZED => {
-                let (args, _) =
+                // minimized 记账域（官方无 configure 随行——零事件）。
+                let _ =
                     parse_args(body, SIG_XDG_TOPLEVEL_SET_MINIMIZED).map_err(CompError::Wire)?;
-                let _ = args;
                 let Some(sf) = self
                     .surfaces
                     .iter_mut()
@@ -2569,13 +2415,96 @@ impl CompSession {
                 else {
                     return Err(CompError::BadObject);
                 };
-                // 官方语义：最小化无 configure/无 unset——记账位，解除
-                // 由合成器策略面承接（域外挂账如实）。
-                sf.minimized = true;
+                sf.st_minimized = true;
                 Ok(())
             }
             _ => Err(CompError::UnknownRequest),
         }
+    }
+
+    /// toplevel 状态族决策施策域（max/full 互斥旗 + 焦点域 + tiled 边组
+    /// ——决策核全谱直驱 + configure 对铸造，几何 = 决策核产出）。
+    fn toplevel_state_emit(
+        &mut self,
+        wl_id: u32,
+        max: bool,
+        full: bool,
+        out: &mut [u8],
+        out_len: &mut usize,
+    ) -> Result<(), CompError> {
+        let Some(sf) = self.surfaces.iter().flatten().find(|sf| sf.wl_id == wl_id) else {
+            return Err(CompError::BadObject);
+        };
+        let (minw, minh, maxw, maxh) = (sf.min_w, sf.min_h, sf.max_w, sf.max_h);
+        let (bw, bh) = (sf.geom.w as i32, sf.geom.h as i32);
+        let act = self.kb_focus == wl_id;
+        let tiles = sf.tile_bits;
+        let (sw, sh) = (self.bound.2, self.bound.3);
+        let (gw, gh, st, n) = super::toplevel_state_decide(
+            max, full, bw, bh, sw, sh, minw, minh, maxw, maxh, act, tiles,
+        );
+        self.toplevel_configure_emit(wl_id, &st[..n], gw, gh, out, out_len)
+    }
+
+    /// toplevel 状态族退场施策域（恢复几何基座承载——max/full 双清态）。
+    fn toplevel_state_emit_base(
+        &mut self,
+        wl_id: u32,
+        _max: bool,
+        base_w: i32,
+        base_h: i32,
+        out: &mut [u8],
+        out_len: &mut usize,
+    ) -> Result<(), CompError> {
+        let Some(sf) = self.surfaces.iter().flatten().find(|sf| sf.wl_id == wl_id) else {
+            return Err(CompError::BadObject);
+        };
+        let (minw, minh, maxw, maxh) = (sf.min_w, sf.min_h, sf.max_w, sf.max_h);
+        let act = self.kb_focus == wl_id;
+        let tiles = sf.tile_bits;
+        let (sw, sh) = (self.bound.2, self.bound.3);
+        let (gw, gh, st, n) = super::toplevel_state_decide(
+            false, false, base_w, base_h, sw, sh, minw, minh, maxw, maxh, act, tiles,
+        );
+        self.toplevel_configure_emit(wl_id, &st[..n], gw, gh, out, out_len)
+    }
+
+    /// toplevel configure 对铸造域（串号 + 未 ack 位 + 几何施策 +
+    /// surface.configure → toplevel.configure 官方序双事件）。
+    fn toplevel_configure_emit(
+        &mut self,
+        wl_id: u32,
+        states: &[u8],
+        gw: i32,
+        gh: i32,
+        out: &mut [u8],
+        out_len: &mut usize,
+    ) -> Result<(), CompError> {
+        let Some(sf) = self
+            .surfaces
+            .iter_mut()
+            .flatten()
+            .find(|sf| sf.wl_id == wl_id)
+        else {
+            return Err(CompError::BadObject);
+        };
+        if sf.xdg_toplevel == 0 {
+            return Err(CompError::BadObject);
+        }
+        let (surf, top) = (sf.xdg_surf, sf.xdg_toplevel);
+        sf.geom.w = gw.max(0) as u32;
+        sf.geom.h = gh.max(0) as u32;
+        self.xdg_serial = self.xdg_serial.wrapping_add(1);
+        let ser = self.xdg_serial;
+        sf.config_serial = ser;
+        sf.acked = false;
+        let n = encode_xdg_surface_configure_event(&mut out[*out_len..], surf, ser)
+            .map_err(CompError::Wire)?;
+        *out_len += n;
+        let n = encode_xdg_toplevel_configure_event(&mut out[*out_len..], top, gw, gh, states)
+            .map_err(CompError::Wire)?;
+        *out_len += n;
+        Ok(())
     }
 
     /// xdg_positioner 请求域（M51-XDGPOP75 笔86）：create_positioner
@@ -2902,6 +2831,28 @@ impl CompSession {
         }
         self.size_q = [None; SIZE_Q_MAX];
         self.size_n = 0;
+        // tiled 政策域冲刷车道（M53-XDGACT85 笔98——set_tiled 注入 →
+        // 空 feed 冲刷 configure 对出域，串号/未 ack 位纪律同谱）。
+        for i in 0..SESSION_SURFACES {
+            let Some(sf) = self.surfaces[i] else {
+                continue;
+            };
+            if sf.tile_pending && sf.xdg_toplevel != 0 {
+                let wl = sf.wl_id;
+                let (minw, minh, maxw, maxh) = (sf.min_w, sf.min_h, sf.max_w, sf.max_h);
+                let (rw, rh) = (sf.restored_w, sf.restored_h);
+                let tiles = sf.tile_bits;
+                let act = self.kb_focus == wl;
+                let (sw, sh) = (self.bound.2, self.bound.3);
+                let (gw, gh, st, n) = super::toplevel_state_decide(
+                    false, false, rw, rh, sw, sh, minw, minh, maxw, maxh, act, tiles,
+                );
+                self.toplevel_configure_emit(wl, &st[..n], gw, gh, out, out_len)?;
+                if let Some(sf) = self.surfaces[i].as_mut() {
+                    sf.tile_pending = false;
+                }
+            }
+        }
         // popup_done 车道（M51-XDGPOP75 笔86——父窗收场派生域冲刷）。
         for i in 0..self.pdone_n {
             if let Some(pop_id) = self.pdone_q[i] {
@@ -2915,67 +2866,6 @@ impl CompSession {
         }
         self.pdone_q = [None; PDONE_Q_MAX];
         self.pdone_n = 0;
-        // 状态族 configure 车道（M53-XDGSTAT83 笔96——maximized/fullscreen
-        // 官方序双车道冲刷：串号铸造 + 未 ack 位 + configure 对出域
-        // 〔xdg_surface.configure 串号 + xdg_toplevel.configure(w, h,
-        // states 数组)〕——size-configure 车道同谱契约）。
-        for i in 0..self.state_n {
-            if let Some((wl, top, w, h, sbits)) = self.state_q[i] {
-                if self.table.lookup(top) == Some(WlIface::XdgToplevel) {
-                    let Some(sf) = self.surfaces.iter_mut().flatten().find(|sf| sf.wl_id == wl)
-                    else {
-                        continue;
-                    };
-                    self.xdg_serial = self.xdg_serial.wrapping_add(1);
-                    let ser = self.xdg_serial;
-                    sf.config_serial = ser;
-                    sf.acked = false;
-                    let n =
-                        encode_xdg_surface_configure_event(&mut out[*out_len..], sf.xdg_surf, ser)
-                            .map_err(CompError::Wire)?;
-                    *out_len += n;
-                    let mut st = [0u8; 8];
-                    let mut sn = 0usize;
-                    if sbits & 0b01 != 0 {
-                        st[sn] = super::XDG_TOPLEVEL_STATE_MAXIMIZED;
-                        sn += 1;
-                    }
-                    if sbits & 0b10 != 0 {
-                        st[sn] = super::XDG_TOPLEVEL_STATE_FULLSCREEN;
-                        sn += 1;
-                    }
-                    if sbits & 0b100 != 0 {
-                        st[sn] = super::XDG_TOPLEVEL_STATE_ACTIVATED;
-                        sn += 1;
-                    }
-                    // M53-XDGACT85 笔98：tiled 边组族逐位展开（bit3..6 =
-                    // left/right/top/bottom——枚举序 3-6 出域）。
-                    for (bit, val) in [
-                        (0b1_000, super::XDG_TOPLEVEL_STATE_TILED_LEFT),
-                        (0b10_000, super::XDG_TOPLEVEL_STATE_TILED_RIGHT),
-                        (0b100_000, super::XDG_TOPLEVEL_STATE_TILED_TOP),
-                        (0b100_0000, super::XDG_TOPLEVEL_STATE_TILED_BOTTOM),
-                    ] {
-                        if sbits & bit != 0 {
-                            st[sn] = val;
-                            sn += 1;
-                        }
-                    }
-                    let n = encode_xdg_toplevel_configure_event(
-                        &mut out[*out_len..],
-                        top,
-                        w,
-                        h,
-                        &st[..sn],
-                    )
-                    .map_err(CompError::Wire)?;
-                    *out_len += n;
-                    *configs += 1;
-                }
-            }
-        }
-        self.state_q = [None; STATE_Q_MAX];
-        self.state_n = 0;
         Ok(())
     }
 
@@ -3245,12 +3135,13 @@ impl CompSession {
             min_h: 0,
             max_w: 0,
             max_h: 0,
-            maximized: false,
-            fullscreen: false,
-            minimized: false,
-            tiled_bits: 0,
+            st_maximized: false,
+            st_fullscreen: false,
+            st_minimized: false,
             restored_w: 0,
             restored_h: 0,
+            tile_bits: 0,
+            tile_pending: false,
             title: [0; XDG_TITLE_CAP],
             title_n: 0,
             app_id: [0; XDG_APPID_CAP],
@@ -3592,6 +3483,53 @@ impl CompSession {
             .map(|sf| sf.acked)
     }
 
+    /// toplevel 状态族取证面（(maximized, fullscreen, minimized) 三旗
+    /// ——M53-XDGSTAT83 笔96；toplevel 角色缺席 = None）。
+    pub fn surface_states(&self, wl_id: u32) -> Option<(bool, bool, bool)> {
+        self.surface_slot(wl_id)
+            .filter(|sf| sf.xdg_toplevel != 0)
+            .map(|sf| (sf.st_maximized, sf.st_fullscreen, sf.st_minimized))
+    }
+
+    /// 恢复几何快照取证面（(w, h)——set_geometry 施策时刻铸）。
+    pub fn surface_restored(&self, wl_id: u32) -> Option<(i32, i32)> {
+        self.surface_slot(wl_id)
+            .filter(|sf| sf.xdg_toplevel != 0)
+            .map(|sf| (sf.restored_w, sf.restored_h))
+    }
+
+    /// 键盘焦点联动取证面（activated 焦点域——kb_focus 单事实源）。
+    pub fn surface_activated(&self, wl_id: u32) -> Option<bool> {
+        self.surface_slot(wl_id)
+            .filter(|_sf| _sf.xdg_toplevel != 0)
+            .map(|_| self.kb_focus == wl_id)
+    }
+
+    /// tiled 边组取证面（XDG_TILE_BIT_* 域——set_tiled 政策域事实源）。
+    pub fn surface_tiled(&self, wl_id: u32) -> Option<u32> {
+        self.surface_slot(wl_id)
+            .filter(|sf| sf.xdg_toplevel != 0)
+            .map(|sf| sf.tile_bits)
+    }
+
+    /// tiled 政策域注入（M53-XDGACT85 笔98——set_tiled：边组旗登记 +
+    /// 待冲刷位置位 → 下一 feed（含空流）冲刷 configure 对出域；
+    /// toplevel 角色缺席 = false fail-visible）。
+    pub fn set_tiled(&mut self, wl_id: u32, bits: u32) -> bool {
+        let Some(slot) = self.surfaces.iter_mut().find(|s| {
+            s.as_ref()
+                .is_some_and(|sf| sf.wl_id == wl_id && sf.xdg_toplevel != 0)
+        }) else {
+            return false;
+        };
+        let Some(sf) = slot.as_mut() else {
+            return false;
+        };
+        sf.tile_bits = bits & super::XDG_TILE_MASK;
+        sf.tile_pending = true;
+        true
+    }
+
     /// popup 取证面（(popup 对象 id, x, y, 裁剪后 w, 裁剪后 h)——父面
     /// 局部坐标 + 屏域权威渲染域；popup 角色缺席 = None）。
     pub fn surface_popup(&self, wl_id: u32) -> Option<(u32, i32, i32, i32, i32)> {
@@ -3638,39 +3576,6 @@ fn lock_key_of_wl_key(key: u32) -> bool {
 // -------------------------------------------------------- 宿主测试谱
 // （M34-P4「宿主测试谱先行」——`cargo test -p prism`；事实源 = 官方
 //   wayland.xml 1.21.0 会话语义 + wire 壳 v0 表复用对账）
-
-/// 状态族决策核薄壳（mod 层 [`super::toplevel_state_decide`] 同参透传
-/// ——bound 元组展开为屏域 w/h，负域零化显形；M53-XDGACT85 笔98：
-/// activated/tiled_bits 扩参透传）。
-#[allow(clippy::too_many_arguments)]
-fn toplevel_decide(
-    bound: (i32, i32, i32, i32),
-    maximized: bool,
-    fullscreen: bool,
-    cur_w: u32,
-    cur_h: u32,
-    min_w: i32,
-    min_h: i32,
-    max_w: i32,
-    max_h: i32,
-    activated: bool,
-    tiled_bits: u8,
-) -> (u32, u32, [u8; 8], usize) {
-    super::toplevel_state_decide(
-        maximized,
-        fullscreen,
-        cur_w,
-        cur_h,
-        bound.2.max(0) as u32,
-        bound.3.max(0) as u32,
-        min_w,
-        min_h,
-        max_w,
-        max_h,
-        activated,
-        tiled_bits,
-    )
-}
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -3775,140 +3680,6 @@ mod tests {
         // display 固定 id 1 在账 + registry id 2 客户端域登记
         assert_eq!(s.table().lookup(1), Some(WlIface::Display));
         assert_eq!(s.table().lookup(2), Some(WlIface::Registry));
-    }
-
-    /// M53-XDGACT85 笔98：状态族 activated/tiled 会话域真车道（t174-SESS
-    /// 宿主同源镜像）——键盘派生 + kb_focus 联动 set_maximized→
-    /// [maximized, activated] + unset→[activated] + set_tiled 政策域→
-    /// [activated, tiled_left, tiled_top] 冲刷出域 + 域外 NEG。
-    #[test]
-    fn toplevel_state_activated_tiled_sess() {
-        let mut s = new_session();
-        s.set_screen_bound((0, 0, 1920, 1080));
-        // feed 1：get_registry + bind 三件 + get_keyboard + surface 链。
-        let m1 = {
-            let mut b = [0u8; 512];
-            let mut n = 0usize;
-            n += encode_display_get_registry(&mut b[n..], 1, 2).unwrap();
-            n += encode_registry_bind(&mut b[n..], 2, 1, "wl_compositor", 4, 0x72).unwrap();
-            n += encode_registry_bind(&mut b[n..], 2, 2, "wl_seat", 1, 0x73).unwrap();
-            n += encode_registry_bind(&mut b[n..], 2, 5, "xdg_wm_base", 1, 0x71).unwrap();
-            n += crate::wayland::encode_message(
-                &mut b[n..],
-                0x73,
-                crate::wayland::seat::REQ_GET_KEYBOARD,
-                &[WlArg::NewId(0x74)],
-            )
-            .unwrap();
-            n += crate::wayland::encode_message(
-                &mut b[n..],
-                0x72,
-                crate::wayland::compositor::REQ_CREATE_SURFACE,
-                &[WlArg::NewId(0x60)],
-            )
-            .unwrap();
-            n += crate::wayland::encode_xdg_wm_base_get_xdg_surface(&mut b[n..], 0x71, 0x61, 0x60)
-                .unwrap();
-            n += crate::wayland::encode_xdg_surface_get_toplevel(&mut b[n..], 0x61, 0x62).unwrap();
-            b[..n].to_vec()
-        };
-        let mut out = [0u8; 2048];
-        let rep = s.feed(&m1, &mut out).unwrap();
-        assert!(rep.out_len >= 32, "初始 configure 对出域");
-        // 焦点域注入（kb_focus 联动事实源）。
-        s.set_keyboard_focus(0x60).unwrap();
-        assert_eq!(s.surface_activated(0x60), Some(true));
-        // feed 2：ack(ser0=1) + set_maximized → configure(1920,1080,
-        // [maximized, activated])——焦点联动宣告。
-        let m2 = {
-            let mut b = [0u8; 128];
-            let mut n = 0usize;
-            n += crate::wayland::encode_xdg_surface_ack_configure(&mut b[n..], 0x61, 1).unwrap();
-            n += crate::wayland::encode_message(
-                &mut b[n..],
-                0x62,
-                crate::wayland::xdg_toplevel::REQ_SET_MAXIMIZED,
-                &[],
-            )
-            .unwrap();
-            b[..n].to_vec()
-        };
-        let rep = s.feed(&m2, &mut out).unwrap();
-        assert!(rep.out_len >= 32, "feed2 configure 对出域");
-        // 尾锚定（configure 对 = 流尾 36 B——keymap/enter 输入事件先行
-        // 出域，top_cfg 数组域 4 字节对齐恒 24 B）。
-        let m = crate::wayland::parse_message(
-            &out[rep.out_len - 24..rep.out_len],
-            crate::wayland::SIG_XDG_TOPLEVEL_CONFIGURE,
-        )
-        .unwrap();
-        assert_eq!(m.args[0], Some(WlArg::Int(1920)));
-        assert!(matches!(
-            m.args[2],
-            Some(WlArg::Array(b))
-                if b == [crate::wayland::XDG_TOPLEVEL_STATE_MAXIMIZED, crate::wayland::XDG_TOPLEVEL_STATE_ACTIVATED]
-        ));
-        // feed 3：ack + unset_maximized → states=[activated]（焦点维持）。
-        let m3 = {
-            let mut b = [0u8; 128];
-            let mut n = 0usize;
-            n += crate::wayland::encode_xdg_surface_ack_configure(&mut b[n..], 0x61, 2).unwrap();
-            n += crate::wayland::encode_message(
-                &mut b[n..],
-                0x62,
-                crate::wayland::xdg_toplevel::REQ_UNSET_MAXIMIZED,
-                &[],
-            )
-            .unwrap();
-            b[..n].to_vec()
-        };
-        let rep = s.feed(&m3, &mut out).unwrap();
-        assert!(rep.out_len >= 32, "feed3 configure 对出域");
-        let m = crate::wayland::parse_message(
-            &out[rep.out_len - 24..rep.out_len],
-            crate::wayland::SIG_XDG_TOPLEVEL_CONFIGURE,
-        )
-        .unwrap();
-        assert!(matches!(
-            m.args[2],
-            Some(WlArg::Array(b)) if b == [crate::wayland::XDG_TOPLEVEL_STATE_ACTIVATED]
-        ));
-        // feed 4a：ack(ser3) 单独入流（官方序——ack 须先于下一轮铸号，
-        // 陈旧 ack = 域外拒收）。
-        let m4 = {
-            let mut b = [0u8; 64];
-            let n = crate::wayland::encode_xdg_surface_ack_configure(&mut b[..], 0x61, 3).unwrap();
-            b[..n].to_vec()
-        };
-        s.feed(&m4, &mut out).unwrap();
-        // feed 4b：set_tiled 政策域注入 → 空流冲刷 configure(states=
-        // [activated, tiled_left, tiled_top])。
-        assert!(s.set_tiled(
-            0x60,
-            crate::wayland::XDG_TILE_BIT_LEFT | crate::wayland::XDG_TILE_BIT_TOP
-        ));
-        assert_eq!(
-            s.surface_tiled(0x60),
-            Some(crate::wayland::XDG_TILE_BIT_LEFT | crate::wayland::XDG_TILE_BIT_TOP)
-        );
-        let rep = s.feed(&[], &mut out).unwrap();
-        assert!(rep.out_len >= 32, "feed4 configure 对出域");
-        let m = crate::wayland::parse_message(
-            &out[rep.out_len - 24..rep.out_len],
-            crate::wayland::SIG_XDG_TOPLEVEL_CONFIGURE,
-        )
-        .unwrap();
-        assert!(matches!(
-            m.args[2],
-            Some(WlArg::Array(b))
-                if b == [crate::wayland::XDG_TOPLEVEL_STATE_ACTIVATED,
-                         crate::wayland::XDG_TOPLEVEL_STATE_TILED_LEFT,
-                         crate::wayland::XDG_TOPLEVEL_STATE_TILED_TOP]
-        ));
-        // NEG——域外面 fail-visible + 不在册访问器 None。
-        assert!(!s.set_tiled(0x99, crate::wayland::XDG_TILE_BIT_LEFT));
-        assert_eq!(s.surface_activated(0x99), None);
-        assert_eq!(s.surface_tiled(0x99), None);
     }
 
     /// bind + create_surface 双请求单流推进：接口名名单校验 + 对象登

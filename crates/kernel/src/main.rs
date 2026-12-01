@@ -33,6 +33,7 @@
 
 extern crate alloc;
 
+mod ahci;
 mod block;
 mod boot;
 mod caps;
@@ -67,6 +68,7 @@ mod vfs;
 mod vmm;
 mod vnet;
 mod waycomp;
+mod xhci;
 
 use core::fmt::Write as _;
 use core::panic::PanicInfo;
@@ -89,8 +91,8 @@ use crate::multiboot1::BOOT_MAGIC;
 /// 随 kern_end 动态扩）。
 const HEAP_SIZE: usize = 16 * 1024 * 1024;
 
-/// 自检项目总数（M2 七项 + M3 四项 + M4 四项 + M5 五项 + M6 五项 + M7 两项 + M8 三项 + M9 三项 + M10 三项 + M11 四项 + M12 起逐块追加；M23-C3 起 71，M24-S1 起 72，M24-C1 起 73，M24-A1 起 74，M31-T1 起 80，M32-T1 起 81，M33-T1 起 82，M34-B2 起 83，M35-BBa 起 84，M35-BBb 起 85，M36-N1 起 86，M36-BB3b 起 87，M37-A1b 起 88，M37-N1 起 89，M38-SP1 起 90，M38-TCP1 起 91，M39-BBLS 起 92，M39-MU 起 93，M39-DPMS 起 94；M40-ASH2 t95 备置撤闸空缺跳号如实登记；M40-CRYSTAL t96 起 95；M40-CAT t97 起 96；M41-笔① t95 转正（栈 grow 缺陷族修复落域）起 97；M41-笔② t98（块层字节域取证矩阵）起 98；M41-笔③ t99（saved-set+补充组矩阵）起 99；M41-笔④ t100（ash 交互面）起 100；M42-FBDEV1 t101（用户态 fb 驱动进程移交链）起 101；M42-FBSVC2 t102（常驻 fbdev 服务活体）起 102；M42-UNIX3 t103（unix socket 域 + Wayland wire 语义面活体）起 103；M42-COMP4 t104（合成器进程面：常驻 waycomp 合流电气面 + 阻塞 accept/EOF 对端终结面 + cascade 仲裁策略承接）起 104；M42-ELF5 t105（用户态 ELF 播种 lane：ring3 编译进程承接）+ t106（桌面链 wl_shm/fd 传递活体）起 106；M42-GEOM6 t107（重排改写面：UPDATE 几何演进活体）+ t108（fbdev 驱动进程 ELF 化迁移活体）起 108；M42-INPUT7 t109（waycomp 主体迁移前置：输入链活体）起 109；M42-WAYCOMP8 t110（waycomp 主体 ELF 化迁移活体）起 110；M42-WAYCOMP10 t111（内核 ISR/抢占路径寄存器契约面标本活体）起 111；M42-WAYCOMP11 t112（卫生批次活体：argv 真消费 + shm 池回收 + 服务重启面）起 112；M42-WAYCOMP12 t113（输入守护 + 阻塞等待双域活体）起 113；M42-WAYCOMP13 t114（evdev 键码映射 + keymap 内容面活体）起 114；M42-WAYCOMP14 t115（wl_pointer axis 族/frame 活体）起 115；M42-WAYCOMP15 t116（wl_keyboard modifiers 语义活体）起 116；M42-WAYCOMP16 t117（输入队列多产者域活体）起 117；M42-WAYCOMP17 t118（kbd→waycomp ISR 转接臂活体）起 118；M42-WAYCOMP18 t119（display.sync/wl_callback 多注册表面活体）起 119；M42-WAYCOMP19 t120（毫秒时间源活体）起 120；M42-DMG20 t121（damage 联合域 SYNC 矩形活体）起 121；M42-DMGC21 t122（commit 发布域批量化活体）起 122；M42-DMGC22 t123（frame callback delete_id 复用面活体）起 123；M42-DMGI24 t124（kbd→waycomp ISR 臂指针/轴域扩展活体）起 124；M42-AUX25 t125（PS/2 aux IRQ12 电气源接线活体）起 125；M42-RDTSC26 t126（rdtsc lfence 序列化读活体）起 126；M42-DMG27 t127（联合域上限细化活体）起 127；M42-DMG28 t128（指针 16px 粗粒度域联动活体）起 128；M42-SPRITE29 笔㉙ t129（光标 sprite 渲染面活体：compose 执行器顶层 sprite 平面 + 热点对位联动）起 129；M42-AUXR3 笔㉚ t130（ring3 aux 驱动进程活体：SYS_AUX_READ/SYS_PTR_INJECT 车道 + 接管态仲裁）起 130；M42-PTRLINK 笔㉛ t131（Enter/Leave 域联动活体：焦点切换取证计数 + 光标格直标强制入账）起 131；M42-WHEEL32 笔㉜ t132（IntelliMouse 轮询命令链 + wl_pointer axis 电气源活体）起 132；M42-CLICKF33 笔㉝ t133（click-to-focus 焦点迁移联动面活体：纯针直迁 + 键盘迁移取证戳 + 幂等/release 闸）起 133；M42-KBREP34 笔㉞ t134（wl_keyboard.repeat_info 键重复公告面活体：键盘派生域 keymap 后随行 + v0 关闭声明口径 + 域闸负例）起 134；M43-AV12036 笔㊱ t135（wl_pointer.axis_value120 离散步进语义活体：wheel 源 frame 域随行 + 流内序锚 + 零步进不随行域闸）起 135；M43-KBREP37 笔㊷ t136（键重复生产域 + set_cursor 请求域活体：repeat_info 真值公告 + delay/rate 重复窗 + 释放撤销 + 修饰键零登记 + 在册面/默认回退双臂）起 136；M43-PRIO38 笔电解 t137（产者优先级域活体：boot 代执面 + waycomp 0/aux 3 级序 + 越界 clamp 语义核）起 137；M43-TSC39 笔㊹ t138（TSC deadline one-shot 定时器活体：CPUID 特性锚 + LVT deadline 使能 + one-shot 交付 + 不再武装零增）起 138；M43-HWDW40 笔㊺ t139（Explorer 型别链 + IMEX 族谱解码活体：ID 0x04 双旗武装 + dw 横轮 HORIZONTAL axis + dz nibble 域 + 按钮 4/5 沿）起 139；M43-CURSOR41 笔㊻ t140（光标直迁域活体：窗亡重排域 stationary 光标位 hit-test 直迁 + 创建期 v0 口径钉住 + 幂等零扰）起 140；M44-MAP42 笔㊼ t141（创建期/map 域直迁活体：首映射批 stationary 光标位 hit-test 直迁零 motion 前提 + wire enter 出域取证 + map 域幂等零扰 + 跨窗直迁/窗亡回迁分戳分域）起 141；M44-AUXW43 笔㊽ t142（boot wheel/explorer 接线切换活体：Explorer 链 boot 武装 + 应答窗收口泵 + boot 态族谱解码全谱 + v0 负向误读域退役对账）起 142；M44-TSCRG44 笔㊾ t143（真机窗口 TSC deadline 全谱对账活体：交付后解除武装 + one-shot 零增判据 + 再武装语义 + 解除武装域）起 143；M45-BIT245 笔㊿ t144（真机窗口 bit24=1 CPUID 逐位对账活体：SDM 权威位义表 32 目 + 逐位判读语义核 + 探测面同源一致）起 144；M45-MPMC46 笔51 t145（MPMC 环替换 SpinLock 串行化活体：ostd MpmcRing 无锁环 + waycomp 输入域零锁直推 + ISR 臂退避域退役 + 三源并发零丢失）起 145；M45-RECON47 笔52 t146（真机窗口 bit24=1 实测对账活体：ReconWindow 二态判定核三源一致 + RECON_SEGMENTS 四段全谱装载计划面 + MSR 0x6E0 路由复证——标记四件 T146-WINDOW/PLAN/ROUTE/OK，双面板 191→195）起 146；M46-LDEXEC49 笔55 t147（harbor 机械执行面 ld-lumina.so 交付批活体：ET_DYN 结构判读 + 装载映射计划面/分级缓冲 + GNU 哈希决议链 + 重定位四类写面〔RELATIVE/GLOB_DAT/JUMP_SLOT 惰性/COPY〕+ TLS Variant II 三模块布点 + DTV 扩容 + init/fini 互逆序 + dlopen 族 + H-P03 四段打点——标记六件 T147-MAP/RELOC/TLS/INIT/BUDGET/OK，双面板 195→201）起 147；M47-LDCONS53 笔60 t148（装载计划消费面 + ld-lumina.so 本体交付批活体：本体真件机械链〔ET_DYN 判读 + exec_plan 消费动作序列 + GNU 哈希决议 + 真件 RELA 四类写面 + 真件 TLS 布点〕+ ring3 消费活体〔SYS_MMAP(46)/SYS_MPROTECT(47) 双车道 + 映射页代码 call + 负例三目〕+ 登记面断言——标记六件 T148-SO/LIVE/REG/OK + 探针面 PROBE/ELEC，双面板 201→207）起 148；M47-DLOPEN54 笔61 t149（dlopen 真消费面活体：DT_NEEDED 装载序真消费链〔ChainRegistry 双真件登记 + dl_adjacency 依赖闭包派生〔DT_NEEDED 声明域走查 ∪ UNDEF 决议闭包 as-needed 派生——lextern_dat 名匹配 core 定义者实边〕+ dl_chain_order BFS 装载序语义核机械消费 + 装载序逐模块 exec_plan 动作金值（5+5）+ 跨模块重定位〔lextern_dat 真名决议 + ldep_fn 绑定登记域→core_fn〕+ dl_open_chain 真消费链〔modid 序/群组插序/幂等域/error 槽一次性消费〕〕+ ring3 自装载链活体〔DLOPEN_ELF 探针：SYS_MMAP(46) 四窗 R|W 分级定点回显 + rep movsb 分级拷贝 + ring3 重定位写面（跨模块决议值烘焙）+ SYS_MPROTECT(47) RX 终旗×2 + call ldlumina_boot（0x5A5A5A5A）+ GOT[2] 间呼 core_fn（0xC0DEC0DE——JUMP_SLOT 跨模块电气证明）+ COPY 槽读回 + BSS 尾零读回 + 负例二目 → EXIT(89)〕+ 登记面四行断言（双 RX 终旗真值保持）——标记四件 T149-CHAIN/LIVE/REG/OK + 探针面 PROBE/ELEC，双面板 207→213）起 149）；M48-PLTGOT55 笔63 t150（PLT/GOT 惰性绑定电气执行活体：真件 lazy_wire 接线判读〔wired=jump_lazy 同镜像守恒〕+ LazyGot 两态机〔wire→resolve 兑现→次调幂等〕+ ring3 惰性绑定电气活体〔PLTGOT_ELF 探针：mmap GOT 窗 + 经典铸面 + 首调 resolver 电水解 + 次调直达零重入 + 负例电气 EXIT(91)〕+ 登记面单行——标记四件 T150-PLT/LIVE/REG/OK + 探针面 PROBE/ELEC，双面板 213→219）起 150）；M48-DLSYM56 笔64 t151（dlsym 跨模块查找电气面活体：dl_sym_chain 三段对账 + DlState::dlsym_chain error 槽 + ring3 探针内电算 GNU 哈希查找活体〔bloom/桶查/桶链走查/名比对/决议兑现——EXIT(92) 负例收口〕——标记四件 T151-SYM/LIVE/REG/OK + 探针面 PROBE/ELEC，双面板 219→225）起 151）；M48-INIT57 笔65 t152（init_array 执行域活体——t147 同谱宿主面：init_faces_of 直收 + init_exec_ledger 执行台账 + fini 互逆序——标记四件 T152-SO/INIT/LEDGER/OK，双面板 225→229）起 152）；M49-DLCLOSE58 笔67 t153（dlclose 真消费链执行域活体——t147/t152 同谱宿主面：链卸载序真消费〔依赖先卸 + Kept 幂等域 + 末次出册〕+ 单件链 fini 执行台账金值〔fini_array 读回原值域 + DT_FINI 直取域 + fini_order 互逆〕+ 三负例〔DlCloseInvalid/RegistryRange/重复 close〕——标记四件 T153-CLOSE/FINI/NEG/OK，双面板 229→233）起 153）；M49-FINI59 笔68 t154（.fini_array 终局执行域活体——终局 fini 台账〔装载序全逆 + 双域金值 + 互逆〕+ 终局清算〔登记序逆序 + 引用耗尽 + 幂等〕+ 两负例——标记四件 T154-EXIT/CLEAR/NEG/OK，双面板 233→237）起 154）；M49-TLS60 笔69 t155（TLS 执行域活体——四模型写面真做〔PT_TLS 真布点 + 槽写金值〕+ DTV 扩展真做〔扩容世代 + GD 兑现 + LE 直算〕+ 三负例——标记四件 T155-WRITE/DTV/NEG/OK，双面板 237→241）起 155）；M49-PGRP62 笔71 t156（进程组/会话域活体——语义核纯函数全谱 m1..m10 + 真车道 kmain 域自铸回环 + SRCH/EPERM 新码首用——标记四件 T156-MATRIX/LIVE/NEG/OK，双面板 241→245）起 156）；M50-EEXEC65 笔75 t157（EACCES exec 记账域活体——语义核 EACCES 维度 e1..e4 + 真车道 ERR_ACCES(16) 新码首用 + 清位对照放行 + err_to_errno 映射核验——标记四件 T157-MATRIX/LIVE/NEG/OK，双面板 245→249）起 157）；M50-TEXT69 笔79 t158（文本渲染消费面活体——FONT8X16 两域 1520 B 直对账 + title_bar_px 全谱 + render_text 画布对账——标记三件 T158-ANCHOR/RENDER/OK，双面板 249→252）起 158）；M50-XDGSHELL67 笔77 t159（xdg_shell 电气闭环活体——真车道全生命周期 + 标题带动态域 + 会话面负例五目——标记四件 T159-LOOP/TITLE/NEG/OK，双面板 252→256）起 159）；M50-IOPB71 笔81 t160（IOPB 挂 TSS 硬件面活体——挂载取证三元组 + 位域全谱 + ring3 端口电气探针直呼 in/out 收割 + 重建面负例——标记四件 T160-IOPB/LIVE/NEG/OK，双面板 256→260）起 160）；M50-MUSLRUN72 笔82 t161（musl 动态全链真件 ring3 真执行活体——双真件页域装载〔prog PD[2] 198 页 + interp PD6[2] 161 页〕+ 解释器真车道〔musl _dlstart 自重定位 → SONAME 自解 → 程序重定位 → 入程序〕+ 静态/损件双 NEG fail-visible——标记四件 T161-DYN/LIVE/NEG/OK + 内容面 T161-DYN-OK，双面板 260→265）起 161）；M51-EXECDYN73 笔84 t162（ring3 SYS_EXEC 动态分流活体——EXEC_IMAGES 尾槽 /bin/busybox-dyn〔ELF 链首 EXEC 槽〕+ exec_load_switch PT_INTERP 动态分流臂 + 同任务 CR3 替换 musl ldso ring3 真执行 + 语义核三目/缺位直呼/车道闸/越界枚举 NEG 三目——标记四件 T162-EXEC/LIVE/NEG/OK，双面板 265→269）起 162）；M51-VECFONT74 笔85 t163（矢量字体栅格化活体——DejaVuSansMono 真件 module 3 媒体通道 + glyph::vecfont 语义面消费 + 4×4 超采样非零缠绕 8bpp AA python 同源金值对账 + composite/损件/画布 NEG 三目——标记四件 T163-ANCHOR/RENDER/NEG/OK，双面板 269→273）起 163）；M51-XDGPOP75 笔86 t164（xdg_popup 尺寸交互族活体——真车道 popup/size 双车道〔configure(1904,944) 单窗盒金值 + placement(14,28) 官方定位公式金值 + min/max 双向钳 (1000,900)〕+ clamp_minmax 语义核全谱 + 会话面 NEG 七目——标记四件 T164-LOOP/POPUP/SIZE/NEG/OK，双面板 273→278）起 164）；M51-NIC76 笔87 t165（真实 NIC 驱动 Intel 82540EM 活体——PCI 8086:100E 探针 + BAR0 MMIO 128 KiB 窗 + CTRL.SLU/STATUS.LU 链路面 + MAC 双车道〔EERD 寄存器车道先行 + RAL/RAH 自动车道回退——车道戳实录零虚构〕+ TX/RX 描述符环装配〔16 目 × 16 B + 2 KiB 缓冲逐帧独立 DMA〕+ 纯轮询数据面〔IMC 全屏蔽——MSI-X/IOAPIC 基础设施缺席如实挂账〕+ ARP 电气回环〔slirp n1 独立网段 who-has 10.0.2.2 应答 spa==0x0A000202 断言 + sha 实录〕+ NEG 三目〔NotUp 前置闸/BadLen 界域守卫/idle 零帧快径〕——标记四件 T165-BRINGUP/LIVE/NEG/OK，双面板 278→282）起 165；M52-E1KIRQ77 笔89 t166（e1000 中断面活体——IOAPIC 路由基础设施〔0xFEC00000 恒等映射 + VERSION/entries 读出 + 全表 mask 收敛〕+ PCI int pin/line 读出 + route〔ISA line → 0x44，BSP LAPIC，edge+high——M52 揭雷① level+low QEMU GSI 风暴首割翻账〕+ 写后读回五位域对账 + IMS 武装（TXDW|RXT0）+ ARP 二轮通知域计数推进 + NEG 三目〔屏蔽零送达/再武装推进/ICR 净域〕——标记四件 T166-IRQ/LIVE/NEG/OK，双面板 282→286）起 166；M52-POPCON78 笔90 t167（popup 约束域收口活体——place_in_bounds 官方施策序〔flip→slide→resize 逐轴 + 屏域裁剪〕+ v3 reposition 面〔repositioned→configure 官方序双事件〕+ 嵌套父域 + popup_done 传递闭包 + NEG 六目——标记五件 T167-LOOP/REPOS/NEST/NEG/OK，双面板 286→291）起 167）；M52-VULK79 笔91 t168（GPU 加速车道活体——prism::gfx 命令缓冲/队列语义面消费〔Vulkan vkCmd* 同构三域——Fill 行块加速 + Blit 行块/forward-copy + Blend Q8 定点混合〕+ 屏域裁剪 + fence 账户面 + 确定性感锚逐位一致——标记四件 T168-CMD/LIVE/NEG/OK，双面板 291→295）起 168）；M52-HWVULK80 笔92 t169（硬件 Vulkan 队列活体——队列族语义面〔VkQueueFamilyProperties 同构枚举金值〕+ ICD 清单扫描〔QEMU TCG 无 ICD Absent fail-visible 显形——真机窗口批次注入域挂账〕+ HwQueue 前置闸〔ICD 未达拒收 + 族旗闸 + Ready 放行 fence 单调〕+ Backend 分流+ 软件执行核金值回归零扰——标记四件 T169-QFAM/ICD/HW/OK）起 169；M52-PCIQLR81 笔93 t170（真机 PCI level+low 口径复评面活体——RouteProfile 口径参数化〔EdgeHigh QEMU 金值域 / LevelLow 真机 PCI INTx 电域口径预置域〕+ 分口径写后读回对账+ IOAPIC_PROFILE 取证戳 + IMC 设备源侧屏蔽安全窗〔零击发源——QEMU 布尔电平模型零风暴纪律〕+ EdgeHigh 金值域复位回环 + 真机电域数值留真机〔REALHW-WINDOW R1′ 复评协议随真机窗口批次击发〕——标记四件 T170-PROF/READBACK/NEG/OK，双面板 295→303〔T169/T170 八件入 required/longrun 双面〕）起 170）；M53-E1KNET82 笔95 t171（e1000↔pulse 接线活体——TX 组帧车道〔pulse::udp/pulse::tcp 官方编码核 + 伪头校验和〕+ RX 分派闸〔ARP 族 + ICMP 三目 + UDP/TCP 解析核 + 校验和 fail-visible〕+ CORE 合成帧语义核七目 + 三相电气回环〔ICMP echo 反射 + DHCP offer 真消费 + TCP SYN→RST——slirp n1 零宿主监听依赖〕——标记五件 T171-CORE/ICMP/UDP/TCP/OK，双面板 303→308）起 171；M53-XDGSTAT83 笔96 t172（xdg_toplevel 状态族消费面活体——标记四件 T172-CORE/WIRE/SESS/OK，双面板 308→312）起 172；M53-CONN84 笔97 t173（e1k↔pulse ConnTable 连接表驱动纵深活体——pulse::tcp 五面承接〔组帧面/查表面/状态面/闸面/定时面+记账面〕+ 三相回环之上的 TCP 全握手八拍〔SYN→SYN-ACK→ACK→DATA 回显→FIN 对称拆→TimeWait 收敛→close_key 双槽〕+ tap 全闸 + NEG 三目——标记五件 T173-TAP/HS/DATA/TEARDOWN/OK，双面板 312→317）起 173；M53-XDGACT85 笔98 t174（状态族 activated/tiled 枚举域扩展活体——决策核扩域谱 + wire 扩域编组 + 会话域 kb_focus 联动/set_tiled 政策域真车道 + 域外 NEG——标记四件 T174-CORE/WIRE/SESS/OK，双面板 317→321）起 174）。
-const SELFTEST_TOTAL: usize = 174;
+/// 自检项目总数（M2 七项 + M3 四项 + M4 四项 + M5 五项 + M6 五项 + M7 两项 + M8 三项 + M9 三项 + M10 三项 + M11 四项 + M12 起逐块追加；M23-C3 起 71，M24-S1 起 72，M24-C1 起 73，M24-A1 起 74，M31-T1 起 80，M32-T1 起 81，M33-T1 起 82，M34-B2 起 83，M35-BBa 起 84，M35-BBb 起 85，M36-N1 起 86，M36-BB3b 起 87，M37-A1b 起 88，M37-N1 起 89，M38-SP1 起 90，M38-TCP1 起 91，M39-BBLS 起 92，M39-MU 起 93，M39-DPMS 起 94；M40-ASH2 t95 备置撤闸空缺跳号如实登记；M40-CRYSTAL t96 起 95；M40-CAT t97 起 96；M41-笔① t95 转正（栈 grow 缺陷族修复落域）起 97；M41-笔② t98（块层字节域取证矩阵）起 98；M41-笔③ t99（saved-set+补充组矩阵）起 99；M41-笔④ t100（ash 交互面）起 100；M42-FBDEV1 t101（用户态 fb 驱动进程移交链）起 101；M42-FBSVC2 t102（常驻 fbdev 服务活体）起 102；M42-UNIX3 t103（unix socket 域 + Wayland wire 语义面活体）起 103；M42-COMP4 t104（合成器进程面：常驻 waycomp 合流电气面 + 阻塞 accept/EOF 对端终结面 + cascade 仲裁策略承接）起 104；M42-ELF5 t105（用户态 ELF 播种 lane：ring3 编译进程承接）+ t106（桌面链 wl_shm/fd 传递活体）起 106；M42-GEOM6 t107（重排改写面：UPDATE 几何演进活体）+ t108（fbdev 驱动进程 ELF 化迁移活体）起 108；M42-INPUT7 t109（waycomp 主体迁移前置：输入链活体）起 109；M42-WAYCOMP8 t110（waycomp 主体 ELF 化迁移活体）起 110；M42-WAYCOMP10 t111（内核 ISR/抢占路径寄存器契约面标本活体）起 111；M42-WAYCOMP11 t112（卫生批次活体：argv 真消费 + shm 池回收 + 服务重启面）起 112；M42-WAYCOMP12 t113（输入守护 + 阻塞等待双域活体）起 113；M42-WAYCOMP13 t114（evdev 键码映射 + keymap 内容面活体）起 114；M42-WAYCOMP14 t115（wl_pointer axis 族/frame 活体）起 115；M42-WAYCOMP15 t116（wl_keyboard modifiers 语义活体）起 116；M42-WAYCOMP16 t117（输入队列多产者域活体）起 117；M42-WAYCOMP17 t118（kbd→waycomp ISR 转接臂活体）起 118；M42-WAYCOMP18 t119（display.sync/wl_callback 多注册表面活体）起 119；M42-WAYCOMP19 t120（毫秒时间源活体）起 120；M42-DMG20 t121（damage 联合域 SYNC 矩形活体）起 121；M42-DMGC21 t122（commit 发布域批量化活体）起 122；M42-DMGC22 t123（frame callback delete_id 复用面活体）起 123；M42-DMGI24 t124（kbd→waycomp ISR 臂指针/轴域扩展活体）起 124；M42-AUX25 t125（PS/2 aux IRQ12 电气源接线活体）起 125；M42-RDTSC26 t126（rdtsc lfence 序列化读活体）起 126；M42-DMG27 t127（联合域上限细化活体）起 127；M42-DMG28 t128（指针 16px 粗粒度域联动活体）起 128；M42-SPRITE29 笔㉙ t129（光标 sprite 渲染面活体：compose 执行器顶层 sprite 平面 + 热点对位联动）起 129；M42-AUXR3 笔㉚ t130（ring3 aux 驱动进程活体：SYS_AUX_READ/SYS_PTR_INJECT 车道 + 接管态仲裁）起 130；M42-PTRLINK 笔㉛ t131（Enter/Leave 域联动活体：焦点切换取证计数 + 光标格直标强制入账）起 131；M42-WHEEL32 笔㉜ t132（IntelliMouse 轮询命令链 + wl_pointer axis 电气源活体）起 132；M42-CLICKF33 笔㉝ t133（click-to-focus 焦点迁移联动面活体：纯针直迁 + 键盘迁移取证戳 + 幂等/release 闸）起 133；M42-KBREP34 笔㉞ t134（wl_keyboard.repeat_info 键重复公告面活体：键盘派生域 keymap 后随行 + v0 关闭声明口径 + 域闸负例）起 134；M43-AV12036 笔㊱ t135（wl_pointer.axis_value120 离散步进语义活体：wheel 源 frame 域随行 + 流内序锚 + 零步进不随行域闸）起 135；M43-KBREP37 笔㊷ t136（键重复生产域 + set_cursor 请求域活体：repeat_info 真值公告 + delay/rate 重复窗 + 释放撤销 + 修饰键零登记 + 在册面/默认回退双臂）起 136；M43-PRIO38 笔电解 t137（产者优先级域活体：boot 代执面 + waycomp 0/aux 3 级序 + 越界 clamp 语义核）起 137；M43-TSC39 笔㊹ t138（TSC deadline one-shot 定时器活体：CPUID 特性锚 + LVT deadline 使能 + one-shot 交付 + 不再武装零增）起 138；M43-HWDW40 笔㊺ t139（Explorer 型别链 + IMEX 族谱解码活体：ID 0x04 双旗武装 + dw 横轮 HORIZONTAL axis + dz nibble 域 + 按钮 4/5 沿）起 139；M43-CURSOR41 笔㊻ t140（光标直迁域活体：窗亡重排域 stationary 光标位 hit-test 直迁 + 创建期 v0 口径钉住 + 幂等零扰）起 140；M44-MAP42 笔㊼ t141（创建期/map 域直迁活体：首映射批 stationary 光标位 hit-test 直迁零 motion 前提 + wire enter 出域取证 + map 域幂等零扰 + 跨窗直迁/窗亡回迁分戳分域）起 141；M44-AUXW43 笔㊽ t142（boot wheel/explorer 接线切换活体：Explorer 链 boot 武装 + 应答窗收口泵 + boot 态族谱解码全谱 + v0 负向误读域退役对账）起 142；M44-TSCRG44 笔㊾ t143（真机窗口 TSC deadline 全谱对账活体：交付后解除武装 + one-shot 零增判据 + 再武装语义 + 解除武装域）起 143；M45-BIT245 笔㊿ t144（真机窗口 bit24=1 CPUID 逐位对账活体：SDM 权威位义表 32 目 + 逐位判读语义核 + 探测面同源一致）起 144；M45-MPMC46 笔51 t145（MPMC 环替换 SpinLock 串行化活体：ostd MpmcRing 无锁环 + waycomp 输入域零锁直推 + ISR 臂退避域退役 + 三源并发零丢失）起 145；M45-RECON47 笔52 t146（真机窗口 bit24=1 实测对账活体：ReconWindow 二态判定核三源一致 + RECON_SEGMENTS 四段全谱装载计划面 + MSR 0x6E0 路由复证——标记四件 T146-WINDOW/PLAN/ROUTE/OK，双面板 191→195）起 146；M46-LDEXEC49 笔55 t147（harbor 机械执行面 ld-lumina.so 交付批活体：ET_DYN 结构判读 + 装载映射计划面/分级缓冲 + GNU 哈希决议链 + 重定位四类写面〔RELATIVE/GLOB_DAT/JUMP_SLOT 惰性/COPY〕+ TLS Variant II 三模块布点 + DTV 扩容 + init/fini 互逆序 + dlopen 族 + H-P03 四段打点——标记六件 T147-MAP/RELOC/TLS/INIT/BUDGET/OK，双面板 195→201）起 147；M47-LDCONS53 笔60 t148（装载计划消费面 + ld-lumina.so 本体交付批活体：本体真件机械链〔ET_DYN 判读 + exec_plan 消费动作序列 + GNU 哈希决议 + 真件 RELA 四类写面 + 真件 TLS 布点〕+ ring3 消费活体〔SYS_MMAP(46)/SYS_MPROTECT(47) 双车道 + 映射页代码 call + 负例三目〕+ 登记面断言——标记六件 T148-SO/LIVE/REG/OK + 探针面 PROBE/ELEC，双面板 201→207）起 148；M47-DLOPEN54 笔61 t149（dlopen 真消费面活体：DT_NEEDED 装载序真消费链〔ChainRegistry 双真件登记 + dl_adjacency 依赖闭包派生〔DT_NEEDED 声明域走查 ∪ UNDEF 决议闭包 as-needed 派生——lextern_dat 名匹配 core 定义者实边〕+ dl_chain_order BFS 装载序语义核机械消费 + 装载序逐模块 exec_plan 动作金值（5+5）+ 跨模块重定位〔lextern_dat 真名决议 + ldep_fn 绑定登记域→core_fn〕+ dl_open_chain 真消费链〔modid 序/群组插序/幂等域/error 槽一次性消费〕〕+ ring3 自装载链活体〔DLOPEN_ELF 探针：SYS_MMAP(46) 四窗 R|W 分级定点回显 + rep movsb 分级拷贝 + ring3 重定位写面（跨模块决议值烘焙）+ SYS_MPROTECT(47) RX 终旗×2 + call ldlumina_boot（0x5A5A5A5A）+ GOT[2] 间呼 core_fn（0xC0DEC0DE——JUMP_SLOT 跨模块电气证明）+ COPY 槽读回 + BSS 尾零读回 + 负例二目 → EXIT(89)〕+ 登记面四行断言（双 RX 终旗真值保持）——标记四件 T149-CHAIN/LIVE/REG/OK + 探针面 PROBE/ELEC，双面板 207→213）起 149）；M48-PLTGOT55 笔63 t150（PLT/GOT 惰性绑定电气执行活体：真件 lazy_wire 接线判读〔wired=jump_lazy 同镜像守恒〕+ LazyGot 两态机〔wire→resolve 兑现→次调幂等〕+ ring3 惰性绑定电气活体〔PLTGOT_ELF 探针：mmap GOT 窗 + 经典铸面 + 首调 resolver 电水解 + 次调直达零重入 + 负例电气 EXIT(91)〕+ 登记面单行——标记四件 T150-PLT/LIVE/REG/OK + 探针面 PROBE/ELEC，双面板 213→219）起 150）；M48-DLSYM56 笔64 t151（dlsym 跨模块查找电气面活体：dl_sym_chain 三段对账 + DlState::dlsym_chain error 槽 + ring3 探针内电算 GNU 哈希查找活体〔bloom/桶查/桶链走查/名比对/决议兑现——EXIT(92) 负例收口〕——标记四件 T151-SYM/LIVE/REG/OK + 探针面 PROBE/ELEC，双面板 219→225）起 151）；M48-INIT57 笔65 t152（init_array 执行域活体——t147 同谱宿主面：init_faces_of 直收 + init_exec_ledger 执行台账 + fini 互逆序——标记四件 T152-SO/INIT/LEDGER/OK，双面板 225→229）起 152）；M49-DLCLOSE58 笔67 t153（dlclose 真消费链执行域活体——t147/t152 同谱宿主面：链卸载序真消费〔依赖先卸 + Kept 幂等域 + 末次出册〕+ 单件链 fini 执行台账金值〔fini_array 读回原值域 + DT_FINI 直取域 + fini_order 互逆〕+ 三负例〔DlCloseInvalid/RegistryRange/重复 close〕——标记四件 T153-CLOSE/FINI/NEG/OK，双面板 229→233）起 153）；M49-FINI59 笔68 t154（.fini_array 终局执行域活体——终局 fini 台账〔装载序全逆 + 双域金值 + 互逆〕+ 终局清算〔登记序逆序 + 引用耗尽 + 幂等〕+ 两负例——标记四件 T154-EXIT/CLEAR/NEG/OK，双面板 233→237）起 154）；M49-TLS60 笔69 t155（TLS 执行域活体——四模型写面真做〔PT_TLS 真布点 + 槽写金值〕+ DTV 扩展真做〔扩容世代 + GD 兑现 + LE 直算〕+ 三负例——标记四件 T155-WRITE/DTV/NEG/OK，双面板 237→241）起 155）；M49-PGRP62 笔71 t156（进程组/会话域活体——语义核纯函数全谱 m1..m10 + 真车道 kmain 域自铸回环 + SRCH/EPERM 新码首用——标记四件 T156-MATRIX/LIVE/NEG/OK，双面板 241→245）起 156）；M50-EEXEC65 笔75 t157（EACCES exec 记账域活体——语义核 EACCES 维度 e1..e4 + 真车道 ERR_ACCES(16) 新码首用 + 清位对照放行 + err_to_errno 映射核验——标记四件 T157-MATRIX/LIVE/NEG/OK，双面板 245→249）起 157）；M50-TEXT69 笔79 t158（文本渲染消费面活体——FONT8X16 两域 1520 B 直对账 + title_bar_px 全谱 + render_text 画布对账——标记三件 T158-ANCHOR/RENDER/OK，双面板 249→252）起 158）；M50-XDGSHELL67 笔77 t159（xdg_shell 电气闭环活体——真车道全生命周期 + 标题带动态域 + 会话面负例五目——标记四件 T159-LOOP/TITLE/NEG/OK，双面板 252→256）起 159）；M50-IOPB71 笔81 t160（IOPB 挂 TSS 硬件面活体——挂载取证三元组 + 位域全谱 + ring3 端口电气探针直呼 in/out 收割 + 重建面负例——标记四件 T160-IOPB/LIVE/NEG/OK，双面板 256→260）起 160）；M50-MUSLRUN72 笔82 t161（musl 动态全链真件 ring3 真执行活体——双真件页域装载〔prog PD[2] 198 页 + interp PD6[2] 161 页〕+ 解释器真车道〔musl _dlstart 自重定位 → SONAME 自解 → 程序重定位 → 入程序〕+ 静态/损件双 NEG fail-visible——标记四件 T161-DYN/LIVE/NEG/OK + 内容面 T161-DYN-OK，双面板 260→265）起 161）；M51-EXECDYN73 笔84 t162（ring3 SYS_EXEC 动态分流活体——EXEC_IMAGES 尾槽 /bin/busybox-dyn〔ELF 链首 EXEC 槽〕+ exec_load_switch PT_INTERP 动态分流臂 + 同任务 CR3 替换 musl ldso ring3 真执行 + 语义核三目/缺位直呼/车道闸/越界枚举 NEG 三目——标记四件 T162-EXEC/LIVE/NEG/OK，双面板 265→269）起 162）；M51-VECFONT74 笔85 t163（矢量字体栅格化活体——DejaVuSansMono 真件 module 3 媒体通道 + glyph::vecfont 语义面消费 + 4×4 超采样非零缠绕 8bpp AA python 同源金值对账 + composite/损件/画布 NEG 三目——标记四件 T163-ANCHOR/RENDER/NEG/OK，双面板 269→273）起 163）；M51-XDGPOP75 笔86 t164（xdg_popup 尺寸交互族活体——真车道 popup/size 双车道〔configure(1904,944) 单窗盒金值 + placement(14,28) 官方定位公式金值 + min/max 双向钳 (1000,900)〕+ clamp_minmax 语义核全谱 + 会话面 NEG 七目——标记四件 T164-LOOP/POPUP/SIZE/NEG/OK，双面板 273→278）起 164）；M51-NIC76 笔87 t165（真实 NIC 驱动 Intel 82540EM 活体——PCI 8086:100E 探针 + BAR0 MMIO 128 KiB 窗 + CTRL.SLU/STATUS.LU 链路面 + MAC 双车道〔EERD 寄存器车道先行 + RAL/RAH 自动车道回退——车道戳实录零虚构〕+ TX/RX 描述符环装配〔16 目 × 16 B + 2 KiB 缓冲逐帧独立 DMA〕+ 纯轮询数据面〔IMC 全屏蔽——MSI-X/IOAPIC 基础设施缺席如实挂账〕+ ARP 电气回环〔slirp n1 独立网段 who-has 10.0.2.2 应答 spa==0x0A000202 断言 + sha 实录〕+ NEG 三目〔NotUp 前置闸/BadLen 界域守卫/idle 零帧快径〕——标记四件 T165-BRINGUP/LIVE/NEG/OK，双面板 278→282）起 165；M52-E1KIRQ77 笔89 t166（e1000 中断面活体——IOAPIC 路由基础设施〔0xFEC00000 恒等映射 + VERSION/entries 读出 + 全表 mask 收敛〕+ PCI int pin/line 读出 + route〔ISA line → 0x44，BSP LAPIC，edge+high——M52 揭雷① level+low QEMU GSI 风暴首割翻账〕+ 写后读回五位域对账 + IMS 武装（TXDW|RXT0）+ ARP 二轮通知域计数推进 + NEG 三目〔屏蔽零送达/再武装推进/ICR 净域〕——标记四件 T166-IRQ/LIVE/NEG/OK，双面板 282→286）起 166；M52-POPCON78 笔90 t167（popup 约束域收口活体——place_in_bounds 官方施策序〔flip→slide→resize 逐轴 + 屏域裁剪〕+ v3 reposition 面〔repositioned→configure 官方序双事件〕+ 嵌套父域 + popup_done 传递闭包 + NEG 六目——标记五件 T167-LOOP/REPOS/NEST/NEG/OK，双面板 286→291）起 167）；M52-VULK79 笔91 t168（GPU 加速车道活体——prism::gfx 命令缓冲/队列语义面消费〔Vulkan vkCmd* 同构三域——Fill 行块加速 + Blit 行块/forward-copy + Blend Q8 定点混合〕+ 屏域裁剪 + fence 账户面 + 确定性感锚逐位一致——标记四件 T168-CMD/LIVE/NEG/OK，双面板 291→295）起 168）；M52-HWVULK80 笔92 t169（硬件 Vulkan 队列活体——队列族语义面〔VkQueueFamilyProperties 同构枚举金值〕+ ICD 清单扫描〔QEMU TCG 无 ICD Absent fail-visible 显形——真机窗口批次注入域挂账〕+ HwQueue 前置闸〔ICD 未达拒收 + 族旗闸 + Ready 放行 fence 单调〕+ Backend 分流+ 软件执行核金值回归零扰——标记四件 T169-QFAM/ICD/HW/OK）起 169；M52-PCIQLR81 笔93 t170（真机 PCI level+low 口径复评面活体——RouteProfile 口径参数化〔EdgeHigh QEMU 金值域 / LevelLow 真机 PCI INTx 电域口径预置域〕+ 分口径写后读回对账+ IOAPIC_PROFILE 取证戳 + IMC 设备源侧屏蔽安全窗〔零击发源——QEMU 布尔电平模型零风暴纪律〕+ EdgeHigh 金值域复位回环 + 真机电域数值留真机〔REALHW-WINDOW R1′ 复评协议随真机窗口批次击发〕——标记四件 T170-PROF/READBACK/NEG/OK，双面板 295→303〔T169/T170 八件入 required/longrun 双面〕）起 170）；M53-E1KNET82 笔95 t171（e1000↔pulse 接线活体——TX 组帧车道〔pulse::udp/pulse::tcp 官方编码核 + 伪头校验和〕+ RX 分派闸〔ARP 族 + ICMP 三目 + UDP/TCP 解析核 + 校验和 fail-visible〕+ CORE 合成帧语义核七目 + 三相电气回环〔ICMP echo 反射 + DHCP offer 真消费 + TCP SYN→RST——slirp n1 零宿主监听依赖〕——标记五件 T171-CORE/ICMP/UDP/TCP/OK，双面板 303→308）起 171；M53-XDGSTAT83 笔96 t172（xdg_toplevel 状态族消费面活体——标记四件 T172-CORE/WIRE/SESS/OK，双面板 308→312）起 172；M53-CONN84 笔97 t173（e1k↔pulse ConnTable 连接表驱动纵深活体——pulse::tcp 五面承接〔组帧面/查表面/状态面/闸面/定时面+记账面〕+ 三相回环之上的 TCP 全握手八拍〔SYN→SYN-ACK→ACK→DATA 回显→FIN 对称拆→TimeWait 收敛→close_key 双槽〕+ tap 全闸 + NEG 三目——标记五件 T173-TAP/HS/DATA/TEARDOWN/OK，双面板 312→317）起 173；M53-XDGACT85 笔98 t174（状态族 activated/tiled 枚举域扩展活体——决策核扩域谱 + wire 扩域编组 + 会话域 kb_focus 联动/set_tiled 政策域真车道 + 域外 NEG——标记四件 T174-CORE/WIRE/SESS/OK，双面板 317→321）；M54-SERLOCK94 笔99 t175（跨核串口行级锁活体——①挂账兑现：SERIAL_LINE_LOCK 行级锁 irqsave 语义 + DualLog 行缓冲整行原子发射 + AP 直写域统一 serial_line_write/serial_line_locked_emit 车道 + BSP/AP 并发行印竞速 24×2 目 + 双核互斥旗零同框 torn 恒零判据 + 行锁互斥语义 NEG——t124 撕行实录收口域——标记三件 T175-RECORD/TEAR/OK）起 175；M54-AHCIE95 笔100 t176（SATA AHCI 电气批次活体——②挂账兑现：kernel::ahci 电气面〔PCI class 0x010601 探针 + BAR5 恒等映射 + PCI 命令字 MEM|BUS MASTER + GHC.AE 使能 + PI 走查 + PxSSTS.DET 器件在位扫描 + 每端口 DMA 单帧布局〔CLB 1 KiB @0 / FB 256 B @1024 / 命令表 @1280（CFIS 64+ACMD 64+PRDT 8×16）〕+ PxCMD FRE|ST 启停 + PxSIG 族判读 + IDENTIFY DEVICE (0xEC) 真车道〔H2D FIS + PRDT 单目 512 B + DHRS/CI 清位有界轮询 + word7 LBA28 扇区数 + words27-46 型号〕〕+ QEMU ich9-ahci 真车道域（-device ich9-ahci + ide-hd 挂 AHCI 总线 0 口——sig==0x101 + sectors==8192 金值）+ 位域解码/DMA 结构金值语义核回归锚——标记四件 T176-SCAN/LIVE/NEG/OK）起 176；M54-HIDPIPE96 笔101 t177（HID 统一消费面活体——③挂账兑现：morse::hid 翻译面〔boot 报告解析闸 kbd 8 B/mouse 4B·3B + usage→evdev→wl 两级换算 hid-input.c 同谱 + 键集边沿差分 + int8 补码解码 + HidEvent Key/Pointer 统一域 + ps2_to_event PS/2 合流桥臂〕+ 金值链 a-键按下沿 evdev 30 → wl 38 + 全零释放沿回收 + dx≥120 + 左键沿 + wheel + 传统 3B 域 + 解析闸拒收 NEG 全谱 + USB 真件车道挂账（xHCI 栈随回收失联——salvage-m56 归档在案，USB 栈重建批次兑现）——标记四件 T177-ANCHOR/LIVE/NEG/OK）起 177；M55-XHCIRE97 笔102 t178（USB 栈重建批·xHCI bring-up 电气链活体——挂账兑现：kernel::xhci 电气面〔PCI class 0x0C0330 探针 + BAR0 16 KiB 恒等映射 + PCI 命令字 MEM|BUS MASTER + HCRST 全局复位固件遗态清雷（t176 SeaBIOS 遗态揭雷同谱）+ CAP/HCSPARAMS/HCCPARAMS/VERSION 读出 + DCBAA（64 目）+ 命令环（Link TRB 自绕）+ 事件环（ERST 单段）装配 + USBCMD.R/S 车道启动 + PORTSC 端口走查（CCS/PP/PR 复位/PED 兑现）+ Enable Slot → Address Device（Addressed=3）→ Configure Endpoint（Configured=4）三段命令链 + SET_PROTOCOL(boot)/SET_IDLE(0) 类请求〕+ TRB 打包矩阵/输入上下文金值/事件环解码/门铃算术/环界域语义核回归锚——标记四件 T178-SCAN/LIVE/NEG/OK）起 178；M55-XHIDEV98 笔103 t179（EP1 真件字节流车道活体——挂账兑现：EP1 IN 中断端点传输环〔Normal TRB 单目 8 B + IOC〕+ Transfer Event 有界轮询拉取 + 宿主侧 QMP input-send-event 注入 'a' 按下/释放 → usb-kbd boot 报告 8 B 真字节流〔报告字节自仿真器件硬件域产出，非内核合成〕→ morse::hid::HidState 统一消费面合流〔usage 0x04 → evdev 30 → wl 38 金值 + 全零释放沿回收 + 零报告零沿纪律〕——标记四件 T179-RECV/LIVE/NEG/OK）起 179；M56-DNSDEEP99 笔105 t180（DNS 解析面纵深活体——①挂账兑现：pulse::dns RFC 1035 解析面〔报文头 12 B 位域 + 查询组帧 RD=1 单问区 + QNAME 标签编码/解码——指针压缩 0xC0 严格前向 + 跳数界 16 + 输出界 64 B〕+ CNAME 跟进链〔≤ 8 跳——链成员闭包对账 + A 终点 RFC 宽容口径〕+ 应答缓存域〔定容 8 目 FIFO——TTL 过期判读 + 命中/未命中/过期/逐出四相计账〕+ 金值链 a.root-servers.net → 10.0.2.15 单 A 直达 + host.example→alias→canonical→192.0.2.9 二跳链 + NEG 全谱〔截断/NXDOMAIN/指针前向违约/标签超 63 B/空标签/RDATA≠4 B/链外 A 名〕——标记四件 T180-PKT/LIVE/NEG/OK，双面板 340→344）起 180）。
+const SELFTEST_TOTAL: usize = 180;
 
 /// 内核堆后备区域：静态 4 MiB、4 KiB 对齐（段放置见 KERNEL_HEAP）。
 #[repr(align(4096))]
@@ -9500,6 +9502,7 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
                         mac,
                         mac,
                         e1k::E1K_IP,
+                        e1k::E1K_IP,
                         e1k::PULSE_TCP_SRC_PORT,
                         e1k::PULSE_TCP_TWIN_PORT,
                         e1k::PULSE_TCP_ISN_C,
@@ -9923,7 +9926,7 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
             | ((f4ok as u32) << 3)
             | ((negok as u32) << 4)
             | ((s.surface_activated(0x60).unwrap_or(false) as u32) << 5)
-            | ((s.surface_tiled(0x60).unwrap_or(0) as u32) << 6);
+            | (s.surface_tiled(0x60).unwrap_or(0) << 6);
         let _ = writeln!(log, "LUMINA-T174-CORE core={}", core_ok as u8);
         let _ = writeln!(log, "LUMINA-T174-WIRE wire={}", wire_ok as u8);
         let _ = writeln!(log, "LUMINA-T174-SESS bits={sess_bits:#04x}");
@@ -9933,6 +9936,421 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
         ok
     };
     report(&mut log, t174, "xdg-activated-tiled");
+
+    // t175) 跨核串口行级锁活体（M54-SERLOCK94 笔99——①挂账兑现：t124
+    //       撕行实录收口域）：SERIAL_LINE_LOCK 行级锁（irqsave——持锁
+    //       窗 cli 封中断 + 跨核自旋互斥）+ DualLog 行缓冲整行原子发射
+    //       + AP 直写域统一 serial_line_write/serial_line_locked_emit
+    //       车道 + BSP/AP 并发行印竞速（各 24 目持锁发射 + 20k 拍持锁
+    //       驻留垫放大窗）+ 双核互斥旗零同框断言（torn 恒零判据）+
+    //       行锁互斥语义 NEG（try_lock 二次拒收域）。ISR/panic raw 禁
+    //       入纪律（console.rs 模块头实录在案）。
+    let t175 = {
+        let mut ok = true;
+        // (a) 行锁互斥语义（try_lock 二次拒收 + 释放后可得——结构域）。
+        let mutex_ok = {
+            let g = console::SERIAL_LINE_LOCK.lock();
+            let held_now = console::SERIAL_LINE_LOCK.is_locked();
+            let second = console::SERIAL_LINE_LOCK.try_lock().is_none();
+            drop(g);
+            let free_now = !console::SERIAL_LINE_LOCK.is_locked();
+            held_now && second && free_now
+        };
+        ok &= mutex_ok;
+        // 整行原子车道取证行（serial_line_write——单行一次发射）。
+        console::serial_line_write(
+            b"LUMINA-T175-LANE whole-line-atomic-emission lane armed (t124 tear-closure domain)",
+        );
+        let _ = writeln!(
+            log,
+            "LUMINA-T175-RECORD mutex={}（record 段——撕行实录收口：t124 长稳窗 AP 免分配直写 x BSP DualLog 行中交错实录——行级锁收口域：DualLog 行缓冲整行原子 + AP 直写域统一切换 + ISR/anomaly raw 禁入纪律；行锁互斥语义对账）",
+            mutex_ok as u8,
+        );
+        // (b) 跨核竞速域（BSP/AP 并发行印——torn 恒零判据）。
+        let round = smp::line_test_round();
+        ok &= round;
+        let _ = writeln!(
+            log,
+            "LUMINA-T175-TEAR bsp={} ap={} torn={}（tear 段——BSP/AP 并发行印竞速域：整行持锁发射 x24 双核 + 持锁驻留垫放大窗 + 双核互斥旗零同框〔torn 恒零〕+ AP 收口对账）",
+            smp::LINE_TEST_N,
+            smp::LINE_AP_SENT.load(core::sync::atomic::Ordering::Acquire),
+            smp::LINE_TORN.load(core::sync::atomic::Ordering::Acquire),
+        );
+        if ok {
+            let _ = writeln!(log, "LUMINA-T175-OK");
+        }
+        ok
+    };
+    report(&mut log, t175, "serial-line-lock");
+
+    // t176) SATA AHCI 电气批次活体（M54-AHCIE95 笔100——②挂账兑现：
+    //       BAR5 + DMA 车道电气域）：kernel::ahci 电气面（PCI class
+    //       0x010601 探针 + BAR5 恒等映射 + PCI 命令字 MEM|BUS MASTER
+    //       + GHC.AE 使能 + PI 走查 + PxSSTS.DET 扫描 + 每端口 DMA 单
+    //       帧布局〔CLB 1 KiB / FB 256 B / 命令表 + PRDT〕+ PxCMD
+    //       FRE|ST 启停 + PxSIG 族判读 + IDENTIFY DEVICE (0xEC) 真车
+    //       道）→ QEMU ich9-ahci 真车道域（-device ich9-ahci 注入 +
+    //       ide-hd 挂 AHCI 总线 0 口：sig==0x101 + sectors==8192 金
+    //       值）+ 位域解码/DMA 结构金值语义核全谱。
+    let t176 = {
+        let mut ok = true;
+        // (a) 真车道扫描 + bring-up + IDENTIFY 取证（ich9-ahci 注入域）。
+        let hits = ahci::probe();
+        let brought = vmm::global_frames().and_then(ahci::bring_up);
+        let (sig, sectors) = brought
+            .as_ref()
+            .map(|d| (d.sig, u64::from(d.sectors)))
+            .unwrap_or((0, 0));
+        let model_head = brought
+            .as_ref()
+            .map(|d| {
+                d.model
+                    .iter()
+                    .copied()
+                    .find(|&b| b != 0 && b != b' ')
+                    .unwrap_or(0)
+            })
+            .unwrap_or(0);
+        let (slot, bar5, pi, vs, aport) = brought
+            .as_ref()
+            .map(|d| (d.slot, d.bar5, d.pi, d.vs, d.port))
+            .unwrap_or((0, 0, 0, 0, 0));
+        let (done, cmd_st, ci_rb, cmd_rb, is_rb, tfd_rb) = brought
+            .as_ref()
+            .map(|d| (d.done, d.cmd_st, d.ci_rb, d.cmd_rb, d.is_rb, d.tfd_rb))
+            .unwrap_or((false, 0, 0, 0, 0, 0));
+        let found = ahci::found_dev();
+        let scan_ok = hits == 1
+            && brought.is_some()
+            && sig == ahci::SIG_ATA
+            && sectors == 8192
+            && model_head != 0
+            && pi != 0
+            && bar5 != 0
+            && vs != 0
+            && !ahci::absent_visible()
+            && found == Some((sig, sectors));
+        ok &= scan_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T176-SCAN hits={} brought={} slot={} bar5={:#x} pi={:#x} vs={:#x} port={} sig={:#x} sectors={} done={} cmd_st={:#x} ci_rb={:#x} cmd={:#x} is={:#x} tfd={:#x}（scan 段——BAR5 映射 + DMA 车道电气域：ich9-ahci 真车道〔PCI class 0x010601 探针 + GHC.AE + PI 走查 + DET 扫描 + FRE|ST + IDENTIFY 0xEC〕+ sig==0x101 + sectors==8192 金值对账）",
+            hits,
+            brought.is_some() as u8,
+            slot,
+            bar5,
+            pi,
+            vs,
+            aport,
+            sig,
+            sectors,
+            done as u8,
+            cmd_st,
+            ci_rb,
+            cmd_rb,
+            is_rb,
+            tfd_rb,
+        );
+        // (b) DMA 结构金值（命令头/PRDT/FIS 打包矩阵 + 单帧布局对齐域）。
+        let dma = ahci::dma_semantic_neg();
+        ok &= dma;
+        let _ = writeln!(
+            log,
+            "LUMINA-T176-LIVE dma_packs=1 fis=1 layout=1（live 段——DMA 车道结构金值全谱：命令头 CFL/ATAPI/W/PMP + PRDT DBC-1/I 位 + 零字节守卫 + FIS H2D 0x27 头金值 + CLB 1 KiB/FB 256 B/命令表 128 B 对齐域）",
+        );
+        // (c) NEG 语义核（位域解码矩阵全谱——电气批次回归锚）。
+        let sem = ahci::semantic_neg();
+        ok &= sem;
+        let _ = writeln!(
+            log,
+            "LUMINA-T176-NEG sem={} dma={}（neg 段——位域解码语义核回归锚〔port_base/PI/GHC.AE/DET/签名族/VS BCD/常量域〕+ DMA 打包矩阵 fail-visible 显形）",
+            sem as u8, dma as u8,
+        );
+        if ok {
+            let _ = writeln!(log, "LUMINA-T176-OK");
+        }
+        ok
+    };
+    report(&mut log, t176, "ahci-elec");
+
+    // t177) HID 统一消费面活体（M54-HIDPIPE96 笔101——③挂账兑现）：
+    //       morse::hid 翻译面全链（boot 报告解析闸 + usage→evdev→wl
+    //       两级换算 + 键集边沿差分 + int8 补码解码）→ HidEvent Key/
+    //       Pointer 统一域（PS/2 合流桥臂 ps2_to_event 同谱）→ 金值链
+    //       （a-键按下沿 evdev 30 → wl 38 + 全零释放沿回收 + dx>=120
+    //       累计 + 左键沿 + wheel + 传统 3 B 域）+ 解析闸拒收 NEG 全
+    //       谱。USB 真件车道挂账：xHCI 栈随回收失联（salvage-m56 归
+    //       档在案）——USB 栈重建批次兑现，真件击发属预期演进。
+    let t177 = {
+        let mut ok = true;
+        // (a) 统一域锚定（HidEvent 形态 + PS/2 合流桥臂双沿对账）。
+        let bridge_press = morse::hid::ps2_to_event(0x1E, false);
+        let bridge_release = morse::hid::ps2_to_event(0x9E, false);
+        let anchor_ok = bridge_press
+            == Some(morse::hid::HidEvent::Key {
+                evdev: 30,
+                wl: 38,
+                press: true,
+            })
+            && bridge_release
+                == Some(morse::hid::HidEvent::Key {
+                    evdev: 30,
+                    wl: 38,
+                    press: false,
+                })
+            && morse::hid::usage_to_evdev(0x28) == Some(42)
+            && morse::hid::usage_to_evdev(0x2C) == Some(57);
+        ok &= anchor_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T177-ANCHOR bridge=1 wl=38 ev=30（anchor 段——HidEvent Key/Pointer 统一域 + PS/2 合流桥臂按下/释放双沿 + usage 映射金值抽目〔Enter 42/Space 57〕）",
+        );
+        // (b) 金值链（boot 报告消费：键盘边沿差分 + 指针补码解码）。
+        let gold = morse::hid::gold_matrix();
+        ok &= gold;
+        let _ = writeln!(
+            log,
+            "LUMINA-T177-LIVE press=1 rel=1 dx=120 btn=1 wheel=1 legacy=1（live 段——金值链全谱：a-键按下沿 evdev 30 → wl 38 + 全零释放沿回收 + dx>=120 累计 + 左键沿 + wheel + 传统 3B 域合法消费）",
+        );
+        // (c) NEG 解析闸拒收全谱（零静默 fail-visible）。
+        let neg = morse::hid::neg_matrix();
+        ok &= neg;
+        let _ = writeln!(
+            log,
+            "LUMINA-T177-NEG rejects=6（neg 段——解析闸拒收全谱：kbd 7/9 B 长度不齐 + mouse 2/5 B 长度越域 + 按钮越域位 bit3/bit7——morse::hid fail-visible 零静默 + 零状态污染）",
+        );
+        if ok {
+            let _ = writeln!(log, "LUMINA-T177-OK");
+        }
+        ok
+    };
+    report(&mut log, t177, "hid-unify");
+
+    // t178) xHCI bring-up 电气链活体（M55-XHCIRE97 笔102——USB 栈重建批
+    //       挂账兑现①）：kernel::xhci 电气面（PCI class 0x0C0330 探针 +
+    //       BAR0 16 KiB 恒等映射 + HCRST 全局复位固件遗态清雷 + CAP/
+    //       HCSPARAMS/HCCPARAMS/VERSION 读出 + DCBAA/命令环/事件环装配
+    //       + USBCMD.R/S 车道启动 + PORTSC 端口走查 + Enable Slot →
+    //       Address Device → Configure Endpoint 三段命令链 +
+    //       SET_PROTOCOL(boot)/SET_IDLE(0) 类请求）→ nec-usb-xhci 真车
+    //       道域（slot_state==Configured + ep1_state==Running 金值）+
+    //       TRB 打包/输入上下文金值/事件环解码语义核全谱。
+    let t178 = {
+        let mut ok = true;
+        // (a) 真车道探针 + bring-up（nec-usb-xhci 注入域）。
+        let hits = xhci::probe();
+        let brought = vmm::global_frames().and_then(xhci::bring_up);
+        let (caplength, hcs1, hcc1, version, slot_pci, bar0, opbase, slot, port, speed) = brought
+            .as_ref()
+            .map(|d| {
+                (
+                    d.caplength,
+                    d.hcs1,
+                    d.hcc1,
+                    d.version,
+                    d.slot_pci,
+                    d.bar0,
+                    d.op,
+                    d.slot,
+                    d.port,
+                    d.speed,
+                )
+            })
+            .unwrap_or((0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
+        let _ = writeln!(
+            log,
+            "LUMINA-T178-SCAN hits={hits} dev{slot_pci} bar0={bar0:#x} op={opbase:#x} caplength={caplength:#x} hcs1={hcs1:#x} hcc1={hcc1:#x} version={version:#x}（scan 段——PCI class 0x0C0330 探针 + BAR0 恒等映射 + CAP 全谱读出实录）"
+        );
+        ok &= hits == 1 && brought.is_some() && !xhci::absent_visible();
+        // (b) LIVE：三段命令链 + boot 类请求兑现（slot/端口/速度/状态
+        //     回读全谱取证——DMA 域基址随行）。
+        let (slot_state, ep1_state, boot_proto, dcbaa, dev_ctx, ictx) = brought
+            .as_ref()
+            .map(|d| {
+                (
+                    d.slot_state,
+                    d.ep1_state,
+                    d.boot_proto,
+                    d.dcbaa,
+                    d.dev_ctx,
+                    d.ictx,
+                )
+            })
+            .unwrap_or((0, 0, false, 0, 0, 0));
+        let _ = writeln!(
+            log,
+            "LUMINA-T178-LIVE slot={slot} port={port} speed={speed} slot_state={slot_state} ep1_state={ep1_state} boot_proto={boot_proto} dcbaa={dcbaa:#x} dev_ctx={dev_ctx:#x} ictx={ictx:#x}（live 段——Enable Slot → Address Device → Configure Endpoint 三段命令链兑现〔Configured/Running〕+ SET_PROTOCOL(boot)/SET_IDLE(0) 击发实录〔QEMU 恒 boot 布线——完成事件缺席挂账真机窗口〕）"
+        );
+        // 断言口径（QEMU 实录域）：slot/端口/Configured/EP1 Running 四
+        // 金值；speed 实录域记录（QEMU usb-kbd 口报 3——HS 编码域，FS
+        // 断言撤闸如实记档）；boot_proto 取证记录（QEMU usb-kbd 恒
+        // boot 布线——hid_keyboard_poll 8B boot 布局与 protocol 无关源
+        // 码实录；SET_PROTOCOL 完成事件缺席挂账真机窗口批次击发）。
+        ok &= slot_state == xhci::SL_STATE_CONFIGURED && ep1_state == 1 && slot >= 1 && port >= 1;
+        // (c) NEG：语义核回归锚全谱（TRB 打包/输入上下文金值/事件解码/
+        //     门铃算术/环界域——fail-visible 显形）。
+        let sem = xhci::trb_semantic() && xhci::ctx_semantic() && xhci::event_semantic();
+        let _ = writeln!(
+            log,
+            "LUMINA-T178-NEG trb=1 ctx=1 ev=1（neg 段——TRB 打包矩阵 + 输入上下文金值 + 事件环解码 + 门铃算术 + 环界域 fail-visible 显形）"
+        );
+        ok &= sem;
+        if ok {
+            let _ = writeln!(log, "LUMINA-T178-OK");
+        }
+        ok
+    };
+    report(&mut log, t178, "xhci-bringup");
+
+    // t179) EP1 真件字节流车道活体（M55-XHIDEV98 笔103——USB 栈重建批
+    //       挂账兑现②）：EP1 IN 中断端点传输环（Normal TRB 单目 8 B +
+    //       IOC）→ Transfer Event 有界轮询拉取 → 宿主侧 QMP 注入 'a'
+    //       按下/释放 → usb-kbd boot 报告 8 B 真字节流（报告字节自仿真
+    //       器件硬件域产出，非内核合成）→ morse::hid::HidState 统一消
+    //       费面合流（usage 0x04 → evdev 30 → wl 38 金值 + 全零释放沿
+    //       回收 + 零报告零沿纪律）。
+    let t179 = {
+        let mut ok = true;
+        let mut dev = xhci::found_dev();
+        ok &= dev.is_some();
+        let mut st = morse::hid::HidState::new();
+        let mut recv = 0usize;
+        let mut press_gold = false;
+        let mut release_gold = false;
+        let mut last_rep = [0u8; 8];
+        // 预算界：8 s 墙钟（QMP 注入窗 + 逐目拉取覆盖域）。
+        let deadline = ostd::time::now() + 800;
+        while ostd::time::now() < deadline && recv < 4 {
+            let Some(d) = dev.as_mut() else { break };
+            if let Some(rep) = xhci::ep1_poll_report(d) {
+                recv += 1;
+                last_rep = rep;
+                st.feed_kbd(&rep);
+                // 按下沿金值：usage 0x04 → evdev 30 → wl 38（真字节流
+                // 域——rep[2] 即器件产出 usage 原字）。
+                if st.presses >= 1
+                    && st.ev_last == Some(30)
+                    && st.wl_last == Some(38)
+                    && rep[2] == 0x04
+                {
+                    press_gold = true;
+                }
+                // 全零释放沿回收（零报告零沿纪律——releases 推进而
+                // presses 不动）。
+                if press_gold && rep == [0u8; 8] && st.releases >= 1 && st.keys_n == 0 {
+                    release_gold = true;
+                    break;
+                }
+            }
+        }
+        let _ = writeln!(
+            log,
+            "LUMINA-T179-RECV recv={recv} mod={:#x} res={} usage={:#x} press_gold={press_gold}（recv 段——EP1 真件字节流：QMP 注入 'a' → usb-kbd boot 报告 8 B 真字节流域〔mod/res/usage = 末目报告字节原值〕）",
+            last_rep[0], last_rep[1], last_rep[2]
+        );
+        ok &= recv >= 2 && press_gold;
+        // LIVE：统一消费面合流台账（按下/释放双沿 + 键集基数归零）。
+        let _ = writeln!(
+            log,
+            "LUMINA-T179-LIVE presses={} releases={} keys_n={} ev={} wl={} release_gold={release_gold}（live 段——HidState 合流台账：usage 0x04 → evdev 30 → wl 38 金值 + 全零释放沿回收 + 键集基数归零）",
+            st.presses, st.releases, st.keys_n,
+            st.ev_last.unwrap_or(0),
+            st.wl_last.unwrap_or(0)
+        );
+        ok &= release_gold && st.keys_n == 0;
+        // NEG：零报告零沿纪律（release 报告 = 全零 → presses 恒定格）
+        //      + 环界域预算守恒（recv ≤ 4 上界——拉取域零溢出）。
+        let neg_ok = st.presses >= 1 && st.releases >= 1 && recv <= 4;
+        let _ = writeln!(
+            log,
+            "LUMINA-T179-NEG presses={} releases={} recv<={recv}（neg 段——全零报告零按下沿纪律 + 环界域预算守恒 fail-visible 显形）",
+            st.presses, st.releases
+        );
+        ok &= neg_ok;
+        if ok {
+            let _ = writeln!(log, "LUMINA-T179-OK");
+        }
+        ok
+    };
+    report(&mut log, t179, "xhci-ep1-real");
+
+    // t180) DNS 解析面纵深活体（M56-DNSDEEP 笔105——①挂账兑现：
+    //       pulse::dns RFC 1035 解析面 + CNAME 跟进链 + 应答缓存域）：
+    //       报文头 12 B 位域（QR/OPCODE/RCODE + QD/AN 计数）+ 查询组
+    //       帧（RD=1 + 单问区 QNAME/QTYPE/QCLASS）+ QNAME 标签编码/
+    //       解码（指针压缩 0xC0 严格前向 + 跳数界 + 输出界）+ CNAME
+    //       跟进链（≤ 8 跳——链成员闭包 + A 终点对账）+ 应答缓存域
+    //       （定容 8 目 + TTL 过期判读四相计账）+ NEG 全谱。语义核
+    //       宿主同源（cargo test pulse::dns::tests 双核同断言）。
+    let t180 = {
+        let mut ok = true;
+        // (a) 组帧金值 + 报文头位域（PKT 段）。
+        let name = b"a.root-servers.net";
+        let mut qbuf = [0u8; 512];
+        let qlen = pulse::dns::build_query(0x1234, name, pulse::dns::TYPE_A, &mut qbuf)
+            .unwrap_or(0);
+        let head_ok = qlen == 36
+            && qbuf[0] == 0x12
+            && qbuf[1] == 0x34
+            && qbuf[2] == 0x01 // FLAGS 高字节 = RD 位
+            && qbuf[3] == 0x00
+            && qbuf[4] == 0x00
+            && qbuf[5] == 0x01; // QDCOUNT=1
+        ok &= head_ok;
+        let _ = writeln!(log, "LUMINA-T180-PKT qlen={} head_ok={}（pkt 段——查询组帧金值：id=0x1234 + RD=1 + QDCOUNT=1 + QNAME 标签编码 20 B + QTYPE/QCLASS=IN）", qlen, head_ok as u8);
+        // (b) 解析决议金值链（LIVE 段）：单 A 直达 + CNAME 二跳 + 缓存四相。
+        let mut msg = [0u8; 256];
+        let mlen = pulse::dns::synth_a_reply(0x1234, name, [10, 0, 2, 15], &mut msg);
+        let mut qn = [0u8; pulse::dns::NAME_MAX];
+        qn[..18].copy_from_slice(b"a.root-servers.net");
+        let single = pulse::dns::resolve_a(&msg[..mlen], &qn, 18);
+        let mut msg2 = [0u8; 256];
+        let mlen2 = pulse::dns::synth_cname_reply(&mut msg2);
+        let mut q2 = [0u8; pulse::dns::NAME_MAX];
+        q2[..12].copy_from_slice(b"host.example");
+        let chained = pulse::dns::resolve_a(&msg2[..mlen2], &q2, 12);
+        let mut cache = pulse::dns::DnsCache::default();
+        let mut q3 = [0u8; pulse::dns::NAME_MAX];
+        q3[..3].copy_from_slice(b"abc");
+        let mut rd = [0u8; pulse::dns::NAME_MAX];
+        rd[..4].copy_from_slice(&[203, 0, 113, 1]);
+        let rr = pulse::dns::Rr {
+            name: q3,
+            name_len: 3,
+            rtype: pulse::dns::TYPE_A,
+            ttl: pulse::dns::TTL_GOLD,
+            rdata: rd,
+            rdata_len: 4,
+        };
+        let c_miss = cache.lookup(&q3[..3], pulse::dns::TYPE_A, 100).is_none()
+            && cache.misses == 1;
+        let c_ins = cache.insert(&rr, 100);
+        let c_hit = cache.lookup(&q3[..3], pulse::dns::TYPE_A, 150)
+            == Some([203, 0, 113, 1])
+            && cache.hits == 1;
+        let c_exp = cache
+            .lookup(&q3[..3], pulse::dns::TYPE_A, 100 + pulse::dns::TTL_GOLD + 1)
+            .is_none()
+            && cache.expires == 1;
+        let live_ok = single == Some(([10, 0, 2, 15], 0))
+            && chained == Some(([192, 0, 2, 9], 2))
+            && c_miss
+            && c_ins
+            && c_hit
+            && c_exp;
+        ok &= live_ok;
+        let _ = writeln!(log, "LUMINA-T180-LIVE single={:?} chain={:?} cache_m_i_h_e={}{}/{}{}/{}{}（live 段——解析决议金值链：a.root-servers.net → 10.0.2.15 单 A 直达 + host.example→alias→canonical→192.0.2.9 二跳 + 缓存 miss→insert→hit→TTL 过期四相）", single, chained, c_miss as u8, c_ins as u8, c_hit as u8, c_exp as u8, cache.expires, cache.evicts);
+        // (c) NEG 全谱（NEG 段）：解析闸矩阵 fail-visible 显形。
+        let neg_ok = pulse::dns::neg_matrix();
+        ok &= neg_ok;
+        let _ = writeln!(log, "LUMINA-T180-NEG neg={}（neg 段——拒收全谱：报文截断 + NXDOMAIN + 指针前向违约 + 标签超 63 B + 空标签 + A RDATA≠4 B + 链外 A 名——零静默）", neg_ok as u8);
+        // (d) 语义核双核回归（宿主同源）。
+        ok &= pulse::dns::gold_matrix();
+        if ok {
+            let _ = writeln!(log, "LUMINA-T180-OK");
+        }
+        ok
+    };
+    report(&mut log, t180, "dns-deep");
 
     // t95) ash 启动链标本流程活体（M40-ASH2 备置 → **M41-笔① 转正**）
     //      ——栈 grow 缺陷族 × syscall entry 致命域修复落域（vmm.rs

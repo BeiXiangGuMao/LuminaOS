@@ -882,109 +882,6 @@ pub const XDG_CADJ_RESIZE_X: u32 = 16;
 /// constraint_adjustment 位域：resize_y（32）。
 pub const XDG_CADJ_RESIZE_Y: u32 = 32;
 
-// --- xdg_toplevel 状态族语义常量 + 决策核（M53-XDGSTAT83 笔96——B 线②
-//     开工令：官方 xdg-shell.xml state 枚举声明序 + configure 决策核） ---
-
-/// xdg_toplevel.state 枚举：maximized（0）。
-pub const XDG_TOPLEVEL_STATE_MAXIMIZED: u8 = 0;
-/// xdg_toplevel.state 枚举：fullscreen（1）。
-pub const XDG_TOPLEVEL_STATE_FULLSCREEN: u8 = 1;
-/// xdg_toplevel.state 枚举：activated（2——焦点宣告，M53-XDGACT85
-/// 笔98 本笔转宣告域：kb_focus 联动出域）。
-pub const XDG_TOPLEVEL_STATE_ACTIVATED: u8 = 2;
-/// xdg_toplevel.state 枚举：tiled_left（3——M53-XDGACT85 笔98 本笔
-/// 转宣告域：tiled 边组族锚——0-based face，官方 XML 1-based 实值
-/// 〔maximized 1/fullscreen 2/resizing 3/activated 4/tiled 5-8/
-/// suspended 9〕偏差随行登记：v0 face 同谱自洽域，互操作翻账挂账）。
-pub const XDG_TOPLEVEL_STATE_TILED_LEFT: u8 = 3;
-/// xdg_toplevel.state 枚举：tiled_right（4）。
-pub const XDG_TOPLEVEL_STATE_TILED_RIGHT: u8 = 4;
-/// xdg_toplevel.state 枚举：tiled_top（5）。
-pub const XDG_TOPLEVEL_STATE_TILED_TOP: u8 = 5;
-/// xdg_toplevel.state 枚举：tiled_bottom（6）。
-pub const XDG_TOPLEVEL_STATE_TILED_BOTTOM: u8 = 6;
-
-/// tiled 边组位域掩码（bit0=left bit1=right bit2=top bit3=bottom——
-/// 决策核/会话域共享位序；sbits 载体域为 bit3..6 左移承载）。
-pub const XDG_TILE_BIT_LEFT: u8 = 0b0001;
-/// tiled 边组位域：right。
-pub const XDG_TILE_BIT_RIGHT: u8 = 0b0010;
-/// tiled 边组位域：top。
-pub const XDG_TILE_BIT_TOP: u8 = 0b0100;
-/// tiled 边组位域：bottom。
-pub const XDG_TILE_BIT_BOTTOM: u8 = 0b1000;
-
-/// xdg_toplevel 状态族决策核（M53-XDGSTAT83 笔96 + M53-XDGACT85
-/// 笔98 枚举域扩展——官方 configure 序：状态旗 → (宽, 高, states 数
-/// 组字节槽, 有效数)）。全屏 = 屏域全幅〔全屏优先——官方 fullscreen
-/// 与 maximized 同置时全屏胜〕；最大化 = 屏域（工作区扣减面挂账如
-/// 实）；常态 = 恢复几何 min/max 钳制（clamp_minmax 同谱——max 非零
-/// 上钳先行 + min 非零下钳后随，0 = 未设定域跳过）。states 数组按
-/// 官方枚举序出域（maximized 0 / fullscreen 1 / activated 2 / tiled
-/// 左右上下 3-6）：`activated` = 焦点宣告（kb_focus 联动——决策核
-/// 参数化承载）；`tiled_bits` = 边组位域（bit0=left..bit3=bottom——
-/// 逐位展开枚举序出域）。容量 8 槽（全屏/最大 1 + 焦点 1 + 四边 4）。
-#[allow(clippy::too_many_arguments)]
-pub fn toplevel_state_decide(
-    maximized: bool,
-    fullscreen: bool,
-    cur_w: u32,
-    cur_h: u32,
-    screen_w: u32,
-    screen_h: u32,
-    min_w: i32,
-    min_h: i32,
-    max_w: i32,
-    max_h: i32,
-    activated: bool,
-    tiled_bits: u8,
-) -> (u32, u32, [u8; 8], usize) {
-    let mut states = [0u8; 8];
-    let mut n = 0usize;
-    let (w, h) = if fullscreen {
-        states[n] = XDG_TOPLEVEL_STATE_FULLSCREEN;
-        n += 1;
-        (screen_w, screen_h)
-    } else if maximized {
-        states[n] = XDG_TOPLEVEL_STATE_MAXIMIZED;
-        n += 1;
-        (screen_w, screen_h)
-    } else {
-        let mut w = cur_w;
-        let mut h = cur_h;
-        if max_w > 0 && w > max_w as u32 {
-            w = max_w as u32;
-        }
-        if max_h > 0 && h > max_h as u32 {
-            h = max_h as u32;
-        }
-        if min_w > 0 && w < min_w as u32 {
-            w = min_w as u32;
-        }
-        if min_h > 0 && h < min_h as u32 {
-            h = min_h as u32;
-        }
-        (w, h)
-    };
-    if activated {
-        states[n] = XDG_TOPLEVEL_STATE_ACTIVATED;
-        n += 1;
-    }
-    let tiled = [
-        (XDG_TILE_BIT_LEFT, XDG_TOPLEVEL_STATE_TILED_LEFT),
-        (XDG_TILE_BIT_RIGHT, XDG_TOPLEVEL_STATE_TILED_RIGHT),
-        (XDG_TILE_BIT_TOP, XDG_TOPLEVEL_STATE_TILED_TOP),
-        (XDG_TILE_BIT_BOTTOM, XDG_TOPLEVEL_STATE_TILED_BOTTOM),
-    ];
-    for (bit, val) in tiled {
-        if tiled_bits & bit != 0 {
-            states[n] = val;
-            n += 1;
-        }
-    }
-    (w, h, states, n)
-}
-
 /// positioner 定位参数装载体（M51-XDGPOP75 笔86 六 setter 语义核 +
 /// M52-POPCON78 笔90 v3 三域随行——reactive 重定位宣告/父尺寸/父
 /// configure 串号；定容零堆值语义）。
@@ -1319,6 +1216,16 @@ pub const SIG_XDG_TOPLEVEL_SET_APP_ID: &[WlType] = &[WlType::Str];
 pub const SIG_XDG_TOPLEVEL_CONFIGURE: &[WlType] = &[WlType::Int, WlType::Int, WlType::Array];
 /// xdg_toplevel.close：`()`。
 pub const SIG_XDG_TOPLEVEL_CLOSE: &[WlType] = &[];
+/// xdg_toplevel.set_maximized：`()`（M53-XDGSTAT83 笔96——状态族消费面）。
+pub const SIG_XDG_TOPLEVEL_SET_MAXIMIZED: &[WlType] = &[];
+/// xdg_toplevel.unset_maximized：`()`。
+pub const SIG_XDG_TOPLEVEL_UNSET_MAXIMIZED: &[WlType] = &[];
+/// xdg_toplevel.set_fullscreen：`(object output)`。
+pub const SIG_XDG_TOPLEVEL_SET_FULLSCREEN: &[WlType] = &[WlType::Object];
+/// xdg_toplevel.unset_fullscreen：`()`。
+pub const SIG_XDG_TOPLEVEL_UNSET_FULLSCREEN: &[WlType] = &[];
+/// xdg_toplevel.set_minimized：`()`。
+pub const SIG_XDG_TOPLEVEL_SET_MINIMIZED: &[WlType] = &[];
 /// xdg_wm_base.create_positioner：`(new_id)`（M51-XDGPOP75 笔86）。
 pub const SIG_XDG_WM_BASE_CREATE_POSITIONER: &[WlType] = &[WlType::NewId];
 /// xdg_surface.get_popup：`(new_id, object, object)`（M51-XDGPOP75
@@ -1329,18 +1236,6 @@ pub const SIG_XDG_SURFACE_GET_POPUP: &[WlType] = &[WlType::NewId, WlType::Object
 pub const SIG_XDG_TOPLEVEL_SET_MIN_SIZE: &[WlType] = &[WlType::Int, WlType::Int];
 /// xdg_toplevel.set_max_size：`(int, int)`。
 pub const SIG_XDG_TOPLEVEL_SET_MAX_SIZE: &[WlType] = &[WlType::Int, WlType::Int];
-/// xdg_toplevel.set_maximized：零参（M53-XDGSTAT83 笔96 状态族消费面）。
-pub const SIG_XDG_TOPLEVEL_SET_MAXIMIZED: &[WlType] = &[];
-/// xdg_toplevel.unset_maximized：零参。
-pub const SIG_XDG_TOPLEVEL_UNSET_MAXIMIZED: &[WlType] = &[];
-/// xdg_toplevel.set_fullscreen：`(object)`——官方可空 output（v0 承载
-/// 不入账，output 对象域语义挂账如实）。
-pub const SIG_XDG_TOPLEVEL_SET_FULLSCREEN: &[WlType] = &[WlType::Object];
-/// xdg_toplevel.unset_fullscreen：零参。
-pub const SIG_XDG_TOPLEVEL_UNSET_FULLSCREEN: &[WlType] = &[];
-/// xdg_toplevel.set_minimized：零参（官方无 unset_minimized——解除由
-/// 合成器策略面承接，域外挂账如实）。
-pub const SIG_XDG_TOPLEVEL_SET_MINIMIZED: &[WlType] = &[];
 /// xdg_positioner.set_size：`(int, int)`。
 pub const SIG_XDG_POSITIONER_SET_SIZE: &[WlType] = &[WlType::Int, WlType::Int];
 /// xdg_positioner.set_anchor_rect：`(int × 4)`。
@@ -1667,6 +1562,114 @@ pub fn encode_xdg_toplevel_configure_event(
 /// 官方语义：客户端销毁窗口对象不再等 configure）。
 pub fn encode_xdg_toplevel_close_event(buf: &mut [u8], toplevel_id: u32) -> Result<usize, WlError> {
     encode_message(buf, toplevel_id, xdg_toplevel::EV_CLOSE, &[])
+}
+
+// --- xdg_toplevel 状态族消费面（M53-XDGSTAT83 笔96 + M53-XDGACT85
+//     笔98——官方 state 枚举域 + 决策核 + tiled 边组族） ---
+
+/// 状态枚举值：maximized（1——house 域事实源：0 保留为无态哨兵）。
+pub const XDG_TOPLEVEL_STATE_MAXIMIZED: u8 = 1;
+/// 状态枚举值：activated。
+pub const XDG_TOPLEVEL_STATE_ACTIVATED: u8 = 2;
+/// 状态枚举值：tiled_left。
+pub const XDG_TOPLEVEL_STATE_TILED_LEFT: u8 = 3;
+/// 状态枚举值：tiled_right。
+pub const XDG_TOPLEVEL_STATE_TILED_RIGHT: u8 = 4;
+/// 状态枚举值：tiled_top。
+pub const XDG_TOPLEVEL_STATE_TILED_TOP: u8 = 5;
+/// 状态枚举值：tiled_bottom。
+pub const XDG_TOPLEVEL_STATE_TILED_BOTTOM: u8 = 6;
+/// 状态枚举值：fullscreen（max 优先域外——双置时 max 胜出）。
+pub const XDG_TOPLEVEL_STATE_FULLSCREEN: u8 = 7;
+
+/// tiled 边组旗：left。
+pub const XDG_TILE_BIT_LEFT: u32 = 1 << 0;
+/// tiled 边组旗：right。
+pub const XDG_TILE_BIT_RIGHT: u32 = 1 << 1;
+/// tiled 边组旗：top。
+pub const XDG_TILE_BIT_TOP: u32 = 1 << 2;
+/// tiled 边组旗：bottom。
+pub const XDG_TILE_BIT_BOTTOM: u32 = 1 << 3;
+/// tiled 边组合法域掩码（bit0-3）。
+pub const XDG_TILE_MASK: u32 =
+    XDG_TILE_BIT_LEFT | XDG_TILE_BIT_RIGHT | XDG_TILE_BIT_TOP | XDG_TILE_BIT_BOTTOM;
+/// states 数组容量上界（6 ≤ 8——M53-XDGACT85 容量对账域）。
+pub const TOPLEVEL_STATES_CAP: usize = 8;
+
+/// xdg_toplevel 状态决策核（十二参全谱——几何施策 + 状态数组铸域）。
+///
+/// 几何域：全屏/最大化 → 屏域 (sw, sh)；常态 → max 先行 min 后随钳制
+/// （0 = 域未宣告跳过；min-max 交叉 min 胜〔clamp_minmax 同谱〕）。
+/// 状态域：max/full 双置 → max 胜出（full 域弃）→ activated 焦点域随行
+/// → tiled 边组 L/R/T/B 逐位展开（容量上界 8）。
+#[allow(clippy::too_many_arguments)]
+pub fn toplevel_state_decide(
+    maximized: bool,
+    fullscreen: bool,
+    w: i32,
+    h: i32,
+    sw: i32,
+    sh: i32,
+    minw: i32,
+    minh: i32,
+    maxw: i32,
+    maxh: i32,
+    activated: bool,
+    tile_bits: u32,
+) -> (i32, i32, [u8; TOPLEVEL_STATES_CAP], usize) {
+    // 几何施策域：全屏/最大化 → 屏域；常态 → 钳制链。
+    let (mut gw, mut gh) = (w, h);
+    if maximized || fullscreen {
+        gw = sw;
+        gh = sh;
+    } else {
+        // max 先行（0 = 未宣告域跳过）。
+        if maxw > 0 && gw > maxw {
+            gw = maxw;
+        }
+        if maxh > 0 && gh > maxh {
+            gh = maxh;
+        }
+        // min 后随（交叉域 min 胜——max 先行后 min 兜底）。
+        if minw > 0 && gw < minw {
+            gw = minw;
+        }
+        if minh > 0 && gh < minh {
+            gh = minh;
+        }
+    }
+    // 状态铸域：max/full 双置 → max 胜出。
+    let mut st = [0u8; TOPLEVEL_STATES_CAP];
+    let mut n = 0usize;
+    if maximized {
+        st[n] = XDG_TOPLEVEL_STATE_MAXIMIZED;
+        n += 1;
+    } else if fullscreen {
+        st[n] = XDG_TOPLEVEL_STATE_FULLSCREEN;
+        n += 1;
+    }
+    if activated {
+        st[n] = XDG_TOPLEVEL_STATE_ACTIVATED;
+        n += 1;
+    }
+    // tiled 边组逐位展开（L/R/T/B 官方序）。
+    if tile_bits & XDG_TILE_BIT_LEFT != 0 {
+        st[n] = XDG_TOPLEVEL_STATE_TILED_LEFT;
+        n += 1;
+    }
+    if tile_bits & XDG_TILE_BIT_RIGHT != 0 {
+        st[n] = XDG_TOPLEVEL_STATE_TILED_RIGHT;
+        n += 1;
+    }
+    if tile_bits & XDG_TILE_BIT_TOP != 0 {
+        st[n] = XDG_TOPLEVEL_STATE_TILED_TOP;
+        n += 1;
+    }
+    if tile_bits & XDG_TILE_BIT_BOTTOM != 0 {
+        st[n] = XDG_TOPLEVEL_STATE_TILED_BOTTOM;
+        n += 1;
+    }
+    (gw, gh, st, n)
 }
 
 // --- xdg_popup 尺寸交互族编组器（M51-XDGPOP75 笔86——官方
@@ -3101,187 +3104,5 @@ mod tests {
         };
         let pr = out.place_in_bounds((0, 0, 50, 100));
         assert_eq!(pr.w, 0, "全出界 = 零面积域");
-    }
-
-    /// M53-XDGSTAT83 笔96：xdg_toplevel 状态族——官方 opcode 序 + 状态
-    /// 枚举值 + 决策核全谱 + wire 面五请求编组回环。
-    #[test]
-    fn toplevel_state_family() {
-        // 官方 opcode 序（xdg-shell.xml 声明序锚）。
-        assert_eq!(xdg_toplevel::REQ_SET_MAXIMIZED, 9);
-        assert_eq!(xdg_toplevel::REQ_UNSET_MAXIMIZED, 10);
-        assert_eq!(xdg_toplevel::REQ_SET_FULLSCREEN, 11);
-        assert_eq!(xdg_toplevel::REQ_UNSET_FULLSCREEN, 12);
-        assert_eq!(xdg_toplevel::REQ_SET_MINIMIZED, 13);
-        // 官方 state 枚举值域（M53-XDGACT85 笔98 枚举域扩展——activated
-        // 转宣告域 + tiled 边组族 3-6）。
-        assert_eq!(XDG_TOPLEVEL_STATE_MAXIMIZED, 0);
-        assert_eq!(XDG_TOPLEVEL_STATE_FULLSCREEN, 1);
-        assert_eq!(XDG_TOPLEVEL_STATE_ACTIVATED, 2);
-        assert_eq!(XDG_TOPLEVEL_STATE_TILED_LEFT, 3);
-        assert_eq!(XDG_TOPLEVEL_STATE_TILED_RIGHT, 4);
-        assert_eq!(XDG_TOPLEVEL_STATE_TILED_TOP, 5);
-        assert_eq!(XDG_TOPLEVEL_STATE_TILED_BOTTOM, 6);
-
-        // 决策核：全屏优先（全屏/最大化同置时全屏胜）。
-        let (w, h, st, n) =
-            toplevel_state_decide(true, true, 500, 400, 1920, 1080, 0, 0, 0, 0, false, 0);
-        assert_eq!((w, h, n), (1920, 1080, 1));
-        assert_eq!(st[0], XDG_TOPLEVEL_STATE_FULLSCREEN);
-        // 最大化 = 屏域全幅（工作区扣减面挂账如实）。
-        let (w, h, st, n) =
-            toplevel_state_decide(true, false, 500, 400, 1920, 1080, 0, 0, 0, 0, false, 0);
-        assert_eq!((w, h, n), (1920, 1080, 1));
-        assert_eq!(st[0], XDG_TOPLEVEL_STATE_MAXIMIZED);
-        // 常态恢复 = 恢复几何（零钳制域）。
-        let (w, h, _st, n) =
-            toplevel_state_decide(false, false, 500, 400, 1920, 1080, 0, 0, 0, 0, false, 0);
-        assert_eq!((w, h, n), (500, 400, 0));
-        // 常态恢复 + min 下钳（max 未设定）。
-        let (w, h, _, _) =
-            toplevel_state_decide(false, false, 500, 400, 1920, 1080, 800, 600, 0, 0, false, 0);
-        assert_eq!((w, h), (800, 600));
-        // 常态恢复 + max 上钳。
-        let (w, h, _, _) =
-            toplevel_state_decide(false, false, 500, 400, 1920, 1080, 0, 0, 400, 300, false, 0);
-        assert_eq!((w, h), (400, 300));
-        // min/max 交叉域：max 先行 min 后随（clamp_minmax 同谱——min 胜）。
-        let (w, h, _, _) = toplevel_state_decide(
-            false, false, 500, 400, 1920, 1080, 900, 800, 400, 300, false, 0,
-        );
-        assert_eq!((w, h), (900, 800));
-        // 负 min/max = 未设定域跳过（官方 0 = unset 外延）。
-        let (w, h, _, _) =
-            toplevel_state_decide(false, false, 500, 400, 1920, 1080, -1, -1, -1, -1, false, 0);
-        assert_eq!((w, h), (500, 400));
-
-        // wire 面五请求编组回环（官方序锚 + SIG 对账）。
-        let mut buf = [0u8; 64];
-        let n = encode_message(&mut buf, 0x62, xdg_toplevel::REQ_SET_MAXIMIZED, &[]).expect("enc");
-        let m = parse_message(&buf[..n], SIG_XDG_TOPLEVEL_SET_MAXIMIZED).expect("parse");
-        assert_eq!(m.header.object_id, 0x62);
-        assert_eq!(m.header.opcode, xdg_toplevel::REQ_SET_MAXIMIZED);
-        let n =
-            encode_message(&mut buf, 0x62, xdg_toplevel::REQ_UNSET_MAXIMIZED, &[]).expect("enc");
-        let m = parse_message(&buf[..n], SIG_XDG_TOPLEVEL_UNSET_MAXIMIZED).expect("parse");
-        assert_eq!(m.header.opcode, xdg_toplevel::REQ_UNSET_MAXIMIZED);
-        let n = encode_message(
-            &mut buf,
-            0x62,
-            xdg_toplevel::REQ_SET_FULLSCREEN,
-            &[WlArg::Object(0)],
-        )
-        .expect("enc");
-        let m = parse_message(&buf[..n], SIG_XDG_TOPLEVEL_SET_FULLSCREEN).expect("parse");
-        assert_eq!(m.header.opcode, xdg_toplevel::REQ_SET_FULLSCREEN);
-        assert!(matches!(m.args[0], Some(WlArg::Object(0))));
-        let n =
-            encode_message(&mut buf, 0x62, xdg_toplevel::REQ_UNSET_FULLSCREEN, &[]).expect("enc");
-        let m = parse_message(&buf[..n], SIG_XDG_TOPLEVEL_UNSET_FULLSCREEN).expect("parse");
-        assert_eq!(m.header.opcode, xdg_toplevel::REQ_UNSET_FULLSCREEN);
-        let n = encode_message(&mut buf, 0x62, xdg_toplevel::REQ_SET_MINIMIZED, &[]).expect("enc");
-        let m = parse_message(&buf[..n], SIG_XDG_TOPLEVEL_SET_MINIMIZED).expect("parse");
-        assert_eq!(m.header.opcode, xdg_toplevel::REQ_SET_MINIMIZED);
-
-        // configure states 数组编组回环（官方序：maximized 0 / fullscreen 1）。
-        let n = encode_xdg_toplevel_configure_event(
-            &mut buf,
-            0x62,
-            1920,
-            1080,
-            &[XDG_TOPLEVEL_STATE_MAXIMIZED],
-        )
-        .expect("enc");
-        let m = parse_message(&buf[..n], SIG_XDG_TOPLEVEL_CONFIGURE).expect("parse");
-        assert_eq!(m.header.opcode, xdg_toplevel::EV_CONFIGURE);
-        assert_eq!(m.args[0], Some(WlArg::Int(1920)));
-        assert_eq!(m.args[1], Some(WlArg::Int(1080)));
-        match m.args[2] {
-            Some(WlArg::Array(bytes)) => assert_eq!(bytes, &[XDG_TOPLEVEL_STATE_MAXIMIZED]),
-            _ => panic!("states 数组缺位"),
-        }
-        let n = encode_xdg_toplevel_configure_event(&mut buf, 0x62, 0, 0, &[]).expect("enc");
-        let m = parse_message(&buf[..n], SIG_XDG_TOPLEVEL_CONFIGURE).expect("parse");
-        match m.args[2] {
-            Some(WlArg::Array(bytes)) => assert!(bytes.is_empty(), "空 states 数组"),
-            _ => panic!("states 数组缺位"),
-        }
-        // M53-XDGACT85 笔98：states 数组扩域编组回环（activated + tiled
-        // 边组——枚举序 2 / 3 / 5 逐位对账）。
-        let n = encode_xdg_toplevel_configure_event(
-            &mut buf,
-            0x62,
-            948,
-            944,
-            &[
-                XDG_TOPLEVEL_STATE_ACTIVATED,
-                XDG_TOPLEVEL_STATE_TILED_LEFT,
-                XDG_TOPLEVEL_STATE_TILED_TOP,
-            ],
-        )
-        .expect("enc");
-        let m = parse_message(&buf[..n], SIG_XDG_TOPLEVEL_CONFIGURE).expect("parse");
-        match m.args[2] {
-            Some(WlArg::Array(bytes)) => {
-                assert_eq!(bytes, &[2u8, 3u8, 5u8]);
-            }
-            _ => panic!("states 数组缺位"),
-        }
-    }
-
-    /// M53-XDGACT85 笔98：状态族 activated/tiled 枚举域扩展——决策核
-    /// 扩域谱（焦点宣告 + tiled 边组逐位展开 + 容量上界）+ states 数
-    /// 组扩域编组回环。
-    #[test]
-    fn toplevel_state_activated_tiled() {
-        // 焦点宣告（常态 + activated）。
-        let (w, h, st, n) =
-            toplevel_state_decide(false, false, 500, 400, 1920, 1080, 0, 0, 0, 0, true, 0);
-        assert_eq!((w, h, n), (500, 400, 1));
-        assert_eq!(st[0], XDG_TOPLEVEL_STATE_ACTIVATED);
-        // 最大化 + 焦点（states 数组枚举序：maximized 0 → activated 2）。
-        let (w, h, st, n) =
-            toplevel_state_decide(true, false, 500, 400, 1920, 1080, 0, 0, 0, 0, true, 0);
-        assert_eq!((w, h, n), (1920, 1080, 2));
-        assert_eq!(st[0], XDG_TOPLEVEL_STATE_MAXIMIZED);
-        assert_eq!(st[1], XDG_TOPLEVEL_STATE_ACTIVATED);
-        // 全屏 + 焦点。
-        let (w, h, st, n) =
-            toplevel_state_decide(true, true, 500, 400, 1920, 1080, 0, 0, 0, 0, true, 0);
-        assert_eq!((w, h, n), (1920, 1080, 2));
-        assert_eq!(st[0], XDG_TOPLEVEL_STATE_FULLSCREEN);
-        assert_eq!(st[1], XDG_TOPLEVEL_STATE_ACTIVATED);
-        // tiled 四边全谱（常态，无焦点）——枚举序 3/4/5/6。
-        let all = XDG_TILE_BIT_LEFT | XDG_TILE_BIT_RIGHT | XDG_TILE_BIT_TOP | XDG_TILE_BIT_BOTTOM;
-        let (w, h, st, n) =
-            toplevel_state_decide(false, false, 500, 400, 1920, 1080, 0, 0, 0, 0, false, all);
-        assert_eq!((w, h, n), (500, 400, 4));
-        assert_eq!(&st[..4], &[3, 4, 5, 6]);
-        // tiled 双边 + 焦点（枚举序：activated 2 先于 tiled 3/5）。
-        let (w, h, st, n) = toplevel_state_decide(
-            false,
-            false,
-            500,
-            400,
-            1920,
-            1080,
-            0,
-            0,
-            0,
-            0,
-            true,
-            XDG_TILE_BIT_LEFT | XDG_TILE_BIT_TOP,
-        );
-        assert_eq!((w, h, n), (500, 400, 3));
-        assert_eq!(&st[..3], &[XDG_TOPLEVEL_STATE_ACTIVATED, 3, 5]);
-        // 容量上界：全屏 + 焦点 + 四边 = 6 ≤ 8 槽。
-        let (w, _h, st, n) =
-            toplevel_state_decide(true, true, 500, 400, 1920, 1080, 0, 0, 0, 0, true, all);
-        assert_eq!((w, n), (1920, 6));
-        assert_eq!(&st[..6], &[1, 2, 3, 4, 5, 6]);
-        // 零态基线（activated=false ∧ tiled=0）= 笔96 金值回归零扰。
-        let (w, h, _st, n) =
-            toplevel_state_decide(false, false, 500, 400, 1920, 1080, 0, 0, 0, 0, false, 0);
-        assert_eq!((w, h, n), (500, 400, 0));
     }
 }

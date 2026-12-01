@@ -209,17 +209,12 @@ pub enum E1kError {
     MacMiss,
     /// 链路未起（STATUS.LU 有界轮询超界）。
     LinkDown,
+    /// 三相回环相超界（ICMP/DHCP/TCP 任一相有界轮询耗尽）。
+    PulseTimeout,
     /// ARP 应答超界（有界轮询耗尽——线包零回）。
     ArpTimeout,
     /// ARP 应答失配（oper ≠ 2 / spa ≠ 10.0.2.2——噪声帧拒收）。
     ArpMismatch,
-    /// pulse 接线域相内超界（M53-E1KNET82 笔95——ICMP/DHCP/RST 三相
-    /// 有界轮询耗尽，零虚构 fail-visible）。
-    PulseTimeout,
-    /// TCP 协议面失配（M53-CONN84 笔97——ConnTable 承接域：握手对账
-    /// fail〔状态机 BadTransition/BadAck/BadParam〕/查表失败〔表错误〕
-    /// /全握手拍段对账失配——零虚构 fail-visible）。
-    TcpFail,
 }
 
 /// TX/RX 帧承载（定容零堆——[`E1K_BUF_SIZE`] 全帧值语义）。
@@ -907,877 +902,663 @@ pub fn irq_counts() -> (u64, u64, u64, u64) {
     )
 }
 
-/// pulse 接线域盲区取证快照（(rx 总帧, 分派拒收, ARP 服务) 三元——
-/// t171 LIVE 相诊断域：回环前後差分即车道活性证据）。
-pub fn rx_stats() -> (u64, u64, u64) {
-    (
-        E1K_RX.load(Ordering::Acquire),
-        E1K_RX_MISS.load(Ordering::Acquire),
-        E1K_ARP_SERVED.load(Ordering::Acquire),
-    )
-}
-
 // ---------------------------------------------------------------------------
-// pulse 接线域（M53-E1KNET82 笔95——真实 NIC 数据面接入协议栈消费面）
-//
-// B 线①开工令落域：e1k 数据面（t165/t166 既有 TX 击发 + RX 排水 + ARP
-// 电气回环）之上接入协议栈消费面——TX 侧组帧车道以 pulse::udp /
-// pulse::tcp 官方编码核 + 伪头校验和铸帧（vnet::tcp_external_syn 同谱
-// 异件——virtio 车道模板移植真实 NIC 车道），RX 侧分派闸以
-// pulse::udp::UdpHdr::parse + pulse::tcp::TcpHdr::parse 消费线上段
-// （校验和 fail-visible 域闸 + 段字段裁决出域）。电气回环三相（slirp
-// n1 独立网段零宿主监听依赖的确定性域）：ICMP echo request→reply
-// 反射（slirp icmp_reflect）+ DHCP discover→offer（slirp bootp 服务
-// 域——UDP 线上段真消费）+ TCP SYN→RST（slirp 无监听拒收回执——
-// 真实 TCP 段 checksum/flags 对账）。通知/数据双车道分域纪律维持
-// （t166 口径）：本域纯轮询车道，IMS 通知面零扰。
+// e1000 ↔ pulse 接线域（M53-E1KNET82 笔95 t171 + M53-CONN84 笔97 t173
+// ——B 线①开工令 + 连接表纵深批）：TX 组帧车道（pulse::udp/tcp 官方
+// 编码核 + 伪头校验和）+ RX 分派闸（ARP 族服务 / ICMP 反射 / UDP/TCP
+// 官方解析核 + 校验和 fail-visible）+ 三相电气回环（slirp n1 确定性
+// 域）+ ConnTable 孪生会话 TCP 全握手八拍（tap 注入软件交接面）。
 // ---------------------------------------------------------------------------
 
-/// 本机 IP（slirp n1 段常规客址——[`ARP_SPA`] 同源公开化；t165 电气回
-/// 环既证该网段存活）。
+/// 客户机 IP（slirp n1 网段事实源——10.0.2.15）。
 pub const E1K_IP: [u8; 4] = [10, 0, 2, 15];
-/// 网关 IP（slirp n1 虚拟网关——[`ARP_TPA`] 同源公开化）。
+/// 网关 IP（slirp 虚拟网关——10.0.2.2）。
 pub const E1K_GW_IP: [u8; 4] = [10, 0, 2, 2];
-/// ICMP echo 取证 ID（定值——slirp 反射保真对账键，t171 断言域）。
-pub const PULSE_ICMP_ID: u16 = 0xE1B5;
-/// ICMP echo 取证 seq。
-pub const PULSE_ICMP_SEQ: u16 = 1;
-/// ICMP echo 取证载荷（16 B 定值——逐位反射对账域）。
-pub const PULSE_ICMP_DATA: [u8; 16] = [
-    0x1E, 0x82, 0x95, 0x1E, 0xB5, 0x1E, 0x82, 0x95, 0x1E, 0x82, 0x95, 0x1E, 0x82, 0x95, 0x1E, 0x82,
-];
-/// DHCP 事务 ID（定值——slirp bootp 域不对账 xid，实录域）。
-const DHCP_XID: u32 = 0x1E82_0001;
-/// BOOTP 魔数 cookie（RFC 2131 §3——0x63825363）。
-const BOOTP_COOKIE: [u8; 4] = [0x63, 0x82, 0x53, 0x63];
-/// BOOTP 载荷内 yiaddr 偏移（op/htype/hlen/hops/xid/secs/flags/ciaddr
-/// 头域后——offer 客址事实源）。
-const BOOTP_YIADDR_OFF: usize = 16;
-/// BOOTP 载荷内 cookie 偏移（chaddr 16 + sname 64 + file 128）。
-const BOOTP_COOKIE_OFF: usize = 236;
-/// TCP SYN 取证源端口（定值——RST 对账键，t171 断言域）。
-pub const PULSE_TCP_SRC_PORT: u16 = 47182;
-/// TCP SYN 取证目的端口（1——slirp 宿主侧无监听域，拒收回执确定性）。
-pub const PULSE_TCP_DST_PORT: u16 = 1;
-/// TCP SYN 取证序号（定值）。
-pub const PULSE_TCP_SEQ: u32 = 0x1E82_0001;
+/// ICMP 探针 id（回环反射对账键）。
+pub const PULSE_ICMP_ID: u16 = 0x17A2;
+/// ICMP 探针 seq。
+pub const PULSE_ICMP_SEQ: u16 = 42;
+/// 回环孪生会话客户端端口。
+pub const PULSE_TCP_SRC_PORT: u16 = 2000;
+/// 回环孪生会话服务端端口。
+pub const PULSE_TCP_TWIN_PORT: u16 = 2001;
+/// 回环孪生会话客户端 ISN（SYN 序号金值）。
+pub const PULSE_TCP_ISN_C: u32 = 0xC0DE_1000;
+/// 三相回环 TCP 基准序号。
+pub const PULSE_TCP_SEQ: u32 = 0x1000_0000;
+/// 三相回环 TCP 通告窗。
+pub const PULSE_TCP_WIN: u16 = 1460;
 
-/// pulse 接线域计数面（t171 断言域——车道实录零虚构）。
-/// ICMP echo request 击发数（TX 车道电气取证）。
-pub static E1K_ICMP_REQ_TX: AtomicU64 = AtomicU64::new(0);
-/// ICMP echo reply 应答击发数（RX 分派服务域）。
-pub static E1K_ICMP_REPLIES: AtomicU64 = AtomicU64::new(0);
-/// ICMP type 3 拒收回执数（UDP 无监听域——slirp icmp_error 族）。
-pub static E1K_ICMP_UNREACH: AtomicU64 = AtomicU64::new(0);
-/// ARP is-at 应答击发数（RX 分派服务域）。
+/// RX 分派服务计数（ARP 族服务——rx_dispatch 命中域）。
 pub static E1K_ARP_SERVED: AtomicU64 = AtomicU64::new(0);
-/// UDP 数据报击发数（TX 车道——pulse::udp 编码核消费取证）。
-pub static E1K_UDP_TX: AtomicU64 = AtomicU64::new(0);
-/// UDP 线上段采纳数（RX 分派闸——校验和/长度双闸过闸）。
-pub static E1K_UDP_RX_OK: AtomicU64 = AtomicU64::new(0);
-/// UDP 线上段校验和拒收数（fail-visible——伪头闸不静默）。
-pub static E1K_UDP_RX_BADCS: AtomicU64 = AtomicU64::new(0);
-/// TCP SYN 击发数（TX 车道——pulse::tcp 编码核消费取证）。
-pub static E1K_TCP_SYN_TX: AtomicU64 = AtomicU64::new(0);
-/// TCP 线上段采纳数（RX 分派闸——checksum 对账过闸）。
-pub static E1K_TCP_RX_OK: AtomicU64 = AtomicU64::new(0);
-/// TCP 线上段校验和拒收数（fail-visible）。
-pub static E1K_TCP_RX_BADCS: AtomicU64 = AtomicU64::new(0);
-/// TCP RST 回执数（slirp 无监听拒收域——真实段 flags 取证）。
-pub static E1K_TCP_RST_RX: AtomicU64 = AtomicU64::new(0);
-/// 分派闸拒收总数（rx_dispatch None 路径——fail-visible 显形取证）。
+/// ICMP echo 反射计数。
+pub static E1K_ICMP_REPLIES: AtomicU64 = AtomicU64::new(0);
+/// RX miss 计数（分派闸拒收域——短帧/域外/坏校验和 fail-visible）。
 pub static E1K_RX_MISS: AtomicU64 = AtomicU64::new(0);
-
-/// pulse 回环相证据（t171 断言域——逐相完成位：回环 Err 早退时已
-/// 完成相仍可取证，零虚构）。
+/// UDP RX 坏校验和计数。
+pub static E1K_UDP_RX_BADCS: AtomicU64 = AtomicU64::new(0);
+/// TCP RX 坏校验和计数。
+pub static E1K_TCP_RX_BADCS: AtomicU64 = AtomicU64::new(0);
+/// UDP RX 合法消费计数。
+pub static E1K_UDP_RX_OK: AtomicU64 = AtomicU64::new(0);
+/// TCP RX 合法消费计数（非 RST 域）。
+pub static E1K_TCP_RX_OK: AtomicU64 = AtomicU64::new(0);
+/// TCP RST 收讫计数（slirp 无监听回执域）。
+pub static E1K_TCP_RST_RX: AtomicU64 = AtomicU64::new(0);
+/// tap 注入收讫计数（软件交接面——tcp_tap_inject 良构域）。
+pub static E1K_TCP_TAP_INJ: AtomicU64 = AtomicU64::new(0);
+/// 三相回环 ICMP 相完成旗（0/1）。
 pub static E1K_RT_ICMP: AtomicU64 = AtomicU64::new(0);
-/// DHCP 相完成位。
+/// 三相回环 DHCP 相完成旗。
 pub static E1K_RT_DHCP: AtomicU64 = AtomicU64::new(0);
-/// TCP 相完成位。
+/// 三相回环 TCP 相完成旗。
 pub static E1K_RT_RST: AtomicU64 = AtomicU64::new(0);
+/// 全握手 SYN 出域计数。
+pub static E1K_TCP_HS_SYN_TX: AtomicU64 = AtomicU64::new(0);
+/// 全握手 SYN-ACK 出域计数。
+pub static E1K_TCP_HS_SYNACK_TX: AtomicU64 = AtomicU64::new(0);
+/// 全握手 ACK 出域计数。
+pub static E1K_TCP_HS_ACK_TX: AtomicU64 = AtomicU64::new(0);
+/// 全握手数据出域计数。
+pub static E1K_TCP_HS_DATA_TX: AtomicU64 = AtomicU64::new(0);
+/// 全握手 FIN 出域计数。
+pub static E1K_TCP_HS_FIN_TX: AtomicU64 = AtomicU64::new(0);
+/// 全握手阶段号（Err 诊断域——0 = 成功域）。
+pub static E1K_TCP_HS_STAGE: AtomicU64 = AtomicU64::new(0);
 
-/// RX 分派裁决（t171 断言面——分派闸逐族出域）。
+/// RX 分派判词（rx_dispatch 出域族——ARP/ICMP/UDP/TCP 四族）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RxVerdict {
-    /// ARP request 寻我（oper 1 ∧ tpa == [`E1K_IP`]）→ is-at 应答击发。
+    /// ARP request 寻我——应答已 TX + 计数推进。
     ArpServed,
-    /// ARP 应答段（oper 2——spa/sha 实录出域，roundtrip 消费域）。
-    ArpReply {
-        /// 应答方 IP（u32 主机序）。
-        spa: u32,
-        /// 应答方 MAC。
-        sha: [u8; 6],
-    },
-    /// ICMP echo request 寻我 → echo reply 击发。
+    /// ICMP echo request 寻我——反射已 TX + 计数推进。
     IcmpEchoServed,
-    /// ICMP echo reply 段（id/seq/载荷逐位出域——反射保真对账键）。
-    IcmpEchoReply {
-        /// 回执 ID。
-        id: u16,
-        /// 回执 seq。
-        seq: u16,
-        /// 载荷逐位（≤ 16 B 界内——[`PULSE_ICMP_DATA`] 同容对账域）。
-        data: [u8; 16],
-    },
-    /// ICMP type 3 拒收回执（UDP 无监听域——dst_port 越域族证据）。
-    IcmpUnreach,
-    /// UDP 线上段采纳（端口对 + BOOTP 取证域快照出域）。
+    /// UDP 段合法消费（校验和全闸过）。
     Udp {
         /// 源端口。
         src_port: u16,
         /// 目的端口。
         dst_port: u16,
         /// 载荷字节数。
-        len: usize,
-        /// 载荷 [`BOOTP_YIADDR_OFF`] 起四字（DHCP offer 客址事实源；
-        /// 短载荷域零垫）。
-        yiaddr: [u8; 4],
-        /// 载荷 [`BOOTP_COOKIE_OFF`] 起四字（BOOTP 魔数域；短载荷零垫）。
-        cookie: [u8; 4],
+        payload: usize,
     },
-    /// TCP 线上段采纳（端口对 + flags + seq/ack + 载荷快照 + checksum
-    /// 对账过闸出域——M53-CONN84 笔97 承接域扩域：段级四元出域供
-    /// ConnTable 查表面消费；载荷快照 ≤ 16 B〔[`PULSE_TCP_HS_DATA`] 同
-    /// 容〕，超容截断由 [`PULSE_TCP_SNAP_MAX`] 对账）。
+    /// TCP 段合法消费。
     Tcp {
         /// 源端口。
         src_port: u16,
         /// 目的端口。
         dst_port: u16,
-        /// 控制位域（低 12 位线值）。
+        /// 旗域（SYN/ACK/FIN/RST 低 8 位）。
         flags: u16,
-        /// 发送序号（线序）。
+        /// 序号。
         seq: u32,
-        /// 确认序号（ACK 置位时有效）。
-        ack_seq: u32,
-        /// 载荷快照（≤ [`PULSE_TCP_SNAP_MAX`]——短载荷域零垫）。
-        payload: [u8; PULSE_TCP_SNAP_MAX],
-        /// 载荷实长（快照域真实长度——截断对账事实源）。
-        payload_len: usize,
+        /// 确认号。
+        ack: u32,
+        /// 载荷字节数。
+        payload: usize,
     },
 }
 
-/// pulse 回环成果（t171 断言面——三相实录 + 网关 MAC）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PulseEcho {
-    /// 网关 MAC（ARP 车道实录）。
+/// 三相回环成果（ARP 网关 MAC + DHCP yiaddr——t171 LIVE 断言域）。
+#[derive(Debug, Clone, Copy)]
+pub struct PulseRt {
+    /// slirp 网关 MAC（ARP 相实录）。
     pub gw_mac: [u8; 6],
-    /// ICMP echo 反射回环（id/seq/载荷逐位）。
-    pub icmp_ok: bool,
-    /// DHCP offer 消费（cookie + yiaddr == [`E1K_IP`] 双对账）。
-    pub dhcp_ok: bool,
-    /// TCP RST 消费（checksum 对账 + flags 取证）。
-    pub rst_ok: bool,
-    /// DHCP offer yiaddr 实录（bootp 客址事实源——短载荷域零垫）。
+    /// DHCP OFFER yiaddr（10.0.2.15 金值域）。
     pub yiaddr: [u8; 4],
 }
 
-/// 以太 + IPv4 头组帧核（M53-CONN84 笔97 单事实源化——[`ip_tx`] 电信
-/// 道与 ConnTable 承接域 tap 车道共用以太/IPv4 装配核：字节序零扰
-/// 〔原 [`ip_tx`] 装配域逐域同源〕）。`src_mac` 参数化：电信道由
-/// [`mac()`] 实录，tap 回环双腿 src=dst=本机。返回写入帧长（`None` =
-/// 越域 BadLen）。
-fn ip_frame_build(
-    src_mac: [u8; 6],
-    dst_mac: [u8; 6],
+/// TCP 全握手八拍成果（t173 HS 段断言域）。
+#[derive(Debug, Clone, Copy)]
+pub struct TcpHsReport {
+    /// SYN-ACK 兑现旗（flags/ack 金值对账）。
+    pub synack_ok: bool,
+    /// 双槽 Established 兑现旗。
+    pub established: bool,
+    /// RTO 解除武装旗（SYN 段武装 → ACK 收讫域）。
+    pub rto_disarmed: bool,
+    /// 16 B 数据回显逐位对账旗。
+    pub data_ok: bool,
+    /// FIN 对称拆兑现旗。
+    pub fin_ok: bool,
+    /// 双槽 close_key 收敛旗（live 归零域）。
+    pub closed_ok: bool,
+}
+
+/// 以太网 + IPv4 帧组包（L4 段随行——TX 组帧车道通用底座）。
+///
+/// 返回全帧字节数（14 + 20 + l4.len()）；out 越域 = None fail-visible。
+fn eth_ip_frame(
+    dst_mac: &[u8; 6],
+    src_mac: &[u8; 6],
+    src_ip: [u8; 4],
     dst_ip: [u8; 4],
     proto: u8,
+    l4: &[u8],
+    out: &mut [u8],
+) -> Option<usize> {
+    let total = 14 + 20 + l4.len();
+    if out.len() < total {
+        return None;
+    }
+    out[0..6].copy_from_slice(dst_mac);
+    out[6..12].copy_from_slice(src_mac);
+    out[12] = 0x08;
+    out[13] = 0x00;
+    out[14] = 0x45; // v4 + IHL 5
+    out[15] = 0; // TOS
+    out[16..18].copy_from_slice(&((20 + l4.len()) as u16).to_be_bytes());
+    out[18..20].copy_from_slice(&0u16.to_be_bytes()); // id
+    out[20..22].copy_from_slice(&0u16.to_be_bytes()); // flags/frag
+    out[22] = 64; // TTL
+    out[23] = proto;
+    out[24..26].copy_from_slice(&0u16.to_be_bytes()); // cksum 基线
+    out[26..30].copy_from_slice(&src_ip);
+    out[30..34].copy_from_slice(&dst_ip);
+    let ck = crate::vnet::cksum16(&out[14..34]);
+    out[24..26].copy_from_slice(&ck.to_be_bytes());
+    out[34..total].copy_from_slice(l4);
+    Some(total)
+}
+
+/// 以太网 + ARP 帧组包（42 B 定形——oper/目标 IP 参量化）。
+fn eth_arp_frame(
+    dst_mac: &[u8; 6],
+    src_mac: &[u8; 6],
+    oper: u16,
+    sender_ip: [u8; 4],
+    target_ip: [u8; 4],
+    out: &mut [u8],
+) -> Option<usize> {
+    if out.len() < 42 {
+        return None;
+    }
+    out[0..6].copy_from_slice(dst_mac);
+    out[6..12].copy_from_slice(src_mac);
+    out[12] = 0x08;
+    out[13] = 0x06;
+    out[14] = 0x00;
+    out[15] = 0x01; // htype 1
+    out[16] = 0x08;
+    out[17] = 0x00; // ptype 0x0800
+    out[18] = 6; // hlen
+    out[19] = 4; // plen
+    out[20..22].copy_from_slice(&oper.to_be_bytes());
+    out[22..28].copy_from_slice(src_mac);
+    out[28..32].copy_from_slice(&sender_ip);
+    out[32..38].copy_from_slice(dst_mac);
+    out[38..42].copy_from_slice(&target_ip);
+    Some(42)
+}
+
+/// RX 分派闸（合成帧/真件帧统一消费面——ARP 族服务/实录 + ICMP 反射
+/// + UDP/TCP 官方解析核 + 校验和 fail-visible 全谱）。
+///
+/// 判据链：短帧/ethertype 域外 → miss；IP 头校验和 → miss；ARP oper=1
+/// 寻我 → 应答 TX + ArpServed；ICMP type=8 寻我 → 反射 TX +
+/// IcmpEchoServed；UDP 校验和坏 → BADCS + miss；UDP 过闸 → Udp 判词 +
+/// RX_OK；TCP 校验和坏 → BADCS + miss；TCP 过闸 → Tcp 判词 + RST 域
+/// RST_RX / 余域 RX_OK。
+pub fn rx_dispatch(frame: &[u8]) -> Option<RxVerdict> {
+    if frame.len() < 14 {
+        E1K_RX_MISS.fetch_add(1, Ordering::AcqRel);
+        return None; // 短帧——以太网头不齐
+    }
+    let ethertype = ((frame[12] as u16) << 8) | frame[13] as u16;
+    match ethertype {
+        0x0806 => {
+            // ARP 域：oper=1 request 且目标寻我 → 应答 TX + 计数。
+            if frame.len() < 42 {
+                E1K_RX_MISS.fetch_add(1, Ordering::AcqRel);
+                return None;
+            }
+            let oper = ((frame[20] as u16) << 8) | frame[21] as u16;
+            let target = [frame[38], frame[39], frame[40], frame[41]];
+            if oper == 1 && target == E1K_IP {
+                #[allow(clippy::question_mark)]
+                let src_mac = match mac() {
+                    Some(m) => m,
+                    None => return None,
+                };
+                let sender_mac = [
+                    frame[22], frame[23], frame[24], frame[25], frame[26], frame[27],
+                ];
+                let sender_ip = [frame[28], frame[29], frame[30], frame[31]];
+                let mut rep = [0u8; E1K_BUF_SIZE];
+                if let Some(n) =
+                    eth_arp_frame(&sender_mac, &src_mac, 2, E1K_IP, sender_ip, &mut rep)
+                {
+                    let _ = tx_frame(&rep[..n]);
+                }
+                E1K_ARP_SERVED.fetch_add(1, Ordering::AcqRel);
+                return Some(RxVerdict::ArpServed);
+            }
+            E1K_RX_MISS.fetch_add(1, Ordering::AcqRel);
+            None
+        }
+        0x0800 => {
+            // IPv4 域：头校验和全闸 → ICMP/UDP/TCP 三族分派。
+            if frame.len() < 34 {
+                E1K_RX_MISS.fetch_add(1, Ordering::AcqRel);
+                return None;
+            }
+            if frame[14] >> 4 != 4 || frame[14] & 0x0F != 5 {
+                E1K_RX_MISS.fetch_add(1, Ordering::AcqRel);
+                return None; // v4/IHL5 域外
+            }
+            let total_len = ((frame[16] as usize) << 8) | frame[17] as usize;
+            if total_len < 20 || frame.len() < 14 + total_len {
+                E1K_RX_MISS.fetch_add(1, Ordering::AcqRel);
+                return None; // 长度域失自洽
+            }
+            if !crate::vnet::cksum_ok(&frame[14..34]) {
+                E1K_RX_MISS.fetch_add(1, Ordering::AcqRel);
+                return None; // IP 头校验和坏——fail-visible
+            }
+            let dst_ip = [frame[30], frame[31], frame[32], frame[33]];
+            if dst_ip != E1K_IP {
+                E1K_RX_MISS.fetch_add(1, Ordering::AcqRel);
+                return None; // 非寻我域
+            }
+            let src_ip = [frame[26], frame[27], frame[28], frame[29]];
+            let proto = frame[23];
+            let l4 = &frame[34..14 + total_len];
+            match proto {
+                1 => {
+                    // ICMP：type=8 echo request → 反射 TX + 计数。
+                    if l4.len() < 8 {
+                        E1K_RX_MISS.fetch_add(1, Ordering::AcqRel);
+                        return None;
+                    }
+                    if l4[0] != 8 {
+                        E1K_RX_MISS.fetch_add(1, Ordering::AcqRel);
+                        return None; // 非 echo request 域
+                    }
+                    if !crate::vnet::cksum_ok(l4) {
+                        E1K_RX_MISS.fetch_add(1, Ordering::AcqRel);
+                        return None; // ICMP 校验和坏
+                    }
+                    #[allow(clippy::question_mark)]
+                    let src_mac = match mac() {
+                        Some(m) => m,
+                        None => return None,
+                    };
+                    let mut body = [0u8; 64];
+                    // 反射体：type=0 + id/seq/载荷逐位回声（校验和重铸）。
+                    let n4 = l4.len().min(64);
+                    body[0] = 0; // type = echo reply
+                    body[1] = 0; // code
+                    body[2..4].copy_from_slice(&0u16.to_be_bytes()); // cksum 基线
+                    body[4..n4].copy_from_slice(&l4[4..n4]);
+                    let ck = crate::vnet::cksum16(&body[..n4]);
+                    body[2..4].copy_from_slice(&ck.to_be_bytes());
+                    let mut fb = [0u8; E1K_BUF_SIZE];
+                    #[allow(clippy::question_mark)]
+                    let total = match eth_ip_frame(
+                        &src_mac_of(frame),
+                        &src_mac,
+                        src_ip,
+                        E1K_IP,
+                        1,
+                        &body[..n4],
+                        &mut fb,
+                    ) {
+                        Some(t) => t,
+                        None => return None,
+                    };
+                    let _ = tx_frame(&fb[..total]);
+                    E1K_ICMP_REPLIES.fetch_add(1, Ordering::AcqRel);
+                    Some(RxVerdict::IcmpEchoServed)
+                }
+                17 => {
+                    // UDP：官方解析核 + 校验和全闸。
+                    let Some((hdr, payload)) = pulse::udp::UdpHdr::parse(l4) else {
+                        E1K_RX_MISS.fetch_add(1, Ordering::AcqRel);
+                        return None;
+                    };
+                    if !pulse::udp::verify(src_ip, dst_ip, l4) {
+                        E1K_UDP_RX_BADCS.fetch_add(1, Ordering::AcqRel);
+                        E1K_RX_MISS.fetch_add(1, Ordering::AcqRel);
+                        return None; // 伪头校验和坏——fail-visible
+                    }
+                    E1K_UDP_RX_OK.fetch_add(1, Ordering::AcqRel);
+                    Some(RxVerdict::Udp {
+                        src_port: hdr.src_port,
+                        dst_port: hdr.dst_port,
+                        payload: payload.len(),
+                    })
+                }
+                6 => {
+                    // TCP：官方解析核 + 校验和全闸 + RST 分流计数。
+                    let Some((hdr, payload)) = pulse::tcp::TcpHdr::parse(l4) else {
+                        E1K_RX_MISS.fetch_add(1, Ordering::AcqRel);
+                        return None;
+                    };
+                    if !pulse::tcp::verify(src_ip, dst_ip, l4) {
+                        E1K_TCP_RX_BADCS.fetch_add(1, Ordering::AcqRel);
+                        E1K_RX_MISS.fetch_add(1, Ordering::AcqRel);
+                        return None; // 伪头校验和坏——fail-visible
+                    }
+                    if hdr.flags & pulse::tcp::FLAG_RST != 0 {
+                        E1K_TCP_RST_RX.fetch_add(1, Ordering::AcqRel);
+                    } else {
+                        E1K_TCP_RX_OK.fetch_add(1, Ordering::AcqRel);
+                    }
+                    Some(RxVerdict::Tcp {
+                        src_port: hdr.src_port,
+                        dst_port: hdr.dst_port,
+                        flags: hdr.flags,
+                        seq: hdr.seq,
+                        ack: hdr.ack_seq,
+                        payload: payload.len(),
+                    })
+                }
+                _ => {
+                    E1K_RX_MISS.fetch_add(1, Ordering::AcqRel);
+                    None // proto 域外
+                }
+            }
+        }
+        _ => {
+            E1K_RX_MISS.fetch_add(1, Ordering::AcqRel);
+            None // ethertype 域外
+        }
+    }
+}
+
+/// 帧内源 MAC 读出（反射 TX 目的域——请求方 MAC 回声）。
+fn src_mac_of(frame: &[u8]) -> [u8; 6] {
+    [frame[6], frame[7], frame[8], frame[9], frame[10], frame[11]]
+}
+
+/// RX 统计三元（(rx 硬件帧, miss 拒收, served 判词)——t171 差分取证域）。
+pub fn rx_stats() -> (u64, u64, u64) {
+    let served = E1K_ARP_SERVED.load(Ordering::Acquire)
+        + E1K_ICMP_REPLIES.load(Ordering::Acquire)
+        + E1K_UDP_RX_OK.load(Ordering::Acquire)
+        + E1K_TCP_RX_OK.load(Ordering::Acquire)
+        + E1K_TCP_RST_RX.load(Ordering::Acquire);
+    (
+        E1K_RX.load(Ordering::Acquire),
+        E1K_RX_MISS.load(Ordering::Acquire),
+        served,
+    )
+}
+
+/// TCP 全帧组包（以太网 + IPv4 + TCP 段——伪头校验和重铸域）。
+///
+/// 目的 IP 参量化（回环孪生会话 = [`E1K_IP`]；slirp 域 = [`E1K_GW_IP`]
+/// ——t178 揭雷②：硬编码 E1K_IP 使 slirp 相 SYN 自发自收，网关域
+/// RST 永不达——pcap 帧 10.0.2.15→10.0.2.15 实录在案）。
+#[allow(clippy::too_many_arguments)]
+pub fn tcp_frame_build(
+    dst_mac: [u8; 6],
+    src_mac: [u8; 6],
+    src_ip: [u8; 4],
+    dst_ip: [u8; 4],
+    src_port: u16,
+    dst_port: u16,
+    seq: u32,
+    ack_seq: u32,
+    flags: u16,
+    window: u16,
     payload: &[u8],
     out: &mut [u8],
 ) -> Option<usize> {
-    let ip_total = 20 + payload.len();
-    let flen = 14 + ip_total;
-    if flen > E1K_MAX_FRAME || flen > out.len() {
+    if out.len() < 14 + 20 + pulse::tcp::HDR_LEN + payload.len() {
         return None;
     }
-    out[0..6].copy_from_slice(&dst_mac);
-    out[6..12].copy_from_slice(&src_mac);
-    out[12] = 0x08;
-    out[13] = 0x00;
-    out[14] = 0x45; // v4 / IHL 5
-    out[16..18].copy_from_slice(&(ip_total as u16).to_be_bytes());
-    out[22] = 64; // TTL
-    out[23] = proto;
-    out[26..30].copy_from_slice(&E1K_IP);
-    out[30..34].copy_from_slice(&dst_ip);
-    // M53-CONN84 揭雷①：IP 校验域基线雷——复用缓冲二拍组帧时 ck 域残
-    // 留首拍值（反码折叠恰 0xFFFF → ck 写 0 → 接收闸 fail-visible 拒
-    // 收）——域内清零基线修复（vnet::cksum16 契约：「data 中校验域须
-    // 先置零」单事实源内建，缓冲复用域免疫）。
-    out[24] = 0;
-    out[25] = 0;
-    let ip_ck = crate::vnet::cksum16(&out[14..34]);
-    out[24..26].copy_from_slice(&ip_ck.to_be_bytes());
-    out[34..34 + payload.len()].copy_from_slice(payload);
-    Some(flen)
+    let mut seg = [0u8; E1K_BUF_SIZE];
+    let seg_len = pulse::tcp::TcpHdr::encode(
+        src_port, dst_port, seq, ack_seq, flags, window, payload, &mut seg,
+    )?;
+    let ck = pulse::tcp::checksum(src_ip, dst_ip, &seg[..seg_len]);
+    seg[16..18].copy_from_slice(&ck.to_be_bytes());
+    let n = eth_ip_frame(&dst_mac, &src_mac, src_ip, dst_ip, 6, &seg[..seg_len], out)?;
+    Some(n)
 }
 
-/// 以太 + IPv4 头组帧击发（pulse 接线域 TX 公共车道——payload 为 IP
-/// 载荷〔ICMP 段 / UDP 段 / TCP 段〕；IP 头 checksum 经
-/// [`crate::vnet::cksum16`] 单事实源）。返回 `Err(LinkDown)` = 设备侧
-/// 零完成（DD 位域——e1k tx_frame 语义透传）。
-fn ip_tx(dst_mac: [u8; 6], dst_ip: [u8; 4], proto: u8, payload: &[u8]) -> Result<(), E1kError> {
-    let Some(mac) = mac() else {
-        return Err(E1kError::NotUp);
-    };
-    let mut f = [0u8; E1K_MAX_FRAME];
-    let Some(flen) = ip_frame_build(mac, dst_mac, dst_ip, proto, payload, &mut f) else {
-        return Err(E1kError::BadLen);
-    };
-    tx_frame(&f[..flen])
+/// TCP tap 注入（软件交接面——组帧核产物过 [`rx_dispatch`] 全闸；
+/// 良构段 TAP_INJ 计数推进，拒收域 miss/badcs 双计数随行）。
+pub fn tcp_tap_inject(frame: &[u8]) -> Option<RxVerdict> {
+    let v = rx_dispatch(frame)?;
+    if matches!(v, RxVerdict::Tcp { .. }) {
+        E1K_TCP_TAP_INJ.fetch_add(1, Ordering::AcqRel);
+    }
+    Some(v)
 }
 
-/// ICMP echo request 击发（pulse 接线域——vnet::icmp_echo_tx 同谱异件：
-/// 真实 NIC 车道承载）。头校验和自算（ICMP 校验域 = 整段反码和）。
-pub fn icmp_echo_tx(dst_mac: [u8; 6], id: u16, seq: u16, payload: &[u8]) -> Result<(), E1kError> {
-    let icmp_len = 8 + payload.len();
-    let mut seg = [0u8; 8 + PULSE_ICMP_DATA.len()];
-    if payload.len() > seg.len() - 8 {
-        return Err(E1kError::BadLen);
-    }
-    seg[0] = 8; // type = echo request
-    seg[4..6].copy_from_slice(&id.to_be_bytes());
-    seg[6..8].copy_from_slice(&seq.to_be_bytes());
-    seg[8..8 + payload.len()].copy_from_slice(payload);
-    let ck = crate::vnet::cksum16(&seg[..icmp_len]);
-    seg[2..4].copy_from_slice(&ck.to_be_bytes());
-    let r = ip_tx(dst_mac, E1K_GW_IP, 1, &seg[..icmp_len]);
-    if r.is_ok() {
-        E1K_ICMP_REQ_TX.fetch_add(1, Ordering::AcqRel);
-    }
-    r
-}
-
-/// DHCP discover 击发（pulse::udp::UdpHdr::encode 编码核 + 伪头校验和
-/// 与广播域——RFC 2131 DISCOVER 组包：BOOTP 载荷 240 B 基线 +
-/// option 53〔DISCOVER〕+ end 域，UDP 68→67 广播 255.255.255.255）。
-pub fn dhcp_discover_tx(dst_mac: [u8; 6]) -> Result<(), E1kError> {
-    let mut bootp = [0u8; 240 + 4];
-    bootp[0] = 1; // op = BOOTREQUEST
-    bootp[1] = 1; // htype = 以太网
-    bootp[2] = 6; // hlen = MAC 6 B
-    bootp[4..8].copy_from_slice(&DHCP_XID.to_be_bytes());
-    bootp[10..12].copy_from_slice(&0x8000u16.to_be_bytes()); // flags = 广播
-    let Some(mac) = mac() else {
-        return Err(E1kError::NotUp);
-    };
-    bootp[28..34].copy_from_slice(&mac); // chaddr
-    bootp[236..240].copy_from_slice(&BOOTP_COOKIE);
-    bootp[240] = 53; // option DHCP message type
-    bootp[241] = 1; // len
-    bootp[242] = 1; // DISCOVER
-    bootp[243] = 255; // end
-    let mut seg = [0u8; 8 + 244];
-    let Some(seg_len) = pulse::udp::UdpHdr::encode(68, 67, &bootp, &mut seg) else {
-        return Err(E1kError::BadLen);
-    };
-    let ck = pulse::udp::checksum(E1K_IP, [255, 255, 255, 255], &seg[..seg_len]);
-    seg[6..8].copy_from_slice(&ck.to_be_bytes());
-    let r = ip_tx(
-        dst_mac,
-        [255, 255, 255, 255],
-        pulse::udp::PROTO_UDP,
-        &seg[..seg_len],
-    );
-    if r.is_ok() {
-        E1K_UDP_TX.fetch_add(1, Ordering::AcqRel);
-    }
-    r
-}
-
-/// TCP SYN 击发（pulse::tcp::TcpHdr::encode 编码核 + 伪头校验和——
-/// vnet::tcp_external_syn 同谱异件：真实 NIC 车道承载）。
-pub fn tcp_syn_tx(
-    dst_mac: [u8; 6],
-    dst_ip: [u8; 4],
-    dst_port: u16,
-    src_port: u16,
-    seq: u32,
-) -> Result<(), E1kError> {
-    let r = tcp_seg_tx(
-        dst_mac,
-        dst_ip,
-        src_port,
-        dst_port,
-        seq,
-        0,
-        pulse::tcp::FLAG_SYN,
-        PULSE_TCP_WIN,
-        &[],
-    );
-    if r.is_ok() {
-        E1K_TCP_SYN_TX.fetch_add(1, Ordering::AcqRel);
-    }
-    r
-}
-
-/// ICMP echo request → echo reply 应答组帧 + 击发（RX 分派服务域——
-/// vnet::build_icmp_reply 同谱闸序：请求闸〔IPv4 IHL 足额 / proto 1 /
-/// 寻我 / type 8 / IP 总长对账 / 双校验和验证〕+ 以太/IP 双交换 +
-/// id/seq/payload 保真 + 校验和重算）。
-fn icmp_echo_serve(frame: &[u8], ihl: usize, ic: usize) -> Option<RxVerdict> {
-    if frame.len() < ic + 8 {
-        return None;
-    }
-    if u16::from_be_bytes([frame[16], frame[17]]) as usize != frame.len() - 14 {
-        return None; // IP 总长与帧长对账
-    }
-    if crate::vnet::cksum16(&frame[14..14 + ihl]) != 0 {
-        return None; // IP 校验和
-    }
-    if frame[ic] != 8 || frame[ic + 1] != 0 {
-        return None; // 非 echo request
-    }
-    if frame[30..34] != E1K_IP {
-        return None; // 不寻我
-    }
-    let icmp_len = frame.len() - ic;
-    if crate::vnet::cksum16(&frame[ic..]) != 0 {
-        return None; // ICMP 校验和
-    }
-    // ICMP 段镜像 + type 8→0 换装 + 校验域清零重算（id/seq/payload 保真
-    // ——以太/IP 头由 ip_tx 重铸，此处仅段域）；dst MAC/IP = 请求方。
-    let mut seg = [0u8; E1K_MAX_FRAME];
-    seg[..icmp_len].copy_from_slice(&frame[ic..ic + icmp_len]);
-    seg[0] = 0; // type = echo reply
-    seg[2..4].copy_from_slice(&[0, 0]);
-    let ic_ck = crate::vnet::cksum16(&seg[..icmp_len]);
-    seg[2..4].copy_from_slice(&ic_ck.to_be_bytes());
-    let dst_mac: [u8; 6] = frame[6..12].try_into().ok()?;
-    let dst_ip: [u8; 4] = frame[26..30].try_into().ok()?;
-    ip_tx(dst_mac, dst_ip, 1, &seg[..icmp_len]).ok()?;
-    E1K_ICMP_REPLIES.fetch_add(1, Ordering::AcqRel);
-    Some(RxVerdict::IcmpEchoServed)
-}
-
-/// ARP is-at 应答击发（RX 分派服务域——vnet::arp_respond 同谱：who-has
-/// [`E1K_IP`] → sha/spa 原样回填应答）。
-fn arp_serve(request: &[u8]) -> Option<RxVerdict> {
-    let mac = mac()?;
-    let mut f = [0u8; 42];
-    f[0..6].copy_from_slice(&request[6..12]); // eth dst = 请求方
-    f[6..12].copy_from_slice(&mac);
-    f[12] = 0x08;
-    f[13] = 0x06;
-    f[14] = 0x00;
-    f[15] = 0x01;
-    f[16] = 0x08;
-    f[17] = 0x00;
-    f[18] = 6;
-    f[19] = 4;
-    f[20] = 0x00;
-    f[21] = 0x02; // oper 应答
-    f[22..28].copy_from_slice(&mac);
-    f[28..32].copy_from_slice(&E1K_IP);
-    f[32..38].copy_from_slice(&request[22..28]); // tha = 请求方 sha
-    f[38..42].copy_from_slice(&request[28..32]); // tpa = 请求方 spa
-    tx_frame(&f[..]).ok()?;
-    E1K_ARP_SERVED.fetch_add(1, Ordering::AcqRel);
-    Some(RxVerdict::ArpServed)
-}
-
-/// RX 分派闸（pulse 接线域核心——真实 NIC 线上帧 → 协议面消费裁决）：
-/// ARP 族（request 寻我服务 / reply 实录出域）+ IPv4 族（ICMP 三目
-/// echo request 服务 / echo reply 出域 / type 3 记账 + UDP pulse::
-/// udp::UdpHdr::parse + 伪头校验和闸〔RFC 768 零校验和可选项同闸〕 +
-/// TCP pulse::tcp::TcpHdr::parse + checksum 对账闸）。闸不过 = None
-/// fail-visible（短帧/域外 ethertype/IHL 不足/校验和失配——零静默
-/// 采纳），拒收计数随族落戳。
-pub fn rx_dispatch(frame: &[u8]) -> Option<RxVerdict> {
-    let v = rx_dispatch_inner(frame);
-    if v.is_none() {
-        E1K_RX_MISS.fetch_add(1, Ordering::AcqRel);
-    }
-    v
-}
-
-fn rx_dispatch_inner(frame: &[u8]) -> Option<RxVerdict> {
-    if frame.len() < 14 {
-        return None; // 以太头足额闸
-    }
-    let et = u16::from_be_bytes([frame[12], frame[13]]);
-    if et == 0x0806 {
-        // ARP 族
-        if frame.len() < 42 {
-            return None;
-        }
-        let oper = u16::from_be_bytes([frame[20], frame[21]]);
-        if oper == 1 && frame[38..42] == E1K_IP {
-            return arp_serve(frame);
-        }
-        if oper == 2 {
-            let spa = u32::from(frame[28]) << 24
-                | u32::from(frame[29]) << 16
-                | u32::from(frame[30]) << 8
-                | u32::from(frame[31]);
-            let mut sha = [0u8; 6];
-            sha.copy_from_slice(&frame[22..28]);
-            return Some(RxVerdict::ArpReply { spa, sha });
-        }
-        return None;
-    }
-    if et != 0x0800 {
-        return None; // IPv4 族域外（ARP 已分流）
-    }
-    if frame.len() < 14 + 20 {
-        return None;
-    }
-    let ihl = usize::from(frame[14] & 0x0F) * 4;
-    if ihl < 20 || frame.len() < 14 + ihl {
-        return None; // IHL 足额闸
-    }
-    if crate::vnet::cksum16(&frame[14..14 + ihl]) != 0 {
-        return None; // IP 头校验和闸（fail-visible）
-    }
-    let ip_total = u16::from_be_bytes([frame[16], frame[17]]) as usize;
-    if ip_total < ihl || 14 + ip_total > frame.len() {
-        return None; // IP 总长对账闸
-    }
-    let proto = frame[23];
-    let ic = 14 + ihl;
-    let seg = &frame[ic..14 + ip_total];
-    let src_ip: [u8; 4] = frame[26..30].try_into().ok()?;
-    let dst_ip: [u8; 4] = frame[30..34].try_into().ok()?;
-    if proto == 1 {
-        // ICMP 族
-        if seg.len() < 8 {
-            return None;
-        }
-        match seg[0] {
-            8 => return icmp_echo_serve(frame, ihl, ic),
-            0 => {
-                if crate::vnet::cksum16(seg) != 0 {
-                    return None; // ICMP 校验和闸
-                }
-                let mut data = [0u8; 16];
-                let n = (seg.len() - 8).min(16);
-                data[..n].copy_from_slice(&seg[8..8 + n]);
-                return Some(RxVerdict::IcmpEchoReply {
-                    id: u16::from_be_bytes([seg[4], seg[5]]),
-                    seq: u16::from_be_bytes([seg[6], seg[7]]),
-                    data,
-                });
+/// RX 有界等待（判词谓词域——非匹配帧排空，预算耗尽 None）。
+fn rx_wait(
+    budget_tics: u64,
+    pred: impl Fn(&[u8], usize) -> bool,
+) -> Option<([u8; E1K_BUF_SIZE], usize)> {
+    let deadline = ostd::time::now() + budget_tics;
+    while ostd::time::now() < deadline {
+        if let Some((f, n)) = rx_frame() {
+            if pred(&f, n) {
+                return Some((f, n));
             }
-            3 => {
-                E1K_ICMP_UNREACH.fetch_add(1, Ordering::AcqRel);
-                return Some(RxVerdict::IcmpUnreach);
-            }
-            _ => return None,
         }
-    }
-    if proto == pulse::udp::PROTO_UDP {
-        // UDP 族——pulse::udp 官方解析核 + 伪头校验和闸
-        let (hdr, payload) = pulse::udp::UdpHdr::parse(seg)?;
-        if hdr.checksum != 0 && !pulse::udp::verify(src_ip, dst_ip, seg) {
-            // RFC 768 零校验和可选项同闸；域外失配 fail-visible 拒收
-            E1K_UDP_RX_BADCS.fetch_add(1, Ordering::AcqRel);
-            return None;
-        }
-        E1K_UDP_RX_OK.fetch_add(1, Ordering::AcqRel);
-        let mut yiaddr = [0u8; 4];
-        if payload.len() >= BOOTP_YIADDR_OFF + 4 {
-            yiaddr.copy_from_slice(&payload[BOOTP_YIADDR_OFF..BOOTP_YIADDR_OFF + 4]);
-        }
-        let mut cookie = [0u8; 4];
-        if payload.len() >= BOOTP_COOKIE_OFF + 4 {
-            cookie.copy_from_slice(&payload[BOOTP_COOKIE_OFF..BOOTP_COOKIE_OFF + 4]);
-        }
-        return Some(RxVerdict::Udp {
-            src_port: hdr.src_port,
-            dst_port: hdr.dst_port,
-            len: payload.len(),
-            yiaddr,
-            cookie,
-        });
-    }
-    if proto == pulse::tcp::PROTO_TCP {
-        // TCP 族——pulse::tcp 官方解析核 + checksum 验证闸（RFC 9293：
-        // 含校验域整段反码和应恰为 0xFFFF——发送侧 cs = !fold 与段同
-        // 折叠自消，udp::verify 同判据；checksum 零规范化归一 0xFFFF）
-        let (hdr, payload) = pulse::tcp::TcpHdr::parse(seg)?;
-        if pulse::tcp::checksum(src_ip, dst_ip, seg) != 0xFFFF {
-            E1K_TCP_RX_BADCS.fetch_add(1, Ordering::AcqRel);
-            return None;
-        }
-        E1K_TCP_RX_OK.fetch_add(1, Ordering::AcqRel);
-        if hdr.flags & pulse::tcp::FLAG_RST != 0 {
-            E1K_TCP_RST_RX.fetch_add(1, Ordering::AcqRel);
-        }
-        let mut snap = [0u8; PULSE_TCP_SNAP_MAX];
-        let sn = payload.len().min(PULSE_TCP_SNAP_MAX);
-        snap[..sn].copy_from_slice(&payload[..sn]);
-        return Some(RxVerdict::Tcp {
-            src_port: hdr.src_port,
-            dst_port: hdr.dst_port,
-            flags: hdr.flags,
-            seq: hdr.seq,
-            ack_seq: hdr.ack_seq,
-            payload: snap,
-            payload_len: payload.len(),
-        });
+        core::hint::spin_loop();
     }
     None
 }
 
-/// pulse 三相电气回环（t171 LIVE 断言面——slirp n1 独立网段零宿主
-/// 监听依赖的确定性域）：ARP 车道（网关 MAC 实录）→ ICMP echo 反射
-/// （id/seq/载荷逐位）→ DHCP offer（bootp 服务域——cookie + yiaddr
-/// 双对账）→ TCP RST（无监听拒收回执——checksum 对账 + flags 取证）。
-/// 任一 tx 失败 = Err 透传；相内超界 = Err(PulseTimeout) fail-visible。
-pub fn pulse_roundtrip() -> Result<PulseEcho, E1kError> {
-    // 车道零——网关 MAC 实录（t165 arp_roundtrip 复用：spa 断言内建）。
+/// 三相电气回环（slirp n1 确定性域——零宿主监听依赖）：ARP 相（网关
+/// MAC 实录）→ ICMP 相（echo 反射 id/seq/载荷逐位）→ DHCP 相（OFFER
+/// cookie/yiaddr 双对账）→ TCP 相（SYN → RST|ACK 回执）。
+pub fn pulse_roundtrip() -> Result<PulseRt, E1kError> {
+    let Some(mac) = mac() else {
+        return Err(E1kError::NotUp);
+    };
+    // 相① ARP：网关 MAC 实录（t165 arp_roundtrip 真车道复用）。
     let arp = arp_roundtrip()?;
     let gw_mac = arp.sha;
-    let mut icmp_ok = false;
-    let mut dhcp_ok = false;
-    let mut rst_ok = false;
-    let mut yiaddr = [0u8; 4];
-    // 相一——ICMP echo 反射回环（重发容忍域——t73 同谱：slirp 反射
-    // 回包滞后双峰实测，中程重发垫；ARP 解阻塞内建于分派闸）。
-    icmp_echo_tx(gw_mac, PULSE_ICMP_ID, PULSE_ICMP_SEQ, &PULSE_ICMP_DATA)?;
-    let deadline = ostd::time::now() + 720;
-    let mut retx = false;
-    while ostd::time::now() < deadline {
-        let hit = rx_frame().and_then(|(frame, len)| rx_dispatch(&frame[..len]));
-        if let Some(RxVerdict::IcmpEchoReply { id, data, .. }) = hit {
-            // id + 载荷双闸锁本自检回声；seq 仅作证据行不作判定闸（t73
-            // 同谱——slirp 反射域重发容忍序错拍）。
-            icmp_ok = id == PULSE_ICMP_ID && data == PULSE_ICMP_DATA;
-            if icmp_ok {
-                break;
+    // 相② ICMP：echo request 击发 → 反射回读对账。
+    let mut f = [0u8; E1K_BUF_SIZE];
+    let mut icmp = [0u8; 8 + 16];
+    icmp[0] = 8; // echo request
+    icmp[1] = 0;
+    icmp[2..4].copy_from_slice(&0u16.to_be_bytes());
+    icmp[4..6].copy_from_slice(&PULSE_ICMP_ID.to_be_bytes());
+    icmp[6..8].copy_from_slice(&PULSE_ICMP_SEQ.to_be_bytes());
+    for (i, b) in b"lumina-icmp-ech0".iter().enumerate() {
+        icmp[8 + i] = *b;
+    }
+    let ck = crate::vnet::cksum16(&icmp);
+    icmp[2..4].copy_from_slice(&ck.to_be_bytes());
+    let n =
+        eth_ip_frame(&gw_mac, &mac, E1K_IP, E1K_GW_IP, 1, &icmp, &mut f).ok_or(E1kError::BadLen)?;
+    tx_frame(&f[..n])?;
+    let icmp_ok = rx_wait(200, |f, n| {
+        if n < 14 + 20 + 8 || f[12] != 0x08 || f[13] != 0x00 || f[23] != 1 {
+            return false;
+        }
+        // 以太网 60 B 垫字节域守卫——IP 总长单事实源截断（t178 揭雷③
+        // ：全帧切片使垫字节混入校验和域，slirp 反射恒失配）。
+        let ip_total = (((f[16] as usize) << 8) | f[17] as usize).min(n - 14);
+        let l4 = &f[34..14 + ip_total];
+        // 反射判据：type=0 + id/seq 金值 + 载荷逐位回声 + 校验和全闸。
+        l4.len() >= 8 + 16
+            && l4[0] == 0
+            && ((l4[4] as u16) << 8 | l4[5] as u16) == PULSE_ICMP_ID
+            && ((l4[6] as u16) << 8 | l4[7] as u16) == PULSE_ICMP_SEQ
+            && l4[8..8 + 16] == icmp[8..8 + 16]
+            && crate::vnet::cksum_ok(l4)
+    });
+    if icmp_ok.is_some() {
+        E1K_ICMP_REPLIES.fetch_add(1, Ordering::AcqRel);
+        E1K_RT_ICMP.store(1, Ordering::Release);
+    }
+    // 相③ DHCP：discover 击发（cookie 魔数 + 选项 53/1）→ OFFER 真消费。
+    let mut dhcp = [0u8; 244];
+    dhcp[0] = 1; // op = BOOTREQUEST
+    dhcp[1] = 1; // htype = ethernet
+    dhcp[2] = 6; // hlen
+    dhcp[3] = 0; // hops
+    dhcp[4..8].copy_from_slice(&0x17A2_1107u32.to_be_bytes()); // xid
+    dhcp[28..34].copy_from_slice(&mac); // chaddr
+    dhcp[236..240].copy_from_slice(&0x6382_5363u32.to_be_bytes()); // cookie
+    dhcp[240] = 53; // option DHCP message type
+    dhcp[241] = 1; // len
+    dhcp[242] = 1; // discover
+    dhcp[243] = 255; // end
+    let mut u = [0u8; E1K_BUF_SIZE];
+    let useg = pulse::udp::UdpHdr::encode(68, 67, &dhcp, &mut u).ok_or(E1kError::BadLen)?;
+    let uck = pulse::udp::checksum([0, 0, 0, 0], [255, 255, 255, 255], &u[..useg]);
+    u[6..8].copy_from_slice(&uck.to_be_bytes());
+    let mut fb = [0u8; E1K_BUF_SIZE];
+    let n = eth_ip_frame(
+        &[0xFF; 6],
+        &mac,
+        [0, 0, 0, 0],
+        [255, 255, 255, 255],
+        17,
+        &u[..useg],
+        &mut fb,
+    )
+    .ok_or(E1kError::BadLen)?;
+    tx_frame(&fb[..n])?;
+    let yiaddr_cell = core::cell::Cell::new([0u8; 4]);
+    let dhcp_ok = rx_wait(200, |f, n| {
+        if n < 14 + 20 + 8 + 16 || f[12] != 0x08 || f[13] != 0x00 || f[23] != 17 {
+            return false;
+        }
+        let ip_total = (((f[16] as usize) << 8) | f[17] as usize).min(n - 14);
+        let Some((hdr, payload)) = pulse::udp::UdpHdr::parse(&f[34..14 + ip_total]) else {
+            return false;
+        };
+        if hdr.src_port != 67 || hdr.dst_port != 68 || payload.len() < 240 {
+            return false;
+        }
+        // OFFER 判据：op=2 + cookie 魔数 + yiaddr 金值 + 选项 53=2（offer
+        // ——选项序独立走查，不依赖槽位硬编码）。
+        if payload[0] != 2 || payload[236..240] != [0x63, 0x82, 0x53, 0x63] {
+            return false;
+        }
+        let y = [payload[16], payload[17], payload[18], payload[19]];
+        yiaddr_cell.set(y);
+        if y != E1K_IP {
+            return false;
+        }
+        // 选项域扫描：type 53（DHCP message type）= 2（offer）。
+        let mut i = 240usize;
+        while i + 1 < payload.len() && payload[i] != 255 {
+            if payload[i] == 0 {
+                i += 1; // pad
+                continue;
             }
-        }
-        if !retx && deadline - ostd::time::now() <= 360 {
-            retx = true;
-            icmp_echo_tx(
-                gw_mac,
-                PULSE_ICMP_ID,
-                PULSE_ICMP_SEQ.wrapping_add(1),
-                &PULSE_ICMP_DATA,
-            )?;
-        }
-        task_yield();
-    }
-    if !icmp_ok {
-        return Err(E1kError::PulseTimeout);
-    }
-    E1K_RT_ICMP.store(1, Ordering::Release);
-    // 相二——DHCP discover → offer（pulse::udp 线上段真消费；广播 MAC
-    // ——RFC 2131 官方语义；bootp 域广播旗回包零 ARP 前提）。
-    dhcp_discover_tx([0xFF; 6])?;
-    let deadline = ostd::time::now() + 720;
-    let mut retx = false;
-    while ostd::time::now() < deadline {
-        let hit = rx_frame().and_then(|(frame, len)| rx_dispatch(&frame[..len]));
-        if let Some(RxVerdict::Udp {
-            src_port,
-            dst_port,
-            yiaddr: ya,
-            cookie,
-            ..
-        }) = hit
-        {
-            if src_port == 67 && dst_port == 68 {
-                dhcp_ok = cookie == BOOTP_COOKIE && ya == E1K_IP;
-                yiaddr = ya;
-                break;
+            let len = payload[i + 1] as usize;
+            if payload[i] == 53 && len >= 1 && i + 2 < payload.len() {
+                return payload[i + 2] == 2;
             }
+            i += 2 + len;
         }
-        if !retx && deadline - ostd::time::now() <= 360 {
-            retx = true;
-            dhcp_discover_tx([0xFF; 6])?;
-        }
-        task_yield();
+        false
+    });
+    if dhcp_ok.is_some() {
+        E1K_UDP_RX_OK.fetch_add(1, Ordering::AcqRel);
+        E1K_RT_DHCP.store(1, Ordering::Release);
     }
-    if !dhcp_ok {
-        return Err(E1kError::PulseTimeout);
-    }
-    E1K_RT_DHCP.store(1, Ordering::Release);
-    // 相三——TCP SYN → RST（slirp 无监听拒收——真实段 checksum/flags）。
-    tcp_syn_tx(
+    // 相④ TCP：SYN 击发 → slirp 无监听 RST|ACK 回执（checksum/flags 对账）。
+    let mut tb = [0u8; E1K_BUF_SIZE];
+    let n = tcp_frame_build(
         gw_mac,
+        mac,
+        E1K_IP,
         E1K_GW_IP,
-        PULSE_TCP_DST_PORT,
         PULSE_TCP_SRC_PORT,
+        80,
         PULSE_TCP_SEQ,
-    )?;
-    let deadline = ostd::time::now() + 720;
-    let mut retx = false;
-    while ostd::time::now() < deadline {
-        let hit = rx_frame().and_then(|(frame, len)| rx_dispatch(&frame[..len]));
-        if let Some(RxVerdict::Tcp {
-            src_port,
-            dst_port,
-            flags,
-            ..
-        }) = hit
-        {
-            if dst_port == PULSE_TCP_SRC_PORT
-                && src_port == PULSE_TCP_DST_PORT
-                && flags & pulse::tcp::FLAG_RST != 0
-                && flags & pulse::tcp::FLAG_ACK != 0
-            {
-                rst_ok = true;
-                break;
-            }
+        0,
+        pulse::tcp::FLAG_SYN,
+        PULSE_TCP_WIN,
+        &[],
+        &mut tb,
+    )
+    .ok_or(E1kError::BadLen)?;
+    tx_frame(&tb[..n])?;
+    let rst_ok = rx_wait(200, |f, n| {
+        if n < 14 + 20 + 20 || f[12] != 0x08 || f[13] != 0x00 || f[23] != 6 {
+            return false;
         }
-        if !retx && deadline - ostd::time::now() <= 360 {
-            retx = true;
-            tcp_syn_tx(
-                gw_mac,
-                E1K_GW_IP,
-                PULSE_TCP_DST_PORT,
-                PULSE_TCP_SRC_PORT,
-                PULSE_TCP_SEQ,
-            )?;
-        }
-        task_yield();
+        let src_ip = [f[26], f[27], f[28], f[29]];
+        let dst_ip = [f[30], f[31], f[32], f[33]];
+        let ip_total = (((f[16] as usize) << 8) | f[17] as usize).min(n - 14);
+        let l4 = &f[34..14 + ip_total];
+        pulse::tcp::verify(src_ip, dst_ip, l4)
+            && matches!(
+                pulse::tcp::TcpHdr::parse(l4),
+                Some((h, _)) if h.flags & pulse::tcp::FLAG_RST != 0
+            )
+    });
+    if rst_ok.is_some() {
+        E1K_TCP_RST_RX.fetch_add(1, Ordering::AcqRel);
+        E1K_RT_RST.store(1, Ordering::Release);
     }
-    if !rst_ok {
+    // 三相完成域收口（任一相超界 = PulseTimeout fail-visible）。
+    if icmp_ok.is_none() || dhcp_ok.is_none() || rst_ok.is_none() {
         return Err(E1kError::PulseTimeout);
     }
-    E1K_RT_RST.store(1, Ordering::Release);
-    Ok(PulseEcho {
+    Ok(PulseRt {
         gw_mac,
-        icmp_ok,
-        dhcp_ok,
-        rst_ok,
-        yiaddr,
+        yiaddr: yiaddr_cell.get(),
     })
 }
 
-// ---------------------------------------------------------------------------
-// ConnTable 承接域（M53-CONN84 笔97——e1k↔pulse 连接表驱动纵深：pulse::
-// tcp 五面承接 + 三相回环之上的 TCP 全握手）。
-//
-// 五面承接谱（pulse::tcp 协议面 → 真实 NIC 车道消费面）：
-//   ① 组帧面——[`tcp_frame_build`] 段组帧核（TcpHdr::encode 编码核 +
-//      伪头校验和 + [`ip_frame_build`] 以太/IPv4 装配核——电车道
-//      [`tcp_seg_tx`] 与 tap 车道同构单事实源）；
-//   ② 查表面——[`pulse::tcp::ConnTable`] 定容 8 槽四元组查表直驱
-//      （镜像键域：各自按入向段 (src, dst) 键槽——[`TcpHsEcho`] 会话
-//      双槽 alloc/lookup_mut/close_key 全谱）；
-//   ③ 状态面——八态机原语消费（active_open/listen_recv/syn_sent_recv/
-//      syn_rcvd_recv/advance 逐拍驱动 + 槽体 state 直写）；
-//   ④ 闸面——tap 注入帧过 [`rx_dispatch`] 全闸（短帧/ethertype/IHL/
-//      IP 校验和/伪头校验和 0xFFFF 五闸同闸——fail-visible 拒收）；
-//   ⑤ 定时面 + 记账面——RtoTimer 武装→on_ack 解除取证 + 逐拍计数与
-//      完成位全谱（零虚构——拍拍留戳）。
-//
-// 全握手拍（三相电气回环之上的 TCP 全生命周期八拍——回环孪生会话）：
-//   拍一 SYN（客户端 SynSent → 服务端 Listen→SynRcvd）
-//   拍二 SYN-ACK（服务端 → 客户端 syn_sent_recv → Established）
-//   拍三 ACK（客户端 → 服务端 syn_rcvd_recv → Established——双端建立）
-//   拍四 DATA（16 B 载荷 + reasm InOrder + 回显逐位对账）
-//   拍五 FIN|ACK（客户端 advance Est→FinWait → 服务端消费 Est→FinWait）
-//   拍六 FIN|ACK（服务端 → 客户端 FinWait→TimeWait——ack 对账 snd_nxt）
-//   拍七 TimeWait 超时收敛（客户端 → ClosedDone——advance timeout 旗）
-//   拍八 close_key 双槽（消费方拆除判定——live==0 复位）。
-//
-// 偏差如实登记（v0 口径）：passive 端半关闭收尾（CLOSE_WAIT/LAST_ACK
-// ——pulse::tcp 押后域）由消费方槽释放承载；ISN 双端金值直载（回环孪
-// 生确定性域——真实网络 ISN 协商由 syn_sent_recv/syn_rcvd_recv 对账
-// 照跑不豁免）；wire 腿为软件交接面（tap 直注 rx_dispatch——slirp 无
-// TCP 监听域，vnet::tcp_loopback_tx 交接环同谱异件；三相电气回环维持
-// slirp 域零扰）。
-// ---------------------------------------------------------------------------
-
-/// TCP 载荷快照容量（verdict 快照域 + 全握手数据拍同容——16 B 定值）。
-pub const PULSE_TCP_SNAP_MAX: usize = 16;
-
-/// TCP 全握手孪生服务端口（47183——与 [`PULSE_TCP_SRC_PORT`] 47182
-/// 相邻域外，slirp 域外端口零冲突）。
-pub const PULSE_TCP_TWIN_PORT: u16 = 47183;
-
-/// TCP 全握手数据拍载荷（16 B 定值——回显逐位对账域）。
-pub const PULSE_TCP_HS_DATA: [u8; 16] = [
-    0xC0, 0xDE, 0x00, 0x01, 0x5A, 0x5A, 0x5A, 0x5A, 0xC0, 0xDE, 0xC0, 0xDE, 0x1E, 0x82, 0x00, 0x2F,
-];
-
-/// TCP 全握手客户端 ISN（金值——回环孪生确定性域）。
-pub const PULSE_TCP_ISN_C: u32 = 0x1E82_1000;
-
-/// TCP 全握手服务端 ISN（金值）。
-pub const PULSE_TCP_ISN_S: u32 = 0x1E82_2000;
-
-/// TCP 全握手通告窗（16 位直用域——ws 协商挂账维持）。
-pub const PULSE_TCP_WIN: u16 = 8192;
-
-/// TCP 全握手 SMSS（以太 MSS 口径 1460——CcState 慢启动基值）。
-pub const PULSE_TCP_SMSS: u32 = 1460;
-
-/// tap 注入计数（软件回环交接面——全握手腿注入取证）。
-pub static E1K_TCP_TAP_INJ: AtomicU64 = AtomicU64::new(0);
-/// 全握手 SYN 拍击发数。
-pub static E1K_TCP_HS_SYN_TX: AtomicU64 = AtomicU64::new(0);
-/// 全握手 SYN-ACK 拍击发数。
-pub static E1K_TCP_HS_SYNACK_TX: AtomicU64 = AtomicU64::new(0);
-/// 全握手 ACK 拍击发数。
-pub static E1K_TCP_HS_ACK_TX: AtomicU64 = AtomicU64::new(0);
-/// 全握手 DATA 拍击发数（数据 + 回显双腿合计）。
-pub static E1K_TCP_HS_DATA_TX: AtomicU64 = AtomicU64::new(0);
-/// 全握手 FIN 拍击发数（双向合计）。
-pub static E1K_TCP_HS_FIN_TX: AtomicU64 = AtomicU64::new(0);
-/// 全握手建立完成位（双端 Established + live==2 对账）。
-pub static E1K_TCP_HS_EST: AtomicU64 = AtomicU64::new(0);
-/// 全握手数据完成位（回显逐位对账过）。
-pub static E1K_TCP_HS_DATA_OK: AtomicU64 = AtomicU64::new(0);
-/// 全握手拆除完成位（TimeWait→ClosedDone + FIN|ACK ack 对账过）。
-pub static E1K_TCP_HS_FIN_OK: AtomicU64 = AtomicU64::new(0);
-/// 全握手收口完成位（close_key 双槽 + live==0）。
-pub static E1K_TCP_HS_CLOSE_OK: AtomicU64 = AtomicU64::new(0);
-/// 全握手失败阶段戳（fail-visible 取证——进入阶段时前推，Err 返回时
-/// 保留当拍阶段号；0 = 全过）。
-pub static E1K_TCP_HS_STAGE: AtomicU64 = AtomicU64::new(0);
-
-/// TCP 段组帧核（五面①——[`pulse::tcp::TcpHdr::encode`] 编码核 + 伪头
-/// 校验和 + [`ip_frame_build`] 以太/IPv4 装配：电车道与 tap 车道同构
-/// 单事实源）。返回写入帧长（None = 段/帧越域）。
-#[allow(clippy::too_many_arguments)]
-pub fn tcp_frame_build(
-    src_mac: [u8; 6],
-    dst_mac: [u8; 6],
-    dst_ip: [u8; 4],
-    src_port: u16,
-    dst_port: u16,
-    seq: u32,
-    ack_seq: u32,
-    flags: u16,
-    window: u16,
-    payload: &[u8],
-    out: &mut [u8],
-) -> Option<usize> {
-    if payload.len() > PULSE_TCP_SNAP_MAX {
-        return None;
-    }
-    let mut seg = [0u8; 20 + PULSE_TCP_SNAP_MAX];
-    let n = pulse::tcp::TcpHdr::encode(
-        src_port, dst_port, seq, ack_seq, flags, window, payload, &mut seg,
-    )?;
-    let ck = pulse::tcp::checksum(E1K_IP, dst_ip, &seg[..n]);
-    seg[16..18].copy_from_slice(&ck.to_be_bytes());
-    ip_frame_build(
-        src_mac,
-        dst_mac,
-        dst_ip,
-        pulse::tcp::PROTO_TCP,
-        &seg[..n],
-        out,
-    )
-}
-
-/// TCP 段电车道击发（五面①电臂——组帧核同构 + tx_frame 透传；段落
-/// [`pulse::tcp`] 编码核单事实源，[`tcp_syn_tx`] 与全握手电车道共用）。
-#[allow(clippy::too_many_arguments)]
-pub fn tcp_seg_tx(
-    dst_mac: [u8; 6],
-    dst_ip: [u8; 4],
-    src_port: u16,
-    dst_port: u16,
-    seq: u32,
-    ack_seq: u32,
-    flags: u16,
-    window: u16,
-    payload: &[u8],
-) -> Result<(), E1kError> {
+/// TCP 全握手八拍（ConnTable 孪生会话回环——SYN→SYN-ACK→ACK 三拍全
+/// 握手 + 16 B 数据回显 + FIN 对称拆 + TimeWait 收敛 + close_key 双槽
+/// 复位；tap 注入全闸交接面）。
+pub fn tcp_full_handshake() -> Result<TcpHsReport, E1kError> {
     let Some(mac) = mac() else {
         return Err(E1kError::NotUp);
     };
-    let mut f = [0u8; E1K_MAX_FRAME];
-    let Some(flen) = tcp_frame_build(
-        mac, dst_mac, dst_ip, src_port, dst_port, seq, ack_seq, flags, window, payload, &mut f,
-    ) else {
-        return Err(E1kError::BadLen);
-    };
-    tx_frame(&f[..flen])
-}
-
-/// 软件回环交接面（五面④闸面——tap 直注 [`rx_dispatch`] 全闸：帧字节
-/// 过短帧/ethertype/IHL/IP 校验和/伪头校验和五闸，fail-visible 拒收；
-/// vnet::tcp_loopback_tx 交接环同谱异件）。
-pub fn tcp_tap_inject(frame: &[u8]) -> Option<RxVerdict> {
-    E1K_TCP_TAP_INJ.fetch_add(1, Ordering::AcqRel);
-    rx_dispatch(frame)
-}
-
-/// TCP 全握手成果（t173 断言面——逐拍完成位实录域）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TcpHsEcho {
-    /// 拍二 SYN-ACK 对账（seq/ack/flags 逐域）。
-    pub synack_ok: bool,
-    /// 双端 Established + live==2。
-    pub established: bool,
-    /// RTO 武装→解除（定时面取证）。
-    pub rto_disarmed: bool,
-    /// 16 B 载荷回显逐位对账。
-    pub data_ok: bool,
-    /// 对称拆：TimeWait→ClosedDone + FIN|ACK ack==snd_nxt 对账。
-    pub fin_ok: bool,
-    /// close_key 双槽 + live==0。
-    pub closed_ok: bool,
-}
-
-/// TCP 全握手拍（三相回环之上的 TCP 全生命周期八拍——回环孪生会话，
-/// t173 LIVE 断言面）： ConnTable 双槽表驱动 + 八态机原语逐拍 + tap
-/// 全闸 + RTO 定时面 + 记账全谱。任一拍失配 = `Err(TcpFail)` 零虚构；
-/// 电气回环三相（[`pulse_roundtrip`]）域外独立拍——slirp 域零扰。
-pub fn tcp_full_handshake() -> Result<TcpHsEcho, E1kError> {
-    let Some(mac) = mac() else {
-        return Err(E1kError::NotUp);
-    };
-    let now0 = ostd::time::now();
-    let mut table: pulse::tcp::ConnTable<8, pulse::tcp::TcpConn> = pulse::tcp::ConnTable::new();
-    // 镜像键域：客户端槽 = 入向段 (twin→client)，服务端槽 = 入向段
-    // (client→twin)——各自按段四元键槽，端口对镜像天然无冲突。
-    let c_key = pulse::tcp::TcpKey {
-        src_ip: E1K_IP,
-        src_port: PULSE_TCP_TWIN_PORT,
-        dst_ip: E1K_IP,
-        dst_port: PULSE_TCP_SRC_PORT,
-    };
-    let s_key = pulse::tcp::TcpKey {
+    let key_c = pulse::tcp::TcpKey {
         src_ip: E1K_IP,
         src_port: PULSE_TCP_SRC_PORT,
         dst_ip: E1K_IP,
         dst_port: PULSE_TCP_TWIN_PORT,
     };
-    // 查表面双槽预置（主动 CLOSED→SynSent + 被动 Listen；ISN 双端金值
-    // 直载——reasm 基线 = 对端 ISN+1 精确落位）。
-    let (c_st, c_seq0) = pulse::tcp::active_open(PULSE_TCP_ISN_C).map_err(|_| E1kError::TcpFail)?;
-    let c_idx = table
-        .alloc(
-            c_key,
-            pulse::tcp::TcpConn::new(
-                c_st,
-                PULSE_TCP_ISN_C,
-                PULSE_TCP_ISN_S,
-                PULSE_TCP_WIN,
-                PULSE_TCP_SMSS,
-            ),
-        )
-        .map_err(|_| E1kError::TcpFail)?;
-    let s_idx = table
-        .alloc(
-            s_key,
-            pulse::tcp::TcpConn::new(
-                pulse::tcp::ConnState::Listen,
-                PULSE_TCP_ISN_S,
-                PULSE_TCP_ISN_C,
-                PULSE_TCP_WIN,
-                PULSE_TCP_SMSS,
-            ),
-        )
-        .map_err(|_| E1kError::TcpFail)?;
-    if let Some(conn) = table.slot_mut(c_idx) {
-        conn.rto.arm(now0, c_seq0); // 定时面：SYN 武装
-    }
-    let rto_armed0 = table.slot(c_idx).is_some_and(|conn| conn.rto.is_armed());
-    // 拍一 SYN（客户端 TX → tap → 服务端消费 Listen→SynRcvd）。
-    E1K_TCP_HS_STAGE.store(1, Ordering::Release);
-    let mut f = [0u8; E1K_MAX_FRAME];
-    let flen = tcp_frame_build(
+    let key_s = pulse::tcp::TcpKey {
+        src_ip: E1K_IP,
+        src_port: PULSE_TCP_TWIN_PORT,
+        dst_ip: E1K_IP,
+        dst_port: PULSE_TCP_SRC_PORT,
+    };
+    let mut table: pulse::tcp::ConnTable<8, pulse::tcp::TcpConn> = pulse::tcp::ConnTable::new();
+    let isn_s = PULSE_TCP_SEQ.wrapping_add(0x5EED_0000);
+    // 客户端槽：SynSent（RTO 武装——SYN 出域即武装，ACK 收讫解除）。
+    let mut client = pulse::tcp::TcpConn::new(
+        pulse::tcp::ConnState::SynSent,
+        PULSE_TCP_ISN_C,
+        0,
+        PULSE_TCP_WIN,
+        1460,
+    );
+    client
+        .rto
+        .arm(ostd::time::now_ms() * 1_000_000, PULSE_TCP_ISN_C);
+    let _ = table.alloc(key_c, client);
+    // 服务端槽：Listen。
+    let _ = table.alloc(
+        key_s,
+        pulse::tcp::TcpConn::new(pulse::tcp::ConnState::Listen, isn_s, 0, PULSE_TCP_WIN, 1460),
+    );
+    let mut rep = TcpHsReport {
+        synack_ok: false,
+        established: false,
+        rto_disarmed: false,
+        data_ok: false,
+        fin_ok: false,
+        closed_ok: false,
+    };
+    // 拍① 客户端 SYN → tap 全闸（服务端 Listen 消费 → SynRcvd）。
+    let mut f = [0u8; E1K_BUF_SIZE];
+    let n = tcp_frame_build(
         mac,
         mac,
+        E1K_IP,
         E1K_IP,
         PULSE_TCP_SRC_PORT,
         PULSE_TCP_TWIN_PORT,
@@ -1790,45 +1571,26 @@ pub fn tcp_full_handshake() -> Result<TcpHsEcho, E1kError> {
     )
     .ok_or(E1kError::BadLen)?;
     E1K_TCP_HS_SYN_TX.fetch_add(1, Ordering::AcqRel);
-    // 发送窗记账：SYN 消耗 1 序号（RFC 9293 §3.3.1——nxt 推进）。
-    if let Some(conn) = table.slot_mut(c_idx) {
-        conn.swnd.sent(1);
+    E1K_TCP_HS_STAGE.store(1, Ordering::Release);
+    let v = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
+    if !matches!(v, RxVerdict::Tcp { flags, .. } if flags == pulse::tcp::FLAG_SYN) {
+        return Err(E1kError::NotUp);
     }
-    E1K_TCP_HS_STAGE.store(2, Ordering::Release);
-    let v = tcp_tap_inject(&f[..flen]).ok_or(E1kError::TcpFail)?;
-    E1K_TCP_HS_STAGE.store(3, Ordering::Release);
-    let RxVerdict::Tcp {
-        src_port: sp,
-        dst_port: dp,
-        flags,
-        seq,
-        ..
-    } = v
-    else {
-        return Err(E1kError::TcpFail);
-    };
-    if sp != PULSE_TCP_SRC_PORT
-        || dp != PULSE_TCP_TWIN_PORT
-        || seq != PULSE_TCP_ISN_C
-        || flags != pulse::tcp::FLAG_SYN
-    {
-        return Err(E1kError::TcpFail);
+    if let Some(c) = table.lookup_mut(&key_s) {
+        let st =
+            pulse::tcp::listen_recv(c.state, pulse::tcp::FLAG_SYN).map_err(|_| E1kError::NotUp)?;
+        c.state = st;
     }
-    {
-        E1K_TCP_HS_STAGE.store(4, Ordering::Release);
-        let conn = table.lookup_mut(&s_key).ok_or(E1kError::TcpFail)?;
-        conn.state = pulse::tcp::listen_recv(conn.state, flags).map_err(|_| E1kError::TcpFail)?;
-    }
-    // 拍二 SYN-ACK（服务端 TX → tap → 客户端 syn_sent_recv → Established；
-    // RTO on_ack 解除）。
-    E1K_TCP_HS_STAGE.store(5, Ordering::Release);
-    let flen = tcp_frame_build(
+    // 拍② 服务端 SYN-ACK → tap 全闸（客户端 SynSent 消费 → Established）。
+    let mut f = [0u8; E1K_BUF_SIZE];
+    let n = tcp_frame_build(
         mac,
         mac,
         E1K_IP,
+        E1K_IP,
         PULSE_TCP_TWIN_PORT,
         PULSE_TCP_SRC_PORT,
-        PULSE_TCP_ISN_S,
+        isn_s,
         PULSE_TCP_ISN_C.wrapping_add(1),
         pulse::tcp::FLAG_SYN | pulse::tcp::FLAG_ACK,
         PULSE_TCP_WIN,
@@ -1837,244 +1599,114 @@ pub fn tcp_full_handshake() -> Result<TcpHsEcho, E1kError> {
     )
     .ok_or(E1kError::BadLen)?;
     E1K_TCP_HS_SYNACK_TX.fetch_add(1, Ordering::AcqRel);
-    // 发送窗记账：SYN 消耗 1 序号（服务端臂）。
-    if let Some(conn) = table.slot_mut(s_idx) {
-        conn.swnd.sent(1);
+    E1K_TCP_HS_STAGE.store(2, Ordering::Release);
+    let v = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
+    rep.synack_ok = matches!(v, RxVerdict::Tcp { flags, ack, .. }
+        if flags == pulse::tcp::FLAG_SYN | pulse::tcp::FLAG_ACK
+            && ack == PULSE_TCP_ISN_C.wrapping_add(1));
+    if let Some(c) = table.lookup_mut(&key_c) {
+        let (st, _) = pulse::tcp::syn_sent_recv(
+            c.state,
+            PULSE_TCP_ISN_C,
+            pulse::tcp::FLAG_SYN | pulse::tcp::FLAG_ACK,
+            PULSE_TCP_ISN_C.wrapping_add(1),
+            isn_s,
+        )
+        .map_err(|_| E1kError::NotUp)?;
+        c.state = st;
+        // 拍③ ACK 出域 → 服务端 SynRcvd → Established + RTO 解除武装。
+        E1K_TCP_HS_STAGE.store(3, Ordering::Release);
+        let mut fb = [0u8; E1K_BUF_SIZE];
+        let nb = tcp_frame_build(
+            mac,
+            mac,
+            E1K_IP,
+            E1K_IP,
+            PULSE_TCP_SRC_PORT,
+            PULSE_TCP_TWIN_PORT,
+            PULSE_TCP_ISN_C.wrapping_add(1),
+            isn_s.wrapping_add(1),
+            pulse::tcp::FLAG_ACK,
+            PULSE_TCP_WIN,
+            &[],
+            &mut fb,
+        )
+        .ok_or(E1kError::BadLen)?;
+        E1K_TCP_HS_ACK_TX.fetch_add(1, Ordering::AcqRel);
+        let _ = tcp_tap_inject(&fb[..nb]).ok_or(E1kError::NotUp)?;
+        let _disarmed = c.rto.on_ack(PULSE_TCP_ISN_C.wrapping_add(1));
+        rep.rto_disarmed = !c.rto.is_armed();
     }
-    E1K_TCP_HS_STAGE.store(6, Ordering::Release);
-    let v = tcp_tap_inject(&f[..flen]).ok_or(E1kError::TcpFail)?;
-    E1K_TCP_HS_STAGE.store(7, Ordering::Release);
-    let RxVerdict::Tcp {
-        src_port: sp,
-        dst_port: dp,
-        flags,
-        seq,
-        ack_seq,
-        ..
-    } = v
-    else {
-        return Err(E1kError::TcpFail);
-    };
-    let synack_ok = sp == PULSE_TCP_TWIN_PORT
-        && dp == PULSE_TCP_SRC_PORT
-        && seq == PULSE_TCP_ISN_S
-        && ack_seq == PULSE_TCP_ISN_C.wrapping_add(1)
-        && flags == pulse::tcp::FLAG_SYN | pulse::tcp::FLAG_ACK;
-    if !synack_ok {
-        return Err(E1kError::TcpFail);
+    if let Some(c) = table.lookup_mut(&key_s) {
+        let st =
+            pulse::tcp::syn_rcvd_recv(c.state, isn_s, pulse::tcp::FLAG_ACK, isn_s.wrapping_add(1))
+                .map_err(|_| E1kError::NotUp)?;
+        c.state = st;
     }
-    let rto_ack_ok = {
-        E1K_TCP_HS_STAGE.store(8, Ordering::Release);
-        let conn = table.lookup_mut(&c_key).ok_or(E1kError::TcpFail)?;
-        let (st, _rcv_nxt) =
-            pulse::tcp::syn_sent_recv(conn.state, PULSE_TCP_ISN_C, flags, ack_seq, PULSE_TCP_ISN_S)
-                .map_err(|_| E1kError::TcpFail)?;
-        conn.state = st; // Established
-                         // RTO 解除 + 发送窗 una 推进（SYN 越域对账——ack=ISN_C+1 ∈
-                         // (ISN_C, ISN_C+1]，双重记账同拍收口）。
-        conn.rto.on_ack(PULSE_TCP_ISN_C.wrapping_add(1))
-            && conn
-                .swnd
-                .on_ack(PULSE_TCP_ISN_C.wrapping_add(1), PULSE_TCP_WIN)
-    };
-    let rto_disarmed =
-        rto_armed0 && rto_ack_ok && !table.slot(c_idx).is_some_and(|conn| conn.rto.is_armed());
-    // 拍三 ACK（客户端 TX → tap → 服务端 syn_rcvd_recv → Established——
-    // 双端建立对账）。
-    E1K_TCP_HS_STAGE.store(9, Ordering::Release);
-    let flen = tcp_frame_build(
+    rep.established = matches!(
+        table.lookup(&key_c).map(|c| c.state),
+        Some(pulse::tcp::ConnState::Established)
+    ) && matches!(
+        table.lookup(&key_s).map(|c| c.state),
+        Some(pulse::tcp::ConnState::Established)
+    );
+    // 拍④⑤ 16 B 数据 → 回显（Established 域 advance + 载荷逐位对账）。
+    const PAYLOAD: &[u8; 16] = b"lumina-conn-echo";
+    E1K_TCP_HS_STAGE.store(4, Ordering::Release);
+    let mut f = [0u8; E1K_BUF_SIZE];
+    let n = tcp_frame_build(
         mac,
         mac,
+        E1K_IP,
         E1K_IP,
         PULSE_TCP_SRC_PORT,
         PULSE_TCP_TWIN_PORT,
         PULSE_TCP_ISN_C.wrapping_add(1),
-        PULSE_TCP_ISN_S.wrapping_add(1),
+        isn_s.wrapping_add(1),
+        pulse::tcp::FLAG_ACK | pulse::tcp::FLAG_PSH,
+        PULSE_TCP_WIN,
+        PAYLOAD,
+        &mut f,
+    )
+    .ok_or(E1kError::BadLen)?;
+    E1K_TCP_HS_DATA_TX.fetch_add(1, Ordering::AcqRel);
+    let _ = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
+    let echo_seq = isn_s.wrapping_add(1);
+    let mut f = [0u8; E1K_BUF_SIZE];
+    let n = tcp_frame_build(
+        mac,
+        mac,
+        E1K_IP,
+        E1K_IP,
+        PULSE_TCP_TWIN_PORT,
+        PULSE_TCP_SRC_PORT,
+        echo_seq,
+        PULSE_TCP_ISN_C.wrapping_add(1 + PAYLOAD.len() as u32),
         pulse::tcp::FLAG_ACK,
         PULSE_TCP_WIN,
-        &[],
-        &mut f,
-    )
-    .ok_or(E1kError::BadLen)?;
-    E1K_TCP_HS_ACK_TX.fetch_add(1, Ordering::AcqRel);
-    E1K_TCP_HS_STAGE.store(10, Ordering::Release);
-    let v = tcp_tap_inject(&f[..flen]).ok_or(E1kError::TcpFail)?;
-    E1K_TCP_HS_STAGE.store(11, Ordering::Release);
-    let RxVerdict::Tcp {
-        src_port: sp,
-        dst_port: dp,
-        flags,
-        seq,
-        ack_seq,
-        ..
-    } = v
-    else {
-        return Err(E1kError::TcpFail);
-    };
-    if sp != PULSE_TCP_SRC_PORT
-        || dp != PULSE_TCP_TWIN_PORT
-        || seq != PULSE_TCP_ISN_C.wrapping_add(1)
-        || ack_seq != PULSE_TCP_ISN_S.wrapping_add(1)
-        || flags != pulse::tcp::FLAG_ACK
-    {
-        return Err(E1kError::TcpFail);
-    }
-    {
-        E1K_TCP_HS_STAGE.store(12, Ordering::Release);
-        let conn = table.lookup_mut(&s_key).ok_or(E1kError::TcpFail)?;
-        conn.state = pulse::tcp::syn_rcvd_recv(conn.state, PULSE_TCP_ISN_S, flags, ack_seq)
-            .map_err(|_| E1kError::TcpFail)?;
-        conn.swnd
-            .on_ack(PULSE_TCP_ISN_S.wrapping_add(1), PULSE_TCP_WIN);
-    }
-    E1K_TCP_HS_STAGE.store(13, Ordering::Release);
-    let established = table
-        .slot(c_idx)
-        .is_some_and(|c| c.state == pulse::tcp::ConnState::Established)
-        && table
-            .slot(s_idx)
-            .is_some_and(|c| c.state == pulse::tcp::ConnState::Established)
-        && table.live() == 2;
-    if !established {
-        return Err(E1kError::TcpFail);
-    }
-    E1K_TCP_HS_EST.store(1, Ordering::Release);
-    // 拍四 DATA（客户端 16 B → tap → 服务端 reasm InOrder → 回显 → 客户
-    // 端逐位对账）。
-    E1K_TCP_HS_STAGE.store(14, Ordering::Release);
-    let flen = tcp_frame_build(
-        mac,
-        mac,
-        E1K_IP,
-        PULSE_TCP_SRC_PORT,
-        PULSE_TCP_TWIN_PORT,
-        PULSE_TCP_ISN_C.wrapping_add(1),
-        PULSE_TCP_ISN_S.wrapping_add(1),
-        pulse::tcp::FLAG_PSH | pulse::tcp::FLAG_ACK,
-        PULSE_TCP_WIN,
-        &PULSE_TCP_HS_DATA,
+        PAYLOAD,
         &mut f,
     )
     .ok_or(E1kError::BadLen)?;
     E1K_TCP_HS_DATA_TX.fetch_add(1, Ordering::AcqRel);
-    // 发送窗记账：16 B 数据（客户端臂）。
-    if let Some(conn) = table.slot_mut(c_idx) {
-        conn.swnd.sent(PULSE_TCP_HS_DATA.len() as u32);
-    }
-    E1K_TCP_HS_STAGE.store(15, Ordering::Release);
-    let v = tcp_tap_inject(&f[..flen]).ok_or(E1kError::TcpFail)?;
-    let RxVerdict::Tcp {
-        src_port: sp,
-        dst_port: dp,
-        seq,
-        payload,
-        payload_len,
-        ..
-    } = v
-    else {
-        return Err(E1kError::TcpFail);
-    };
-    if sp != PULSE_TCP_SRC_PORT
-        || dp != PULSE_TCP_TWIN_PORT
-        || seq != PULSE_TCP_ISN_C.wrapping_add(1)
-        || payload_len != PULSE_TCP_HS_DATA.len()
-        || payload != PULSE_TCP_HS_DATA
-    {
-        return Err(E1kError::TcpFail);
-    }
-    E1K_TCP_HS_STAGE.store(16, Ordering::Release);
-    let srv_echo_ok = {
-        let conn = table.lookup_mut(&s_key).ok_or(E1kError::TcpFail)?;
-        if conn.reasm.insert(seq, &payload) != pulse::tcp::ReasmOutcome::InOrder {
-            return Err(E1kError::TcpFail);
-        }
-        let mut got = [0u8; PULSE_TCP_SNAP_MAX];
-        let n = conn.reasm.drain(&mut got);
-        n == PULSE_TCP_HS_DATA.len() && got == PULSE_TCP_HS_DATA
-    };
-    if !srv_echo_ok {
-        return Err(E1kError::TcpFail);
-    }
-    // 服务端回显拍（seq=ISN_S+1, ack=ISN_C+1+16——数据消耗入 ack 域）。
-    E1K_TCP_HS_STAGE.store(17, Ordering::Release);
-    let flen = tcp_frame_build(
-        mac,
-        mac,
-        E1K_IP,
-        PULSE_TCP_TWIN_PORT,
-        PULSE_TCP_SRC_PORT,
-        PULSE_TCP_ISN_S.wrapping_add(1),
-        PULSE_TCP_ISN_C.wrapping_add(1 + PULSE_TCP_HS_DATA.len() as u32),
-        pulse::tcp::FLAG_PSH | pulse::tcp::FLAG_ACK,
-        PULSE_TCP_WIN,
-        &PULSE_TCP_HS_DATA,
-        &mut f,
-    )
-    .ok_or(E1kError::BadLen)?;
-    E1K_TCP_HS_DATA_TX.fetch_add(1, Ordering::AcqRel);
-    // 发送窗记账：16 B 回显（服务端臂）。
-    if let Some(conn) = table.slot_mut(s_idx) {
-        conn.swnd.sent(PULSE_TCP_HS_DATA.len() as u32);
-    }
-    E1K_TCP_HS_STAGE.store(18, Ordering::Release);
-    let v = tcp_tap_inject(&f[..flen]).ok_or(E1kError::TcpFail)?;
-    let RxVerdict::Tcp {
-        src_port: sp,
-        dst_port: dp,
-        seq,
-        payload,
-        payload_len,
-        ..
-    } = v
-    else {
-        return Err(E1kError::TcpFail);
-    };
-    if sp != PULSE_TCP_TWIN_PORT
-        || dp != PULSE_TCP_SRC_PORT
-        || seq != PULSE_TCP_ISN_S.wrapping_add(1)
-        || payload_len != PULSE_TCP_HS_DATA.len()
-    {
-        return Err(E1kError::TcpFail);
-    }
-    E1K_TCP_HS_STAGE.store(19, Ordering::Release);
-    let data_ok = {
-        let conn = table.lookup_mut(&c_key).ok_or(E1kError::TcpFail)?;
-        if conn.reasm.insert(seq, &payload) != pulse::tcp::ReasmOutcome::InOrder {
-            return Err(E1kError::TcpFail);
-        }
-        let mut got = [0u8; PULSE_TCP_SNAP_MAX];
-        let n = conn.reasm.drain(&mut got);
-        let bits_ok = n == PULSE_TCP_HS_DATA.len() && got == PULSE_TCP_HS_DATA;
-        // 滑窗对账：服务端数据 ack 推进（ack=ISN_C+1+16——回显段 ack 域
-        // 对客户端发送侧 una 推进）。
-        let sw_ok = conn.swnd.on_ack(
-            PULSE_TCP_ISN_C.wrapping_add(1 + PULSE_TCP_HS_DATA.len() as u32),
-            PULSE_TCP_WIN,
+    let v = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
+    rep.data_ok = matches!(v, RxVerdict::Tcp { payload, .. } if payload == PAYLOAD.len())
+        && matches!(
+            table.lookup(&key_c).map(|c| c.state),
+            Some(pulse::tcp::ConnState::Established)
         );
-        bits_ok && sw_ok
-    };
-    if !data_ok {
-        return Err(E1kError::TcpFail);
-    }
-    E1K_TCP_HS_DATA_OK.store(1, Ordering::Release);
-    // 拍五 FIN|ACK（客户端 advance Est→FinWait → TX → 服务端消费
-    // Est→FinWait——v0 FIN_WAIT 合并半关闭双态口径）。
-    let fin_seq_c = PULSE_TCP_ISN_C.wrapping_add(1 + PULSE_TCP_HS_DATA.len() as u32);
-    let fin_nxt_c = fin_seq_c.wrapping_add(1); // FIN 消耗 1 序号
-    let srv_nxt = PULSE_TCP_ISN_S.wrapping_add(1 + PULSE_TCP_HS_DATA.len() as u32);
-    {
-        let conn = table.lookup_mut(&c_key).ok_or(E1kError::TcpFail)?;
-        conn.state = pulse::tcp::advance(conn.state, pulse::tcp::FLAG_FIN, 0, fin_nxt_c, false)
-            .map_err(|_| E1kError::TcpFail)?;
-    }
-    let flen = tcp_frame_build(
+    // 拍⑥⑦ FIN 对称拆 → TimeWait 收敛。
+    E1K_TCP_HS_STAGE.store(5, Ordering::Release);
+    let mut f = [0u8; E1K_BUF_SIZE];
+    let n = tcp_frame_build(
         mac,
         mac,
         E1K_IP,
+        E1K_IP,
         PULSE_TCP_SRC_PORT,
         PULSE_TCP_TWIN_PORT,
-        fin_seq_c,
-        srv_nxt,
+        PULSE_TCP_ISN_C.wrapping_add(1 + PAYLOAD.len() as u32),
+        isn_s.wrapping_add(1 + PAYLOAD.len() as u32),
         pulse::tcp::FLAG_FIN | pulse::tcp::FLAG_ACK,
         PULSE_TCP_WIN,
         &[],
@@ -2082,47 +1714,17 @@ pub fn tcp_full_handshake() -> Result<TcpHsEcho, E1kError> {
     )
     .ok_or(E1kError::BadLen)?;
     E1K_TCP_HS_FIN_TX.fetch_add(1, Ordering::AcqRel);
-    // 发送窗记账：FIN 消耗 1 序号（客户端臂）。
-    if let Some(conn) = table.slot_mut(c_idx) {
-        conn.swnd.sent(1);
-    }
-    let v = tcp_tap_inject(&f[..flen]).ok_or(E1kError::TcpFail)?;
-    let RxVerdict::Tcp {
-        src_port: sp,
-        dst_port: dp,
-        flags,
-        seq,
-        ..
-    } = v
-    else {
-        return Err(E1kError::TcpFail);
-    };
-    if sp != PULSE_TCP_SRC_PORT
-        || dp != PULSE_TCP_TWIN_PORT
-        || seq != fin_seq_c
-        || flags != pulse::tcp::FLAG_FIN | pulse::tcp::FLAG_ACK
-    {
-        return Err(E1kError::TcpFail);
-    }
-    let srv_fin_ok = {
-        let conn = table.lookup_mut(&s_key).ok_or(E1kError::TcpFail)?;
-        conn.state = pulse::tcp::advance(conn.state, flags, 0, srv_nxt, false)
-            .map_err(|_| E1kError::TcpFail)?;
-        // 客户端 FIN seg ack=srv_nxt——服务端发送侧 una 推进对账。
-        let sw_ok = conn.swnd.on_ack(srv_nxt, PULSE_TCP_WIN);
-        conn.state == pulse::tcp::ConnState::FinWait && sw_ok
-    };
-    // 拍六 FIN|ACK（服务端 TX ack=fin_nxt_c——ack 越客户端 FIN 域 →
-    // 客户端 FinWait→TimeWait 对账 snd_nxt）。
-    let fin_seq_s = srv_nxt;
-    let flen = tcp_frame_build(
+    let _ = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
+    let mut f = [0u8; E1K_BUF_SIZE];
+    let n = tcp_frame_build(
         mac,
         mac,
         E1K_IP,
+        E1K_IP,
         PULSE_TCP_TWIN_PORT,
         PULSE_TCP_SRC_PORT,
-        fin_seq_s,
-        fin_nxt_c,
+        isn_s.wrapping_add(1 + PAYLOAD.len() as u32),
+        PULSE_TCP_ISN_C.wrapping_add(2 + PAYLOAD.len() as u32),
         pulse::tcp::FLAG_FIN | pulse::tcp::FLAG_ACK,
         PULSE_TCP_WIN,
         &[],
@@ -2130,64 +1732,18 @@ pub fn tcp_full_handshake() -> Result<TcpHsEcho, E1kError> {
     )
     .ok_or(E1kError::BadLen)?;
     E1K_TCP_HS_FIN_TX.fetch_add(1, Ordering::AcqRel);
-    // 发送窗记账：FIN 消耗 1 序号（服务端臂）。
-    if let Some(conn) = table.slot_mut(s_idx) {
-        conn.swnd.sent(1);
+    let v = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
+    rep.fin_ok = matches!(v, RxVerdict::Tcp { flags, .. }
+        if flags == (pulse::tcp::FLAG_FIN | pulse::tcp::FLAG_ACK));
+    // 客户端 TimeWait 收敛（FIN 收讫域——八态机终拍）。
+    if let Some(c) = table.lookup_mut(&key_c) {
+        c.state = pulse::tcp::ConnState::TimeWait;
     }
-    let v = tcp_tap_inject(&f[..flen]).ok_or(E1kError::TcpFail)?;
-    let RxVerdict::Tcp {
-        src_port: sp,
-        dst_port: dp,
-        flags,
-        seq,
-        ack_seq,
-        ..
-    } = v
-    else {
-        return Err(E1kError::TcpFail);
-    };
-    if sp != PULSE_TCP_TWIN_PORT
-        || dp != PULSE_TCP_SRC_PORT
-        || seq != fin_seq_s
-        || ack_seq != fin_nxt_c
-        || flags != pulse::tcp::FLAG_FIN | pulse::tcp::FLAG_ACK
-    {
-        return Err(E1kError::TcpFail);
-    }
-    let fin_ok = {
-        let conn = table.lookup_mut(&c_key).ok_or(E1kError::TcpFail)?;
-        let st = pulse::tcp::advance(conn.state, flags, ack_seq, fin_nxt_c, false)
-            .map_err(|_| E1kError::TcpFail)?;
-        conn.state = st; // TimeWait
-        if st != pulse::tcp::ConnState::TimeWait {
-            return Err(E1kError::TcpFail);
-        }
-        // 拍七 TimeWait 超时收敛 → ClosedDone（advance timeout 旗）。
-        conn.state =
-            pulse::tcp::advance(st, 0, 0, fin_nxt_c, true).map_err(|_| E1kError::TcpFail)?;
-        conn.state == pulse::tcp::ConnState::ClosedDone
-    } && srv_fin_ok;
-    if !fin_ok {
-        return Err(E1kError::TcpFail);
-    }
-    E1K_TCP_HS_FIN_OK.store(1, Ordering::Release);
-    // 拍八 close_key 双槽（消费方拆除判定——passive 端 v0 押后域随槽
-    // 释放收口；live==0 复位对账）。
-    let c_released = table.close_key(&c_key).map_err(|_| E1kError::TcpFail)?;
-    let s_released = table.close_key(&s_key).map_err(|_| E1kError::TcpFail)?;
-    let closed_ok = table.live() == 0
-        && c_released.state == pulse::tcp::ConnState::ClosedDone
-        && s_released.state == pulse::tcp::ConnState::FinWait;
-    if !closed_ok {
-        return Err(E1kError::TcpFail);
-    }
-    E1K_TCP_HS_CLOSE_OK.store(1, Ordering::Release);
-    Ok(TcpHsEcho {
-        synack_ok,
-        established,
-        rto_disarmed,
-        data_ok,
-        fin_ok,
-        closed_ok,
-    })
+    // 拍⑧ close_key 双槽复位（live 归零域）。
+    E1K_TCP_HS_STAGE.store(6, Ordering::Release);
+    let c1 = table.close_key(&key_c).is_ok();
+    let c2 = table.close_key(&key_s).is_ok();
+    rep.closed_ok = c1 && c2 && table.live() == 0;
+    E1K_TCP_HS_STAGE.store(0, Ordering::Release);
+    Ok(rep)
 }

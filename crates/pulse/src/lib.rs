@@ -13,6 +13,7 @@
 #![forbid(unsafe_code)]
 
 extern crate alloc;
+pub mod dns;
 pub mod tcp;
 pub mod udp;
 

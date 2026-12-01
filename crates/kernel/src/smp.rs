@@ -94,6 +94,142 @@ static BSP_WORK_DONE: AtomicU64 = AtomicU64::new(0);
 
 /// TLB 自检阶段：0 空闲 | 1 读 A | 2 读 A 完成 | 3 击落后重读 | 4 完成。
 static TLB_PHASE: AtomicU64 = AtomicU64::new(0);
+
+// ---------------------------------------------------------------------------
+// 跨核串口行级锁竞速域（M57-SERLOCK t175——t124 撕行实录收口自检）
+// ---------------------------------------------------------------------------
+
+/// 竞速域每核发射行数（整行持锁发射 × 24 双核——撕行窗放大样本量）。
+pub const LINE_TEST_N: usize = 24;
+
+/// 行测阶段：0 空闲 | 1 BSP/AP 并发行印 | 2 AP 收口完成。
+static LINE_PHASE: AtomicU64 = AtomicU64::new(0);
+/// AP 已发射行数（收口对账域）。
+pub static LINE_AP_SENT: AtomicU64 = AtomicU64::new(0);
+/// BSP 已发射行数（收口对账域）。
+pub static LINE_BSP_SENT: AtomicU64 = AtomicU64::new(0);
+/// 撕行计数（双核互斥旗零同框判据——恒零即行锁互斥成立）。
+pub static LINE_TORN: AtomicU64 = AtomicU64::new(0);
+/// BSP 持锁在窗旗（互斥断言域——AP 侧持锁期读 BSP 旗恒零）。
+static LINE_BSP_IN: AtomicBool = AtomicBool::new(false);
+/// AP 持锁在窗旗（互斥断言域——BSP 侧持锁期读 AP 旗恒零）。
+static LINE_AP_IN: AtomicBool = AtomicBool::new(false);
+
+/// 持锁驻留垫（自旋拍数——放大撕行窗：无垫时整行发射窗 < TCG 拍级
+/// 粒度，双核交叠概率趋零不构成判据；垫值按 2 核 TCG 2-3× 漂移口径
+/// 取 20k 拍/行——24 行 × 2 核全窗仍在冒烟预算内）。
+const LINE_HOLD_PAD: u32 = 20_000;
+
+/// 单核竞速臂：整行持锁发射 ×[`LINE_TEST_N`]（行锁 + 驻留垫 + 对侧
+/// 在窗旗零同框断言 + 发射计数推进）。零分配——行内容固定缓冲装配。
+fn line_race_arm(bsp: bool) {
+    let own_flag = if bsp { &LINE_BSP_IN } else { &LINE_AP_IN };
+    let peer_flag = if bsp { &LINE_AP_IN } else { &LINE_BSP_IN };
+    let counter = if bsp { &LINE_BSP_SENT } else { &LINE_AP_SENT };
+    for i in 0..LINE_TEST_N {
+        let mut buf = [0u8; 48];
+        let tag = if bsp { b"B" } else { b"A" };
+        // 行格式："SERLOCK-<B|A> line=<i>/<N> torn=0"——定长 ASCII，
+        // 撕行即行中错位显形（宿主判据按行匹配计数）。
+        let mut n = 0usize;
+        buf[n] = b'S';
+        buf[n + 1] = b'E';
+        buf[n + 2] = b'R';
+        buf[n + 3] = b'L';
+        buf[n + 4] = b'O';
+        buf[n + 5] = b'C';
+        buf[n + 6] = b'K';
+        buf[n + 7] = b'-';
+        buf[n + 8] = tag[0];
+        n += 9;
+        n += fmt_uspace(&mut buf[n..], b" line=", i as u64, b"/");
+        n += fmt_uspace(&mut buf[n..], b"", LINE_TEST_N as u64, b" ok");
+        let _g = crate::console::SERIAL_LINE_LOCK.lock();
+        // 持锁在窗旗置位 → 读对侧旗（互斥断言：对侧持锁期旗恒零）
+        // → 驻留垫（持锁窗放大）→ 发射 → 旗清零。全窗 IF=0（行锁
+        // irqsave 语义——同核 ISR 行中插入域同封）。
+        own_flag.store(true, Ordering::Release);
+        if peer_flag.load(Ordering::Acquire) {
+            LINE_TORN.fetch_add(1, Ordering::AcqRel);
+        }
+        for _ in 0..LINE_HOLD_PAD {
+            core::hint::spin_loop();
+        }
+        if peer_flag.load(Ordering::Acquire) {
+            LINE_TORN.fetch_add(1, Ordering::AcqRel);
+        }
+        crate::console::serial_line_locked_emit(&buf[..n]);
+        own_flag.store(false, Ordering::Release);
+        counter.fetch_add(1, Ordering::Release);
+    }
+}
+
+/// u64 十进制 ASCII 装配（前缀 + 值 + 后缀——零分配行装配臂）。
+fn fmt_uspace(buf: &mut [u8], pre: &[u8], v: u64, suf: &[u8]) -> usize {
+    let mut n = 0usize;
+    for &b in pre {
+        buf[n] = b;
+        n += 1;
+    }
+    if v == 0 {
+        buf[n] = b'0';
+        n += 1;
+    } else {
+        let mut tmp = [0u8; 20];
+        let mut m = 0usize;
+        let mut x = v;
+        while x > 0 {
+            tmp[m] = b'0' + (x % 10) as u8;
+            m += 1;
+            x /= 10;
+        }
+        for k in (0..m).rev() {
+            buf[n] = tmp[k];
+            n += 1;
+        }
+    }
+    for &b in suf {
+        buf[n] = b;
+        n += 1;
+    }
+    n
+}
+
+/// 跨核行印竞速自检（t175 tear 段执行体）。
+///
+/// 全链：计数复位 → 阶段 1 武装（AP idle 臂拾取）→ BSP 同窗并发行印
+/// → 等 AP 收口（阶段 2）→ 对账（双侧各 24 行 + torn 恒零）。
+/// AP 竞速臂任务体（钉核 slot 1——waycomp 常驻进程占据 idle 车道的
+/// 现实口径下，调度器钉扎臂为唯一可达车道；ap_preempt_check 同谱）。
+fn ap_line_body() {
+    line_race_arm(false);
+    LINE_PHASE.store(2, Ordering::Release);
+}
+
+pub fn line_test_round() -> bool {
+    LINE_AP_SENT.store(0, Ordering::Release);
+    LINE_BSP_SENT.store(0, Ordering::Release);
+    LINE_TORN.store(0, Ordering::Release);
+    LINE_BSP_IN.store(false, Ordering::Release);
+    LINE_AP_IN.store(false, Ordering::Release);
+    // AP 臂武装 + 钉核派生（调度器即刻在 AP 上下线——waycomp 常驻
+    // 域被抢占让位；idle 车道缺席不构成判据依赖）。
+    LINE_PHASE.store(1, Ordering::Release);
+    let _tid = crate::task::spawn_pinned("ap-linerace", ap_line_body, 1);
+    // BSP 同窗并发行印（与 AP 24 行交叠——锁互斥域全窗在案）。
+    line_race_arm(true);
+    // 等 AP 收口（阶段 2；节拍基 100 Hz——3 s 墙钟界，TCG 漂移富余）。
+    let deadline = ostd::time::now() + 300;
+    while ostd::time::now() < deadline && LINE_PHASE.load(Ordering::Acquire) != 2 {
+        core::hint::spin_loop();
+    }
+    LINE_PHASE.store(0, Ordering::Release);
+    LINE_AP_SENT.load(Ordering::Acquire) == LINE_TEST_N as u64
+        && LINE_BSP_SENT.load(Ordering::Acquire) == LINE_TEST_N as u64
+        && LINE_TORN.load(Ordering::Acquire) == 0
+        && !LINE_BSP_IN.load(Ordering::Acquire)
+        && !LINE_AP_IN.load(Ordering::Acquire)
+}
 /// AP 第一次读值（期望 A）。
 static TLB_READ1: AtomicU64 = AtomicU64::new(0);
 /// AP 击落后读值（期望 B）。
