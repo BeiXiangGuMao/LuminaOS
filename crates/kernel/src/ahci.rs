@@ -120,6 +120,20 @@ pub const FIS_H2D: u8 = 0x27;
 pub const FIS_H2D_C: u8 = 0x80;
 /// ATA 命令：IDENTIFY DEVICE。
 pub const ATA_IDENTIFY: u8 = 0xEC;
+/// ATA 命令：READ DMA EXT（LBA48 读车道）。
+pub const ATA_READ_DMA_EXT: u8 = 0x25;
+/// ATA 命令：WRITE DMA EXT（LBA48 写车道）。
+pub const ATA_WRITE_DMA_EXT: u8 = 0x35;
+/// device 寄存器 LBA 位（LBA48 寻址标志——bit6）。
+pub const ATA_DEV_LBA: u8 = 0x40;
+/// 数据车道扇区数（8 扇区 = 4 KiB——单 PRDT 目域，PRDTL=1）。
+pub const RW_LANE_SECTORS: u16 = 8;
+/// 数据车道字节总数（4 KiB——DBC 打包界内单目）。
+pub const RW_LANE_BYTES: usize = RW_LANE_SECTORS as usize * 512;
+/// 数据车道字数（u32 逐字对账粒度）。
+pub const RW_LANE_WORDS: usize = RW_LANE_BYTES / 4;
+/// 数据车道 LBA 锚（试验盘 8192 扇区中段——远离 0 号引导域，回环幂等）。
+pub const RW_LANE_LBA: u64 = 1000;
 /// 签名族：ATA 盘（PxSIG 金值）。
 pub const SIG_ATA: u32 = 0x0000_0101;
 /// 签名族：ATAPI 盘。
@@ -180,6 +194,14 @@ fn frame_wr32(frame_phys: u64, off: usize, v: u32) {
 fn frame_rd32(frame_phys: u64, off: usize) -> u32 {
     // SAFETY: 界内 4 B volatile 读。
     unsafe { read_volatile((frame_phys + off as u64) as *const u32) }
+}
+
+/// 帧内 8 B 读（命令头 slot0 CTBA 64 位回读域——数据车道布点单事实源）。
+///
+/// SAFETY: 前置——同 [`frame_wr64`]。
+fn frame_rd64(frame_phys: u64, off: usize) -> u64 {
+    // SAFETY: 界内 8 B volatile 读。
+    unsafe { read_volatile((frame_phys + off as u64) as *const u64) }
 }
 
 // ---------------------------------------------------------------------------
@@ -607,4 +629,297 @@ pub fn dma_semantic_neg() -> bool {
                                  // (f) PRDTL 界域：≤ 8 目（本批单帧域 PRDT 容量）。
     let prdtl_bound = CMDH_PRDTL_MAX == 8 && prdtl <= CMDH_PRDTL_MAX as u64;
     hdr_ok && cfl_bound && prdt_ok && fis_ok && layout_ok && prdtl_bound
+}
+
+// ---------------------------------------------------------------------------
+// 读/写扇区真车道（M57-AHCIRW 笔106——WRITE/READ DMA EXT 数据域纵深）
+// ---------------------------------------------------------------------------
+
+/// LBA48 寄存器 FIS 五双字打包（CFIS DW0-DW4——纯函数单事实源，语义核
+/// 同源）。布局（Register FIS H2D 真序——Linux libata ata_tf_to_fis/
+/// QEMU hcd-ahci handle_reg_h2d_fis 双源实录）：DW0 = type|C|cmd|feat；
+/// DW1 = lba[7:0]|lba[15:8]|lba[23:16]|device(LBA 位)——**LBA 低位域
+/// 先于 device 域（byte4-6 LBA、byte7 device）**；DW2 = feat_exp|
+/// lba[31:24]|lba[39:32]|lba[47:40]——byte8 特性扩展域、byte9-11
+/// LBA 扩展域；DW3 = cnt[7:0]|cnt[15:8]|ctrl|rsv——**扇区计数在
+/// byte12-13（非 byte9）**；DW4 = 控制域零基线（轮询车道 nIEN 不设）。
+/// 首割实录雷：自造 device@4/count@9 布局 → QEMU 解出 LBA=0x8_0003E840
+/// 盘外域 + nsector=0 → PIO 512B 假完成零搬运——真序翻账收口。
+pub fn lba48_cfis_pack(cmd: u8, lba: u64, count: u16) -> [u32; 5] {
+    let d0 = u32::from(FIS_H2D) | u32::from(FIS_H2D_C) << 8 | u32::from(cmd) << 16;
+    let d1 = (lba & 0xFF) as u32
+        | ((lba >> 8 & 0xFF) as u32) << 8
+        | ((lba >> 16 & 0xFF) as u32) << 16
+        | u32::from(ATA_DEV_LBA) << 24;
+    let d2 = ((lba >> 24 & 0xFF) as u32) << 8
+        | ((lba >> 32 & 0xFF) as u32) << 16
+        | ((lba >> 40 & 0xFF) as u32) << 24;
+    let d3 = u32::from(count & 0xFF) | u32::from(count >> 8) << 8;
+    [d0, d1, d2, d3, 0]
+}
+
+/// LBA48 打包回解（语义核回环对账面——返回 cmd/lba/count/C 位；真序
+/// 与 pack 对称：LBA 域跨 DW1 低三字节 + DW2 高三字节，计数 DW3 低双
+/// 字节，C 位 byte1 bit7）。
+pub fn lba48_cfis_unpack(d: [u32; 5]) -> (u8, u64, u16, bool) {
+    let cmd = (d[0] >> 16 & 0xFF) as u8;
+    let lba = (d[1] & 0xFF) as u64
+        | ((d[1] >> 8 & 0xFF) as u64) << 8
+        | ((d[1] >> 16 & 0xFF) as u64) << 16
+        | ((d[2] >> 8 & 0xFF) as u64) << 24
+        | ((d[2] >> 16 & 0xFF) as u64) << 32
+        | ((d[2] >> 24 & 0xFF) as u64) << 40;
+    let count = (d[3] & 0xFF | (d[3] >> 8 & 0xFF) << 8) as u16;
+    (cmd, lba, count, d[0] >> 8 & 0x80 != 0)
+}
+
+/// 命令头旗标双字打包（写/读分道单事实源——CFL=5 dwords + W bit6 +
+/// PRDTL bits16-23；W=1 数据域主机→器件〔写车道〕，W=0 器件→主机〔读〕）。
+pub fn cmdh_flags_pack(is_write: bool, prdtl: u16) -> u32 {
+    5 | u32::from(is_write) << 6 | u32::from(prdtl) << 16
+}
+
+/// 数据车道图样发生器（write 填充与 compare 对账同源——单事实源；
+/// 确定性 + LBA 敏感 + 非零域——回环幂等：同 LBA 同图样，重跑零扰）。
+pub fn rw_lane_pattern(word: usize, lba: u64) -> u32 {
+    0xC0DE_BA5Eu32
+        ^ (word as u32).wrapping_mul(0x9E37_79B9)
+        ^ lba as u32
+        ^ ((lba >> 32) as u32).rotate_left(7)
+}
+
+/// 数据车道单命令取证报告（写/读共用）。
+#[derive(Clone, Copy)]
+pub struct RwCmdReport {
+    /// 命令字节（0x35 写 / 0x25 读——车道戳）。
+    pub op: u8,
+    /// CI 击发后即时回读（接受判据）。
+    pub ci_rb: u32,
+    /// 完成判据（CI 清位 + DHRS/TFES 位域）。
+    pub done: bool,
+    /// PxIS 回读（DHRS bit0 / TFES bit30——取证面）。
+    pub is_rb: u32,
+    /// PxTFD 回读（BSY/DRQ/ERR——取证面）。
+    pub tfd_rb: u32,
+}
+
+/// 数据车道回环报告（t181 取证面——write→read→compare 全谱事实）。
+#[derive(Clone, Copy)]
+pub struct RwLaneReport {
+    /// WRITE DMA EXT 命令报告。
+    pub w: RwCmdReport,
+    /// READ DMA EXT 命令报告。
+    pub r: RwCmdReport,
+    /// 对账字数（u32 粒度）。
+    pub words: usize,
+    /// 逐字对账失配数（零 = 回环兑现）。
+    pub mismatches: u32,
+    /// 写域首字取样（金值显形）。
+    pub first_w: u32,
+    /// 读域尾字取样（金值显形）。
+    pub last_r: u32,
+}
+
+/// 停车道序（ST=0 → CR=0 → FRE=0 → FR=0 有界轮询——t176 收口同谱）。
+fn stop_lane(base: u64, preg: usize) {
+    wr32(base, preg + PX_CMD, rd32(base, preg + PX_CMD) & !PXCMD_ST);
+    let mut d = ostd::time::now() + STOP_BUDGET;
+    while ostd::time::now() < d && rd32(base, preg + PX_CMD) & PXCMD_CR != 0 {
+        core::hint::spin_loop();
+    }
+    wr32(base, preg + PX_CMD, rd32(base, preg + PX_CMD) & !PXCMD_FRE);
+    d = ostd::time::now() + STOP_BUDGET;
+    while ostd::time::now() < d && rd32(base, preg + PX_CMD) & PXCMD_FR != 0 {
+        core::hint::spin_loop();
+    }
+}
+
+/// 数据车道单命令执行（写/读共用——每命令单生命周期：停车道清窗 →
+/// 命令表重写〔命令头 + PRDT + CFIS〕→ PxIS 陈旧位全清 → FRE 先于
+/// ST〔上升沿 = HBA 命令表重映射单事实源域——t176 揭雷纪律〕→ CI
+/// slot0 击发 → DHRS/CI 清位有界轮询〔TFES 即时显形〕→ 收尾停车道）。
+///
+/// SAFETY: 前置——base 为 bring-up 成功映射的 ABAR 窗；preg 为在盘
+/// 端口组；clb/ct 为 bring-up 布点且已恒等映射的 DMA 帧；dbuf 为
+/// alloc 单帧（恒等映射域）。
+#[allow(clippy::too_many_arguments)] // 单命令车道全参域（车道戳/LBA48/数据域五随行）
+fn issue_dma_cmd(
+    base: u64,
+    preg: usize,
+    clb: u64,
+    ct: u64,
+    cmd: u8,
+    lba: u64,
+    count: u16,
+    dbuf: u64,
+    is_write: bool,
+) -> RwCmdReport {
+    // (1) 防御性停车道（入域清窗——前命令残态清零域）。
+    stop_lane(base, preg);
+    // (2) 命令头 slot0 重写：旗标双字（W 分道 + PRDTL）+ status 零基线
+    //     + CTBA 64 位守恒重写（布点单事实源域）。
+    frame_wr32(clb, CLB_OFF, cmdh_flags_pack(is_write, 1));
+    frame_wr32(clb, CLB_OFF + 4, 0);
+    frame_wr64(clb, CLB_OFF + 8, ct);
+    frame_wr32(clb, CLB_OFF + 16, 0);
+    // (3) PRDT slot0 @ ct+128：DBA = 数据帧 + DBC = bytes−1（I=0——
+    //     轮询域零中断依赖，IDENTIFY 同谱）。
+    let bytes = u32::from(count) * 512;
+    frame_wr64(ct, PRDT_BASE, dbuf);
+    frame_wr32(ct, PRDT_BASE + 12, (bytes - 1) & PRDT_DBC_MASK);
+    // (4) CFIS 五双字（LBA48 打包单事实源 + 控制域零基线——**ct 已是
+    //     命令表基址（= pframe + CT_OFF），CFIS @ ct+0 起始域**。首割实
+    //     录雷：偏移复用 CT_OFF → CFIS 落 ct+1280 越域（帧 2560 处），
+    //     QEMU 读 ct+0 旧 IDENTIFY → 写/读双命令假完成零搬运（PIO 512 B
+    //     + limit=512 + is PIO 族签名——FIS dump 三连 0xEC 实录翻账）。
+    let d = lba48_cfis_pack(cmd, lba, count);
+    frame_wr32(ct, 0, d[0]);
+    frame_wr32(ct, 4, d[1]);
+    frame_wr32(ct, 8, d[2]);
+    frame_wr32(ct, 12, d[3]);
+    frame_wr32(ct, 16, d[4]);
+    // (5) PxIS 陈旧位全清（写 1 清零语义——DHRS/TFES 基线归零）。
+    wr32(base, preg + PX_IS, 0xFFFF_FFFF);
+    // (6) FRE 先于 ST——ST 0→1 上升沿触发 HBA 命令表重映射。
+    wr32(base, preg + PX_CMD, rd32(base, preg + PX_CMD) | PXCMD_FRE);
+    wr32(base, preg + PX_CMD, rd32(base, preg + PX_CMD) | PXCMD_ST);
+    // (7) CI slot0 击发。
+    wr32(base, preg + PX_CI, 1);
+    let ci_rb = rd32(base, preg + PX_CI);
+    // (8) DHRS/CI 清位有界轮询（TFES 即时显形——IDENTIFY 判据同谱）。
+    let mut done = false;
+    let deadline = ostd::time::now() + WAIT_BUDGET;
+    while ostd::time::now() < deadline {
+        let isv = rd32(base, preg + PX_IS);
+        if isv & PIS_TFES != 0 || isv & PIS_DHRS != 0 || rd32(base, preg + PX_CI) & 1 == 0 {
+            done = rd32(base, preg + PX_CI) & 1 == 0;
+            break;
+        }
+        core::hint::spin_loop();
+    }
+    // (9) 收尾停车道（命令已完成——CI 清位后 ST 归零合法域）。
+    stop_lane(base, preg);
+    RwCmdReport {
+        op: cmd,
+        ci_rb,
+        done,
+        is_rb: rd32(base, preg + PX_IS),
+        tfd_rb: rd32(base, preg + PX_TFD),
+    }
+}
+
+/// 读/写扇区真车道回环（t181 执行体——WRITE DMA EXT → READ DMA EXT
+/// → 逐字对账全谱）。前置：bring-up 成功（STATE_LOCKED Some——bar5/
+/// port 域事实源及 PxCLB 布点在册）。布点单事实源回读：PxCLB 寄存器
+/// 与命令头 slot0 CTBA——零重布点。数据域双帧分域（写/读零交叠）。
+/// 回环幂等：同 LBA 同图样——重跑零扰。
+pub fn rw_lane_roundtrip(frames: &FrameAllocator, lba: u64, count: u16) -> Option<RwLaneReport> {
+    let dev = STATE_LOCKED.lock().clone()?;
+    // 界域守卫：非零 + 单 PRDT 目域（DBC 22 位界）。
+    let bytes = usize::from(count) * 512;
+    if bytes == 0 || bytes > PRDT_DBC_MASK as usize + 1 {
+        return None;
+    }
+    let base = dev.bar5;
+    let preg = port_base(dev.port);
+    // 布点回读：PxCLB（低位域——CLBU 恒 0 恒等映射域）+ CTBA（命令头
+    // slot0 字节 8-15——bring-up 布点单事实源）。
+    let clb = u64::from(rd32(base, preg));
+    let ct = frame_rd64(clb, CLB_OFF + 8);
+    // 数据域双帧：写域 + 读域（分帧隔离）。
+    let wbuf = frames.alloc()?;
+    let rbuf = frames.alloc()?;
+    let words = bytes / 4;
+    // 图样填充（写域——pattern 单事实源发生器）。
+    for i in 0..words {
+        frame_wr32(wbuf, i * 4, rw_lane_pattern(i, lba));
+    }
+    let first_w = frame_rd32(wbuf, 0);
+    // 写车道：WRITE DMA EXT (0x35)——W=1。
+    let w = issue_dma_cmd(
+        base,
+        preg,
+        clb,
+        ct,
+        ATA_WRITE_DMA_EXT,
+        lba,
+        count,
+        wbuf,
+        true,
+    );
+    // 读车道：READ DMA EXT (0x25)——W=0（回读独立帧）。
+    let r = issue_dma_cmd(
+        base,
+        preg,
+        clb,
+        ct,
+        ATA_READ_DMA_EXT,
+        lba,
+        count,
+        rbuf,
+        false,
+    );
+    let last_r = frame_rd32(rbuf, (words - 1) * 4);
+    // 逐字对账（compare 单事实源 = 同一发生器——零失配判据）。
+    let mut mismatches = 0u32;
+    for i in 0..words {
+        if frame_rd32(rbuf, i * 4) != rw_lane_pattern(i, lba) {
+            mismatches += 1;
+        }
+    }
+    Some(RwLaneReport {
+        w,
+        r,
+        words,
+        mismatches,
+        first_w,
+        last_r,
+    })
+}
+
+/// 读/写车道语义核（t181 NEG 段执行体——纯函数零硬件依赖）。
+pub fn rw_lane_semantic() -> bool {
+    // (a) LBA48 CFIS 打包/回解回环：48 位全谱大 LBA + 完成判据 C 位。
+    let lba: u64 = 0x1A2B_3C4D_5E6F;
+    let d = lba48_cfis_pack(ATA_READ_DMA_EXT, lba, 256);
+    let (cmd_u, lba_u, cnt_u, c_bit) = lba48_cfis_unpack(d);
+    let lba_ok = cmd_u == ATA_READ_DMA_EXT
+        && lba_u == lba
+        && cnt_u == 256
+        && c_bit
+        && d[0] & 0xFF == u32::from(FIS_H2D)
+        && d[1] >> 24 & 0xFF == u32::from(ATA_DEV_LBA);
+    // (b) 命令头 W 位分道：写置位/读清位 + CFL/PRDTL 域守恒。
+    let hw = cmdh_flags_pack(true, 1);
+    let hr = cmdh_flags_pack(false, 1);
+    let w_ok =
+        hw >> 6 & 1 == 1 && hr >> 6 & 1 == 0 && hw & 0x1F == 5 && hw >> 16 == 1 && hr >> 16 == 1;
+    // (c) 命令域分道金值：0x25/0x35/0xEC 三目互异。
+    let ops_ok = ATA_READ_DMA_EXT == 0x25
+        && ATA_WRITE_DMA_EXT == 0x35
+        && ATA_IDENTIFY == 0xEC
+        && ATA_READ_DMA_EXT != ATA_WRITE_DMA_EXT
+        && ATA_READ_DMA_EXT != ATA_IDENTIFY;
+    // (d) count 高低位拆分：8 → 低位 8 + 高位 0；256 → 低位 0 + 高位 1
+    //     （真序 count 域 @byte12-13 = DW3 低双字节——LBA48 双字节扇区计
+    //     数域；首割雷：自造 byte9 布局 → nsector=0 假完成）。
+    let d8 = lba48_cfis_pack(ATA_WRITE_DMA_EXT, RW_LANE_LBA, 8);
+    let d256 = lba48_cfis_pack(ATA_WRITE_DMA_EXT, RW_LANE_LBA, 256);
+    let cnt_ok = d8[3] & 0xFF == 8
+        && d8[3] >> 8 & 0xFF == 0
+        && d256[3] & 0xFF == 0
+        && d256[3] >> 8 & 0xFF == 1;
+    // (e) LBA 锚低位域：1000 = 0x3E8 → DW1 byte0=0xE8/byte1=0x03（真序
+    //     LBA 低位域 @byte4-6；device 域 @byte7 独立不侵位）。
+    let anchor_ok = d8[1] & 0xFF == 0xE8 && d8[1] >> 8 & 0xFF == 0x03;
+    // (f) 图样发生器：确定性回环 + LBA 敏感 + 非零域（首尾双目）。
+    let pat_ok = rw_lane_pattern(0, RW_LANE_LBA) == rw_lane_pattern(0, RW_LANE_LBA)
+        && rw_lane_pattern(0, RW_LANE_LBA) != rw_lane_pattern(0, RW_LANE_LBA + 1)
+        && rw_lane_pattern(0, RW_LANE_LBA) != 0
+        && rw_lane_pattern(RW_LANE_WORDS - 1, RW_LANE_LBA) != 0;
+    // (g) PRDT 界域：4 KiB 数据域 DBC 打包回环 + 单目容量界。
+    let bytes = RW_LANE_BYTES as u32;
+    let dbc = (bytes - 1) & PRDT_DBC_MASK;
+    let prdt_ok = (dbc & PRDT_DBC_MASK) + 1 == bytes && bytes <= PRDT_DBC_MASK + 1;
+    lba_ok && w_ok && ops_ok && cnt_ok && anchor_ok && pat_ok && prdt_ok
 }

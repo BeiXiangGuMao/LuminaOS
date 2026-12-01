@@ -147,7 +147,11 @@ pub fn encode_name(name: &[u8], out: &mut [u8]) -> Option<usize> {
 /// （QNAME + QTYPE + QCLASS=IN）。返回帧长。
 pub fn build_query(id: u16, name: &[u8], qtype: u16, out: &mut [u8]) -> Option<usize> {
     let has_tail_dot = name.last() == Some(&b'.');
-    let qn = if has_tail_dot { &name[..name.len() - 1] } else { name };
+    let qn = if has_tail_dot {
+        &name[..name.len() - 1]
+    } else {
+        name
+    };
     if out.len() < HDR_LEN + qn.len() + 2 + 4 {
         return None;
     }
@@ -344,9 +348,9 @@ pub fn resolve_a(msg: &[u8], qname: &[u8; NAME_MAX], qlen: usize) -> Option<([u8
     for _ in 0..hdr.ancount {
         let (rr, adv) = parse_rr(msg, p)?;
         p += adv;
-        let in_chain = chain[..depth].iter().any(|(nm, ln)| {
-            *ln == rr.name_len && nm[..rr.name_len] == rr.name[..rr.name_len]
-        });
+        let in_chain = chain[..depth]
+            .iter()
+            .any(|(nm, ln)| *ln == rr.name_len && nm[..rr.name_len] == rr.name[..rr.name_len]);
         match rr.rtype {
             TYPE_CNAME => {
                 if !in_chain || answer.is_some() || depth > CNAME_CHAIN_MAX {
@@ -582,7 +586,7 @@ pub fn neg_matrix() -> bool {
     let mut msg3 = [0u8; 128];
     let m3 = synth_a_reply(2, b"other.example", [9, 9, 9, 9], &mut msg3);
     let stray_ok = resolve_a(&msg3[..m3], &q, 3).is_none(); // q=x.y ≠ other.example
-    // (f) A 族 RDATA 长度违约（RDLENGTH=5）。
+                                                            // (f) A 族 RDATA 长度违约（RDLENGTH=5）。
     let mut msg4 = [0u8; 96];
     let m4 = synth_a_reply(3, b"x.y", [1, 1, 1, 1], &mut msg4);
     msg4[m4 - 6] = 0; // RDLENGTH 高字节置 0
