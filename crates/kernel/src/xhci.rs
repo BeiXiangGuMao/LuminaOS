@@ -229,11 +229,105 @@ pub const ADD_EP0: u32 = 1 << 1;
 pub const ADD_EP1: u32 = 1 << 3;
 
 // ---------------------------------------------------------------------------
+// 链式 TRB TD 事实源（M59-XHICHD 笔111——QEMU hcd-xhci.c TRB type 枚举实录）
+// ---------------------------------------------------------------------------
+
+/// Data Stage TRB 类型（type 3——QEMU `TR_DATA` 枚举实录：TR_NORMAL=1 /
+/// TR_SETUP=2 / TR_DATA=3 / TR_STATUS=4 / TR_LINK=6）。
+pub const TRB_DATA: u32 = 3;
+/// Setup TRB TRT 域零基线（bits 17:16 = 00b——QEMU hcd-xhci.c 无 TRT
+/// 判读实录：控制传输逐 stage 走环，方向域由 Data/Status TRB bit16 自
+/// 承——TRT 非校验域）。
+pub const TRT_ZERO: u32 = 0;
+/// Setup TRB 传输长度金值（8 B——IDT 内嵌 Setup 包定长）。
+pub const SETUP_LEN: u32 = 8;
+/// USB 标准请求：GET_DESCRIPTOR（bmRequestType 0x80 / bRequest 0x06）。
+pub const GET_DESCRIPTOR_RT: u8 = 0x80;
+pub const GET_DESCRIPTOR_REQ: u8 = 0x06;
+/// USB 标准请求：GET_STATUS / SET_FEATURE / CLEAR_FEATURE（bRequest
+/// 0x00/0x03/0x01——集线器端口域类请求复用域；SET_CONFIGURATION 撤域
+/// 裁决——QEMU 类/标准请求不门控配置态，冗余 no-data 请求零布点）。
+pub const GET_STATUS_REQ: u8 = 0x00;
+pub const SET_FEATURE_REQ: u8 = 0x03;
+pub const CLEAR_FEATURE_REQ: u8 = 0x01;
+/// 设备描述符定长（18 B——bLength 金值域）。
+pub const DEV_DESC_LEN: u16 = 18;
+/// 配置描述符族定长（config 9 + iface 9 + hid 9 + ep 7 = 34 B——
+/// QEMU usb-hid 描述符谱，链式 TD 跨 TRB 域宽锚）。
+pub const CFG_DESC_LEN: u16 = 34;
+
+// ---------------------------------------------------------------------------
+// USB 集线器域事实源（M59-USBHUB 笔112——QEMU hw/usb/dev-hub.c 源码实录）
+// ---------------------------------------------------------------------------
+
+/// USB 集线器类码（bDeviceClass 0x09——QEMU USB_CLASS_HUB 实录）。
+pub const USB_CLASS_HUB: u8 = 0x09;
+/// 集线器类描述符类型（0x29——QEMU qemu_hub_hub_descriptor 实录）。
+pub const HUB_DESC_TYPE: u8 = 0x29;
+/// 集线器类请求 bmRequestType：IN 族（0xA0——QEMU GetHubDescriptor
+/// 0xa000 实录：D2H | class | interface）。
+pub const HUB_RT_IN: u8 = 0xA0;
+/// 集线器类请求 bmRequestType：端口域（0xA3——QEMU GetPortStatus
+/// 0xa300 实录）。
+pub const HUB_RT_PORT: u8 = 0xA3;
+/// 集线器类请求 bmRequestType：端口出域（0x23——QEMU Set/ClearPort
+/// Feature 0x2300/0x2300 实录）。
+pub const HUB_RT_PORT_OUT: u8 = 0x23;
+/// GetPortStatus 端口号域（wIndex 1-based——QEMU `n = index - 1` 实录）。
+pub const HUB_PORT_ONE: u16 = 1;
+/// 端口特性选择子：PORT_RESET（4——SetPortFeature 域；QEMU 复位下游
+/// 器件 + PORT_STAT_ENABLE 置位实录）。
+pub const PORT_FEAT_RESET: u16 = 4;
+/// 端口特性选择子：PORT_C_CONNECTION（16——ClearPortFeature 域）。
+pub const PORT_FEAT_C_CONN: u16 = 16;
+/// 端口特性选择子：PORT_C_RESET（20——ClearPortFeature 域）。
+pub const PORT_FEAT_C_RESET: u16 = 20;
+/// wPortStatus 位域：CONNECTION（bit0——QEMU PORT_STAT_CONNECTION）。
+pub const PSTAT_CONN: u16 = 0x0001;
+/// wPortStatus 位域：ENABLE（bit1——QEMU PORT_STAT_ENABLE）。
+pub const PSTAT_ENABLE: u16 = 0x0002;
+/// wPortStatus 位域：POWER（bit8——QEMU PORT_STAT_POWER；hub 复位域
+/// 恒置位实录）。
+pub const PSTAT_POWER: u16 = 0x0100;
+/// wPortChange 位域：C_CONNECTION（bit0）。
+pub const PCHG_CONN: u16 = 0x0001;
+/// wPortChange 位域：C_RESET（bit4——QEMU PORT_STAT_C_RESET）。
+pub const PCHG_RESET: u16 = 0x0010;
+/// 集线器状态变更中断 EP 定长（2 B = 1 + ceil(8/8)——QEMU
+/// wMaxPacketSize `1 + DIV_ROUND_UP(MAX_PORTS, 8)` 实录）。
+pub const HUB_STS_LEN: usize = 2;
+/// 集线器状态变更位图：hub 事件 bit0 / 端口 N 事件 bitN（QEMU
+/// usb_hub_port_change 位域实录——bit1 = 端口 1 变更悬挂）。
+pub const HUB_STS_PORT1: u8 = 0x02;
+/// 集线器下行端口 path 编码基（i+1——QEMU usb_port_location
+/// `usb_port_location(&port->port, dev->port, i+1)` 实录：hub 端口 0
+/// → path "1.1"，1-based 下行域）。
+pub const HUB_ROUTE_TIER2: u32 = 1;
+/// RouteString 位移基（dw0 bits 19:0 四位一阶——QEMU
+/// xhci_lookup_uport `(slot_ctx[0] >> 4*i) & 0x0f` 实录）。
+pub const ROUTE_NIBBLE_SHIFT: usize = 4;
+/// 根口编号域位移（dw1 bits 23:16——QEMU `port = (slot_ctx[1]>>16)
+/// & 0xFF` 实录：根口 1-based）。
+pub const ROOT_PORT_SHIFT: usize = 16;
+/// 集线器描述符定长（**M59 揭雷②金值翻账**：7 + ceil((8+1)/8) +
+/// ceil(8/8) = 10 B——DeviceRemovable 位图含 hub 自位（QEMU limit
+/// DIV_ROUND_UP(num_ports+1, 8)+7 实录——预断 9 首割 s4 显形翻账）。
+pub const HUB_DESC_LEN: u16 = 10;
+/// 集线器描述符金值：bNbrPorts（8——QEMU `DEFINE_PROP_UINT32("ports",
+/// USBHubState, num_ports, 8)` 默认域实录）。
+pub const HUB_NPORTS_GOLD: u32 = 8;
+/// 集线器描述符金值：wHubCharacteristics（0x000a——QEMU 恒值：per-port
+/// OC + no power switching 实录）。
+pub const HUB_CHARS_GOLD: u16 = 0x000a;
+
+// ---------------------------------------------------------------------------
 // 布局容量事实源（环/上下文 DMA 域——单帧零越界）
 // ---------------------------------------------------------------------------
 
-/// 环目数（16 TRB × 16 B = 256 B；spec 环最小 16 目域）。
-pub const RING_N: usize = 16;
+/// 环目数（64 TRB × 16 B = 1 KiB——spec 环最小 16 目域之上扩容：M59
+/// 集线器域枚举链 slot1 EP0 ~21 目 + t186 链式 TD + 多相位拉取域全谱
+/// 界内容纳；Link TRB 自绕 @槽 63 随 RING_N 参数化）。
+pub const RING_N: usize = 64;
 /// TRB 字节数。
 pub const TRB_BYTES: usize = 16;
 /// 事件环目数（32 目 × 16 B = 512 B；单帧半幅）。
@@ -514,6 +608,39 @@ pub struct XhciDev {
     pub slot_state: u32,
     /// SET_PROTOCOL(boot) + SET_IDLE(0) 兑现旗。
     pub boot_proto: bool,
+    /// 根口器件为集线器旗（M59 笔112——bDeviceClass 0x09 判读域；
+    /// false = 直连器件路径〔t178 既有口径〕）。
+    pub hub_mode: bool,
+    /// 集线器下行端口数（hub descriptor bNbrPorts——金值 8）。
+    pub hub_nports: u32,
+    /// 集线器状态变更位图末拍（EP1 IN 2 B 拉取取证面）。
+    pub hub_sts: [u8; HUB_STS_LEN],
+    /// 集线器 EP1 拉取兑现旗（位图真件字节流域）。
+    pub hub_sts_ok: bool,
+    /// 下游器件（kbd）Device Slot ID（第二槽 Enable Slot 兑现域）。
+    pub kbd_slot: u32,
+    /// 下游器件 RouteString（dw0 nibble 域——tier2 = hub 端口+1）。
+    pub kbd_route: u32,
+    /// 下游器件 EP0 传输环产者态（第二槽独立环域）。
+    pub kbd_ep0: RingState,
+    /// 下游器件 EP1 IN 传输环产者态。
+    pub kbd_ep1: RingState,
+    /// 下游器件 EP1 IN 数据缓冲帧基址。
+    pub kbd_ep1_data: u64,
+    /// 下游器件输出上下文帧基址（DCBAA[kbd_slot] 域）。
+    pub kbd_octx: u64,
+    /// 下游器件 Slot State 回读（Configured = 4——取证面）。
+    pub kbd_slot_state: u32,
+    /// 下游器件 EP1 IN 上下文状态回读（Running = 1——取证面）。
+    pub kbd_ep1_state: u32,
+    /// 下游器件 boot 协议软兑现旗（SET_PROTOCOL/SET_IDLE soft 域）。
+    pub kbd_boot: bool,
+    /// SetPortFeature(RESET) 完成事件兑现旗（soft 域取证面）。
+    pub hub_reset_seen: bool,
+    /// ClearPortFeature 双清完成事件兑现旗（soft 域取证面）。
+    pub hub_clear_seen: bool,
+    /// GetPortStatus 后读 ENABLE 判读旗（soft 批次后环健康探针域）。
+    pub hub_post_enable: bool,
 }
 
 static STATE_LOCKED: ostd::sync::SpinLock<Option<XhciDev>> = ostd::sync::SpinLock::new(None);
@@ -801,6 +928,22 @@ pub fn bring_up(frames: &FrameAllocator) -> Option<XhciDev> {
         ep1_state: 0,
         slot_state: 0,
         boot_proto: false,
+        hub_mode: false,
+        hub_nports: 0,
+        hub_sts: [0; HUB_STS_LEN],
+        hub_sts_ok: false,
+        kbd_slot: 0,
+        kbd_route: 0,
+        kbd_ep0: RingState::new(0),
+        kbd_ep1: RingState::new(0),
+        kbd_ep1_data: 0,
+        kbd_octx: 0,
+        kbd_slot_state: 0,
+        kbd_ep1_state: 0,
+        kbd_boot: false,
+        hub_reset_seen: false,
+        hub_clear_seen: false,
+        hub_post_enable: false,
     };
     // (13) EP0/EP1 传输环 + EP1 数据帧 + 输入上下文装配。
     let ep0_ring = frames.alloc()?;
@@ -874,11 +1017,40 @@ pub fn bring_up(frames: &FrameAllocator) -> Option<XhciDev> {
     if slot_state != SL_STATE_ADDRESSED {
         return None; // Addressed 未兑现——fail-visible
     }
-    // (16) Configure Endpoint（ADD = Slot|EP1IN——**QEMU configure 硬
-    //      校验 ADD bits[1:0]==0b01：EP0 禁重加**（其 Address 域已配
-    //      置，重加即 CC_TRB_ERROR——揭雷⑩源码实录）；CtxEntries=2；
-    //      EP1 IN 上下文 type=Interrupt IN MaxPacket=8 Interval=10
-    //      DCS=1 avg=8）。
+    // (15.5) 器件类判读（GET_DESCRIPTOR device 18 B——**链式数据段 TD
+    //      首用**：Setup + Data(8 B CHAIN) + Data(10 B) + Status 四 TRB
+    //      跨缓冲指针域；bDeviceClass @offset 4 = 0x09 判读域）。
+    let desc_a = frames.alloc()?;
+    let mut ep0_state = dev.ep0;
+    let (_pa, _sa, da_ok) = ctl_data_status(
+        &mut dev,
+        slot_id,
+        &mut ep0_state,
+        GET_DESCRIPTOR_RT,
+        GET_DESCRIPTOR_REQ,
+        0x0100, // wValue = (type 0x01 << 8) | index 0
+        0,
+        DEV_DESC_LEN,
+        &[(desc_a, u32::from(DEV_DESC_LEN))],
+    );
+    dev.ep0 = ep0_state;
+    if !da_ok {
+        crate::console::serial_log_bytes(b"xhci-bringup: dev-desc fail\n");
+        return None; // 器件描述符读失——fail-visible
+    }
+    let desc = desc_read(desc_a, 8)?;
+    let dev_class = desc[4]; // bDeviceClass @offset 4
+    let is_hub = dev_class == USB_CLASS_HUB;
+    dev.hub_mode = is_hub;
+    // (16) Configure Endpoint 分臂：直连器件（kbd 谱——maxpkt 8 /
+    //      interval 10）vs 集线器（状态变更 EP 谱——maxpkt 2 /
+    //      interval 255）；ADD = Slot|EP1IN 旗域同谱（QEMU configure
+    //      硬校验 ADD bits[1:0]==0b01：EP0 禁重加——揭雷⑩实录在案）。
+    let (ep1_maxpkt, ep1_interval) = if is_hub {
+        (HUB_STS_LEN as u32, 255u32)
+    } else {
+        (KBD_REPORT_LEN as u32, 10u32)
+    };
     frame_wr32(ictx, 4, ADD_SLOT | ADD_EP1);
     frame_wr32(
         ictx,
@@ -886,11 +1058,11 @@ pub fn bring_up(frames: &FrameAllocator) -> Option<XhciDev> {
         2u32 << SL_ENTRIES_SHIFT | (port as u32) << SL_PORT_SHIFT,
     );
     let ep1_off = 32 + EP_CTX_STRIDE * EP1IN_IDX;
-    frame_wr32(ictx, ep1_off, 10u32 << EP_INTERVAL_SHIFT); // FS 中断 ms 域
+    frame_wr32(ictx, ep1_off, ep1_interval << EP_INTERVAL_SHIFT); // FS 中断 ms 域
     frame_wr32(
         ictx,
         ep1_off + 4,
-        (EP_TYPE_INTR_IN << EP_TYPE_SHIFT) | ((KBD_REPORT_LEN as u32) << EP_MAXPKT_SHIFT),
+        (EP_TYPE_INTR_IN << EP_TYPE_SHIFT) | (ep1_maxpkt << EP_MAXPKT_SHIFT),
     );
     frame_wr64(ictx, ep1_off + 8, ep1_ring | u64::from(EP_DCS));
     frame_wr32(ictx, ep1_off + 16, 8);
@@ -911,29 +1083,67 @@ pub fn bring_up(frames: &FrameAllocator) -> Option<XhciDev> {
     if dev.slot_state != SL_STATE_CONFIGURED {
         return None; // Configured 未兑现——fail-visible
     }
-    // (17) SET_PROTOCOL(boot) + SET_IDLE(0) 类请求（boot 报告格式单
-    //      事实源——无数据段控制传输双联）。
-    dev.boot_proto = ctl_nodata(&mut dev, SET_PROTOCOL_RT, SET_PROTOCOL_REQ, 0, 0)
-        && ctl_nodata(&mut dev, SET_IDLE_RT, SET_IDLE_REQ, 0, 0);
+    // (17) 分臂收尾：直连器件——SET_PROTOCOL(boot) + SET_IDLE(0) 类
+    //      请求（soft 域——完成事件缺席怪癖如实记录，既有口径零扰）；
+    //      集线器——hub_extend 全链（下游 kbd 第二槽 + 端口域 + 位图
+    //      拉取，boot 协议归属下游 kbd 域）。
+    if dev.hub_mode {
+        dev.boot_proto = false; // 根器件为 hub——boot 协议属下游域
+        if !hub_extend(&mut dev, frames) {
+            crate::console::serial_log_bytes(b"xhci-bringup: hub-extend fail\n");
+            return None;
+        }
+    } else {
+        let slot_id = dev.slot;
+        let mut ep0s = dev.ep0;
+        let (_p1, s1) = ctl_nodata_on(
+            &mut dev,
+            slot_id,
+            &mut ep0s,
+            SET_PROTOCOL_RT,
+            SET_PROTOCOL_REQ,
+            0,
+            0,
+        );
+        let (_p2, s2) = ctl_nodata_on(
+            &mut dev,
+            slot_id,
+            &mut ep0s,
+            SET_IDLE_RT,
+            SET_IDLE_REQ,
+            0,
+            0,
+        );
+        dev.ep0 = ep0s;
+        dev.boot_proto = s1 && s2;
+    }
     // (18) 登记（bring-up 成功常驻域）。
     *STATE_LOCKED.lock() = Some(dev);
     STATE_LOCKED.lock().as_ref().copied()
 }
 
-/// EP0 无数据段控制传输（SET_PROTOCOL / SET_IDLE——Setup(IDT) +
-/// Status(IN) 双 TRB 单门铃）。
-fn ctl_nodata(
+/// 指定 slot/EP0 环的无数据段控制传输（SET_PROTOCOL / SET_IDLE /
+/// SET_CONFIGURATION / Set-ClearPortFeature——Setup(IDT) + Status(IN)
+/// 双 TRB 单门铃；soft 域：完成事件兑现与否如实返回，事件缺席不判
+/// 失败——QEMU SET_PROTOCOL/SET_IDLE 完成事件缺席实录怪癖在案，
+/// 正确性证明由数据段读取车道承担）。
+///
+/// 返回 `(posted, event_seen)`——posted = 布点+门铃完成；event_seen =
+/// Transfer Event 兑现且 CC=SUCCESS。
+fn ctl_nodata_on(
     dev: &mut XhciDev,
+    slot_id: u32,
+    ring: &mut RingState,
     bm_request_type: u8,
     b_request: u8,
     wvalue: u16,
     windex: u16,
-) -> bool {
-    if !dev.ep0.has_room(2) {
-        return false; // EP0 环界域守卫
+) -> (bool, bool) {
+    if !ring.has_room(2) {
+        return (false, false); // EP0 环界域守卫
     }
     // Setup 包 8 B（LE 打包 IDT 内嵌——bmRequestType/bRequest/wValue/
-    // wIndex/wLength 五域）。
+    // wIndex/wLength 五域；wLength=0 无数据段）。
     let w0 = u32::from_le_bytes([
         bm_request_type,
         b_request,
@@ -942,45 +1152,443 @@ fn ctl_nodata(
     ]);
     let w1 = u32::from_le_bytes([windex as u8, (windex >> 8) as u8, 0, 0]);
     // Setup TRB：IDT=1 + TRT=00（无数据段）。
-    let _ = dev
-        .ep0
-        .post(w0, w1, 0, (TRB_SETUP << TRB_TYPE_SHIFT) | TRB_IDT);
+    let _ = ring.post(w0, w1, SETUP_LEN, (TRB_SETUP << TRB_TYPE_SHIFT) | TRB_IDT);
     // Status TRB：DIR=IN（无数据段方向域）+ IOC=1。
-    let _ = dev.ep0.post(
+    let _ = ring.post(
         0,
         0,
         0,
         (TRB_STATUS << TRB_TYPE_SHIFT) | TRB_DIR_IN | TRB_IOC,
     );
-    doorbell(dev, dev.slot, DB_EP0);
+    doorbell(dev, slot_id, DB_EP0);
     let deadline = ostd::time::now() + XFER_BUDGET;
     while ostd::time::now() < deadline {
         if let Some((ty, cc, slot, ep, _param)) = ev_pop(dev) {
-            if ty == TRB_TRANSFER_EVENT && slot == dev.slot && ep == DB_EP0 {
-                return cc == CC_SUCCESS;
+            if ty == TRB_TRANSFER_EVENT && slot == slot_id && ep == DB_EP0 {
+                return (true, cc == CC_SUCCESS);
             }
             // 其他事件吞入继续
         }
         core::hint::spin_loop();
     }
-    false // 预算耗尽 fail-visible
+    (true, false) // 布点完成 + 事件缺席（soft 域如实返回）
 }
 
-/// EP1 IN 真件击发（Normal TRB 单目 8 B + IOC——usb-kbd 报告拉取域）。
+/// 带数据段控制传输——**链式 TRB TD 车道**（M59-XHICHD 笔111 执行体）：
+/// Setup(TRT=0, IDT, wLength) + Data Stage TRB 链（type3 + DIR_IN +
+/// **首目 CHAIN 尾目裸**——segs 逐目独立缓冲跨 TRB 数据域）+ Status
+/// （DIR_IN 对向——IN 数据段控制传输状态域恒 OUT 向）+ IOC 单事件。
+///
+/// `segs` = [(帧基址, 字节数), ...]（1..=2 目——8 B/26 B 链式域 +
+/// 9 B/4 B 单目域双谱）。返回 `(posted, event_seen, ok)`。
+///
+/// SAFETY: 前置——segs 帧为 alloc 单帧且 len 域 ≤ 帧界（64 B 内域）。
+#[allow(clippy::too_many_arguments)] // 链式 TD 全参域（slot/ring/请求五元/分段表随行）
+fn ctl_data_status(
+    dev: &mut XhciDev,
+    slot_id: u32,
+    ring: &mut RingState,
+    bm_request_type: u8,
+    b_request: u8,
+    wvalue: u16,
+    windex: u16,
+    wlen: u16,
+    segs: &[(u64, u32)],
+) -> (bool, bool, bool) {
+    if segs.is_empty() || segs.len() > 2 || !ring.has_room(segs.len() + 2) {
+        return (false, false, false); // 分段界域 + 环界域守卫
+    }
+    let w0 = u32::from_le_bytes([
+        bm_request_type,
+        b_request,
+        wvalue as u8,
+        (wvalue >> 8) as u8,
+    ]);
+    // Setup 包字节 6-7 = wLength（带数据段控制传输的数据域长度——
+    // **M59 揭雷①：自 ctl_nodata 复制 w1 构造漏填 wLength**——器件按
+    // 0 字节应答 CC_SUCCESS、缓冲全零（QEMU fetch_trb 实录翻账））。
+    let w1 = u32::from_le_bytes([
+        windex as u8,
+        (windex >> 8) as u8,
+        wlen as u8,
+        (wlen >> 8) as u8,
+    ]);
+    // Setup TRB：IDT=1 + TRT=0（QEMU 无 TRT 判读实录）+ 传输长度 8 B
+    // （Setup TRB dword2 低 16 位域）。
+    let _ = ring.post(
+        w0,
+        w1,
+        SETUP_LEN | TRT_ZERO << 24,
+        (TRB_SETUP << TRB_TYPE_SHIFT) | TRB_IDT,
+    );
+    // Data Stage TRB 链：type3 + DIR_IN + 首目 CHAIN（多目 TD 单事务
+    // 域——xHC 逐目缓冲指针切换，CHAIN 位绑定 TD 界）。
+    let n = segs.len();
+    for (i, &(buf, bytes)) in segs.iter().enumerate() {
+        let chain = if i + 1 < n { TRB_CHAIN } else { 0 };
+        ring.post(
+            u32::try_from(buf).unwrap_or(0),
+            0,
+            bytes & TRB_TL_MASK,
+            (TRB_DATA << TRB_TYPE_SHIFT) | TRB_DIR_IN | chain,
+        );
+    }
+    // Status TRB：DIR_OUT（IN 数据段对向域）+ IOC=1（单事件兑现）。
+    let _ = ring.post(0, 0, 0, (TRB_STATUS << TRB_TYPE_SHIFT) | TRB_IOC);
+    doorbell(dev, slot_id, DB_EP0);
+    let deadline = ostd::time::now() + XFER_BUDGET;
+    let mut posted = true;
+    let mut seen = false;
+    let mut ok = false;
+    while ostd::time::now() < deadline {
+        if let Some((ty, cc, slot, ep, _param)) = ev_pop(dev) {
+            if ty == TRB_TRANSFER_EVENT && slot == slot_id && ep == DB_EP0 {
+                seen = true;
+                ok = cc == CC_SUCCESS;
+                break;
+            }
+            // 其他事件吞入继续
+        }
+        core::hint::spin_loop();
+    }
+    posted = posted && seen; // 事件缺席 = 传输未兑现（数据段硬域）
+    (posted, seen, ok)
+}
+
+/// 集线器域全链扩展（M59-USBHUB 笔112 执行体——bring_up 分臂 (17) 承
+/// 接域）。序：hub 类描述符（9 B 数据段）→ GetPortStatus 预读（C_
+/// CONNECTION 悬挂取证）→ 状态变更位图拉取（EP1 真件 2 B）→ SetPort
+/// Feature(RESET)（下游 kbd 复位 + ENABLE 置位——soft 域）→ ClearPort
+/// Feature 变更位双清（soft 域）→ GetPortStatus 后读（ENABLE 判读——
+/// soft 批次后环健康探针，如实记录）→ 下游 kbd 第二槽链（Enable Slot
+/// → RouteString 承载 Address → 器件描述符 18 B → Configure EP1 →
+/// SET_PROTOCOL/SET_IDLE soft 收尾）。任一硬域失败 = false（bring-up
+/// None fail-visible）。
+///
+/// SAFETY: 前置——dev 为 bring-up 主体（slot1 Addressed 兑现域）；
+/// frames 为全局帧分配器（恒等映射域）。
+#[allow(clippy::almost_swapped)] // 环产者态拷贝→调用→回填三段式（RingState Copy 域守恒——非交换语义）
+fn hub_extend(dev: &mut XhciDev, frames: &FrameAllocator) -> bool {
+    let slot_id = dev.slot;
+    let root_port = dev.port as u32;
+    // (h1) 集线器类描述符（GET_DESCRIPTOR class 0xA0/0x06，wValue =
+    //      0x29<<8——9 B 单目数据段；bLength/bNbrPorts/wHubCharacter-
+    //      istics 金值域）。
+    let Some(da) = frames.alloc() else {
+        return false;
+    };
+    let mut ep0s = dev.ep0;
+    let (_p, _s, hub_desc_ok) = ctl_data_status(
+        dev,
+        slot_id,
+        &mut ep0s,
+        HUB_RT_IN,
+        GET_DESCRIPTOR_REQ,
+        u16::from(HUB_DESC_TYPE) << 8,
+        0,
+        HUB_DESC_LEN,
+        &[(da, u32::from(HUB_DESC_LEN))],
+    );
+    dev.ep0 = ep0s;
+    if !hub_desc_ok {
+        return false; // hub 描述符读失——fail-visible
+    }
+    let Some(hd) = desc_read(da, HUB_DESC_LEN as usize) else {
+        return false;
+    };
+    if hd[0] != HUB_DESC_LEN as u8 || hd[1] != HUB_DESC_TYPE {
+        return false; // 描述符金值失配——fail-visible
+    }
+    dev.hub_nports = u32::from(hd[2]);
+    if dev.hub_nports != HUB_NPORTS_GOLD {
+        return false; // 端口数金值失配（QEMU ports=8 默认域）——fail-visible
+    }
+    // (h2) GetPortStatus(1) 预读（4 B 单目数据段——wPortStatus/wPort-
+    //      Change 双域；attach 态 = CONNECTION|POWER + C_CONNECTION）。
+    let Some(dp) = frames.alloc() else {
+        return false;
+    };
+    let mut ep0s = dev.ep0;
+    let (_p, _s, pre_ok) = ctl_data_status(
+        dev,
+        slot_id,
+        &mut ep0s,
+        HUB_RT_PORT,
+        GET_STATUS_REQ,
+        0,
+        HUB_PORT_ONE,
+        4,
+        &[(dp, 4)],
+    );
+    dev.ep0 = ep0s;
+    if !pre_ok {
+        return false; // 端口状态预读失——fail-visible
+    }
+    let Some(pre) = desc_read(dp, 4) else {
+        return false;
+    };
+    let pre_status = u16::from_le_bytes([pre[0], pre[1]]);
+    let pre_change = u16::from_le_bytes([pre[2], pre[3]]);
+    let pre_conn = pre_status & PSTAT_CONN != 0 && pre_status & PSTAT_POWER != 0;
+    if !pre_conn || pre_change & PCHG_CONN == 0 {
+        return false; // attach 态金值失配——fail-visible
+    }
+    // (h3) 状态变更位图拉取（EP1 IN 2 B——C_CONNECTION 悬挂 → bit1
+    //      兑现；QEMU usb_hub_port_change 位域实录）。
+    if let Some(sts) = hub_poll_sts(dev) {
+        dev.hub_sts = sts;
+        dev.hub_sts_ok = true;
+    }
+    // (h4) SetPortFeature(PORT_RESET, 端口 1)——下游 kbd 复位 + ENABLE
+    //      置位（QEMU PORT_RESET 臂实录；soft 域——完成事件缺席不判
+    //      失败，效果由 (h6)/(h7) 数据域证明）。
+    let mut ep0s = dev.ep0;
+    let (_p, reset_seen) = ctl_nodata_on(
+        dev,
+        slot_id,
+        &mut ep0s,
+        HUB_RT_PORT_OUT,
+        SET_FEATURE_REQ,
+        PORT_FEAT_RESET,
+        HUB_PORT_ONE,
+    );
+    dev.ep0 = ep0s;
+    // (h5) ClearPortFeature(C_CONNECTION + C_RESET)——变更位双清（soft 域）。
+    let mut ep0s = dev.ep0;
+    let (_p, cc_seen) = ctl_nodata_on(
+        dev,
+        slot_id,
+        &mut ep0s,
+        HUB_RT_PORT_OUT,
+        CLEAR_FEATURE_REQ,
+        PORT_FEAT_C_CONN,
+        HUB_PORT_ONE,
+    );
+    dev.ep0 = ep0s;
+    let mut ep0s = dev.ep0;
+    let (_p, cr_seen) = ctl_nodata_on(
+        dev,
+        slot_id,
+        &mut ep0s,
+        HUB_RT_PORT_OUT,
+        CLEAR_FEATURE_REQ,
+        PORT_FEAT_C_RESET,
+        HUB_PORT_ONE,
+    );
+    dev.ep0 = ep0s;
+    // (h6) GetPortStatus(1) 后读（soft 批次后 slot1 EP0 环健康探针 +
+    //      ENABLE 判读——如实记录，环健康失配不阻塞下游链〔独立环域〕）。
+    let mut ep0s = dev.ep0;
+    let (_p, _s, post_ok) = ctl_data_status(
+        dev,
+        slot_id,
+        &mut ep0s,
+        HUB_RT_PORT,
+        GET_STATUS_REQ,
+        0,
+        HUB_PORT_ONE,
+        4,
+        &[(dp, 4)],
+    );
+    dev.ep0 = ep0s;
+    let post_enable = if post_ok {
+        let Some(post) = desc_read(dp, 4) else {
+            return false;
+        };
+        let st = u16::from_le_bytes([post[0], post[1]]);
+        st & PSTAT_ENABLE != 0 && st & PSTAT_CONN != 0
+    } else {
+        false
+    };
+    dev.hub_reset_seen = reset_seen;
+    dev.hub_clear_seen = cc_seen && cr_seen;
+    dev.hub_post_enable = post_enable;
+    // (h7) 下游 kbd 第二槽链：Enable Slot → slot id 兑现。
+    let (kbd_slot_id, _trb) = match cmd_submit(dev, 0, 0, 0, TRB_ENABLE_SLOT, 0) {
+        Some(x) => x,
+        None => {
+            crate::console::serial_log_bytes(b"xhci-hub-s11 fail\n");
+            return false;
+        } // Enable Slot 失——fail-visible
+    };
+    if kbd_slot_id == 0 || kbd_slot_id == slot_id {
+        return false; // 零槽/重复槽——fail-visible
+    }
+    dev.kbd_slot = kbd_slot_id;
+    // kbd 输出上下文 + DCBAA[kbd_slot] 预布点（QEMU Address 域读面——
+    // t178 揭雷⑥同谱：零指针即输出域失效）。
+    let Some(kbd_octx) = frames.alloc() else {
+        return false;
+    };
+    frame_zero(kbd_octx, 1024);
+    dev.kbd_octx = kbd_octx;
+    frame_wr64(dev.dcbaa, kbd_slot_id as usize * 8, kbd_octx);
+    // kbd EP0/EP1 传输环 + EP1 数据帧装配（第二槽独立环域）。
+    let Some(kbd_ep0_ring) = frames.alloc() else {
+        return false;
+    };
+    frame_zero(kbd_ep0_ring, RING_N * TRB_BYTES);
+    dev.kbd_ep0 = RingState::new(kbd_ep0_ring);
+    let Some(kbd_ep1_ring) = frames.alloc() else {
+        return false;
+    };
+    frame_zero(kbd_ep1_ring, RING_N * TRB_BYTES);
+    dev.kbd_ep1 = RingState::new(kbd_ep1_ring);
+    let Some(kbd_ep1_data) = frames.alloc() else {
+        return false;
+    };
+    frame_zero(kbd_ep1_data, KBD_REPORT_LEN);
+    dev.kbd_ep1_data = kbd_ep1_data;
+    // RouteString 承载 Address Device（QEMU xhci_lookup_uport 实录口
+    // 径：dw1[23:16] = 根口 1-based；dw0 nibble 域 = 下游 path 逐阶
+    // （hub 端口 0 → i+1 = 1）——path "根口.1" 精确匹配 usb-kbd@hub0）。
+    // 布点域事实源：slot ctx @ictx+32（dw0 = route nibble + speed）——
+    // **ictx+0 为输入控制 ictl[0] 恒零基线域**（QEMU Address 硬校验
+    // ictl[0]==0——误写即 CC_TRB_ERROR，随批揭雷翻账）。
+    dev.kbd_route = HUB_ROUTE_TIER2;
+    let ictx = dev.ictx;
+    let slot_off = 32usize;
+    frame_wr32(
+        ictx,
+        slot_off,
+        (speed_of(dev) << SL_SPEED_SHIFT) | dev.kbd_route,
+    );
+    frame_wr32(
+        ictx,
+        slot_off + 4,
+        1u32 << SL_ENTRIES_SHIFT | root_port << ROOT_PORT_SHIFT,
+    );
+    frame_wr32(ictx, slot_off + 8, root_port << ROOT_PORT_SHIFT);
+    frame_wr32(ictx, 4, ADD_SLOT | ADD_EP0);
+    let ep0_off = 32 + EP_CTX_STRIDE;
+    frame_wr32(
+        ictx,
+        ep0_off + 4,
+        (3u32 << EP_CERR_SHIFT) | (EP_TYPE_CONTROL << EP_TYPE_SHIFT) | (8u32 << EP_MAXPKT_SHIFT),
+    );
+    frame_wr64(ictx, ep0_off + 8, kbd_ep0_ring | u64::from(EP_DCS));
+    frame_wr32(ictx, ep0_off + 16, 8); // Average TRB Length
+    let Some(ictx_lo) = u32::try_from(ictx).ok() else {
+        return false;
+    };
+    let (aslot, _trb) = match cmd_submit(dev, ictx_lo, 0, 0, TRB_ADDRESS_DEVICE, kbd_slot_id) {
+        Some(x) => x,
+        None => {
+            crate::console::serial_log_bytes(b"xhci-hub-s18 fail\n");
+            return false;
+        } // Address Device 失——fail-visible
+    };
+    if aslot != kbd_slot_id {
+        return false; // slot 失配——fail-visible
+    }
+    let kbd_dev_ctx = frame_rd64(dev.dcbaa, kbd_slot_id as usize * 8) & !0xF;
+    let kbd_slot_state = (frame_rd32(kbd_dev_ctx, 3 * 4) >> SL_STATE_SHIFT) & 0x7;
+    if kbd_slot_state != SL_STATE_ADDRESSED {
+        return false; // Addressed 未兑现（RouteString 失配即 QEMU CC_
+                      // TRB_ERROR——xhci_lookup_uport 实录域）——fail-visible
+    }
+    // (h8) 下游器件描述符（18 B 链式 TD——bDeviceClass @4 = 0x00 判读：
+    //      kbd 类在接口级）。
+    let Some(kd_a) = frames.alloc() else {
+        return false;
+    };
+    let Some(kd_b) = frames.alloc() else {
+        return false;
+    };
+    let mut kep0s = dev.kbd_ep0;
+    let (_p, _s, kdesc_ok) = ctl_data_status(
+        dev,
+        kbd_slot_id,
+        &mut kep0s,
+        GET_DESCRIPTOR_RT,
+        GET_DESCRIPTOR_REQ,
+        0x0100,
+        0,
+        DEV_DESC_LEN,
+        &[(kd_a, 8), (kd_b, u32::from(DEV_DESC_LEN) - 8)],
+    );
+    dev.kbd_ep0 = kep0s;
+    if !kdesc_ok {
+        return false; // kbd 描述符读失——fail-visible
+    }
+    let kd = match desc_read(kd_a, 8) {
+        Some(x) => x,
+        None => {
+            crate::console::serial_log_bytes(b"xhci-hub-s24 fail\n");
+            return false;
+        }
+    };
+    if kd[0] != 0x12 || kd[4] == USB_CLASS_HUB {
+        return false; // bLength/类码金值失配——fail-visible
+    }
+    // (h9) Configure Endpoint（kbd EP1 IN——maxpkt 8 / interval 10 谱）。
+    frame_wr32(ictx, 4, ADD_SLOT | ADD_EP1);
+    frame_wr32(
+        ictx,
+        slot_off,
+        2u32 << SL_ENTRIES_SHIFT | root_port << ROOT_PORT_SHIFT,
+    );
+    let kep1_off = 32 + EP_CTX_STRIDE * EP1IN_IDX;
+    frame_wr32(ictx, kep1_off, 10u32 << EP_INTERVAL_SHIFT);
+    frame_wr32(
+        ictx,
+        kep1_off + 4,
+        (EP_TYPE_INTR_IN << EP_TYPE_SHIFT) | ((KBD_REPORT_LEN as u32) << EP_MAXPKT_SHIFT),
+    );
+    frame_wr64(ictx, kep1_off + 8, kbd_ep1_ring | u64::from(EP_DCS));
+    frame_wr32(ictx, kep1_off + 16, 8);
+    let (cslot, _trb) = match cmd_submit(dev, ictx_lo, 0, 0, TRB_CONFIGURE_EP, kbd_slot_id) {
+        Some(x) => x,
+        None => {
+            crate::console::serial_log_bytes(b"xhci-hub-s26 fail\n");
+            return false;
+        } // Configure Endpoint 失——fail-visible
+    };
+    if cslot != kbd_slot_id {
+        return false; // slot 失配——fail-visible
+    }
+    dev.kbd_slot_state = (frame_rd32(kbd_dev_ctx, 3 * 4) >> SL_STATE_SHIFT) & 0x7;
+    dev.kbd_ep1_state = frame_rd32(kbd_dev_ctx, EP_CTX_STRIDE * EP1IN_IDX) & 0x7;
+    if dev.kbd_slot_state != SL_STATE_CONFIGURED {
+        return false; // Configured 未兑现——fail-visible
+    }
+    // (h10) SET_PROTOCOL/SET_IDLE 撤除裁决：QEMU hid 器件恒 boot 布线
+    //       （t178 实录——完成事件缺席怪癖在案，直连域 soft 兑现恒
+    //       false），boot 报告格式为器件默认态——冗余请求撤除，kbd
+    //       EP0 环零挂起域守恒（t186 链式 TD 布点域前置洁净）。
+    dev.kbd_boot = false;
+    true
+}
+
+/// 端口速度域访问（slot ctx 承载域——bring-up 读出 PORTSC 速度族）。
+fn speed_of(dev: &XhciDev) -> u32 {
+    dev.speed
+}
+
+/// EP1 IN 真件击发（Normal TRB 单目 + IOC——活跃器件报告拉取域）。
+///
+/// 活跃槽路由（M59 笔112 集线器域）：hub_mode = true 时目标 = 下游
+/// kbd（kbd_slot / kbd_ep1 / kbd_ep1_data——经集线器路由域），否则 =
+/// 直连器件（slot / ep1 / ep1_data——t178/t179 既有口径零扰）。
 fn ep1_kick(dev: &mut XhciDev) -> bool {
-    if !dev.ep1.has_room(0) {
+    let (slot_id, ring, data) = if dev.hub_mode {
+        (dev.kbd_slot, &mut dev.kbd_ep1, dev.kbd_ep1_data)
+    } else {
+        (dev.slot, &mut dev.ep1, dev.ep1_data)
+    };
+    if !ring.has_room(0) {
         return false; // EP1 环界域守卫（预算域逐目消费零溢出）
     }
-    let data_lo = u32::try_from(dev.ep1_data).unwrap_or(0);
-    // Normal TRB：Data Buffer = ep1_data 帧；Transfer Length = 8 B；
+    let data_lo = u32::try_from(data).unwrap_or(0);
+    // Normal TRB：Data Buffer = 数据帧；Transfer Length = 8 B；
     // IOC=1（事件环 Transfer Event 源）。
-    dev.ep1.post(
+    ring.post(
         data_lo,
         0,
         KBD_REPORT_LEN as u32 & TRB_TL_MASK,
         (TRB_NORMAL << TRB_TYPE_SHIFT) | TRB_IOC,
     );
-    doorbell(dev, dev.slot, DB_EP1_IN);
+    doorbell(dev, slot_id, DB_EP1_IN);
     true
 }
 
@@ -988,22 +1596,27 @@ fn ep1_kick(dev: &mut XhciDev) -> bool {
 ///
 /// 返回 `Some([u8; 8])` = 真件报告；`None` = 预算耗尽/完成码失配
 /// fail-visible。内部先击发后轮询（拉取语义——器件域无变更时 NAK，
-/// 预算域覆盖注入窗）。
+/// 预算域覆盖注入窗）。活跃槽路由随 [`ep1_kick`]（hub 下游 kbd 双臂）。
 pub fn ep1_poll_report(dev: &mut XhciDev) -> Option<[u8; 8]> {
+    let (active_slot, data) = if dev.hub_mode {
+        (dev.kbd_slot, dev.kbd_ep1_data)
+    } else {
+        (dev.slot, dev.ep1_data)
+    };
     if !ep1_kick(dev) {
         return None; // 环界域守卫 fail-visible
     }
     let deadline = ostd::time::now() + XFER_BUDGET;
     while ostd::time::now() < deadline {
         if let Some((ty, cc, slot, ep, _param)) = ev_pop(dev) {
-            if ty == TRB_TRANSFER_EVENT && slot == dev.slot && ep == DB_EP1_IN {
+            if ty == TRB_TRANSFER_EVENT && slot == active_slot && ep == DB_EP1_IN {
                 if cc != CC_SUCCESS {
                     return None; // 完成码失配 fail-visible
                 }
                 let mut rep = [0u8; KBD_REPORT_LEN];
                 for (i, b) in rep.iter_mut().enumerate() {
-                    // SAFETY: ep1_data 帧域内 1 B volatile 读。
-                    *b = unsafe { read_volatile((dev.ep1_data + i as u64) as *const u8) };
+                    // SAFETY: 数据帧域内 1 B volatile 读。
+                    *b = unsafe { read_volatile((data + i as u64) as *const u8) };
                 }
                 return Some(rep);
             }
@@ -1012,6 +1625,56 @@ pub fn ep1_poll_report(dev: &mut XhciDev) -> Option<[u8; 8]> {
         core::hint::spin_loop();
     }
     None // 预算耗尽 fail-visible
+}
+
+/// 集线器状态变更位图拉取（EP1 IN 2 B——hub 槽 Normal TRB + IOC；
+/// 状态变更悬挂时即时兑现，无悬挂时 NAK 预算耗尽）。
+///
+/// 返回 `Some([u8; 2])` = 位图（bit0 = hub 事件 / bitN = 端口 N 事件）。
+pub fn hub_poll_sts(dev: &mut XhciDev) -> Option<[u8; HUB_STS_LEN]> {
+    if !dev.hub_mode || !dev.ep1.has_room(0) {
+        return None; // 非集线器域 / 环界域守卫
+    }
+    let data_lo = u32::try_from(dev.ep1_data).unwrap_or(0);
+    dev.ep1.post(
+        data_lo,
+        0,
+        HUB_STS_LEN as u32 & TRB_TL_MASK,
+        (TRB_NORMAL << TRB_TYPE_SHIFT) | TRB_IOC,
+    );
+    doorbell(dev, dev.slot, DB_EP1_IN);
+    let deadline = ostd::time::now() + XFER_BUDGET;
+    while ostd::time::now() < deadline {
+        if let Some((ty, cc, slot, ep, _param)) = ev_pop(dev) {
+            if ty == TRB_TRANSFER_EVENT && slot == dev.slot && ep == DB_EP1_IN {
+                if cc != CC_SUCCESS {
+                    return None; // 完成码失配 fail-visible
+                }
+                let mut rep = [0u8; HUB_STS_LEN];
+                for (i, b) in rep.iter_mut().enumerate() {
+                    // SAFETY: ep1_data 帧域内 1 B volatile 读。
+                    *b = unsafe { read_volatile((dev.ep1_data + i as u64) as *const u8) };
+                }
+                return Some(rep);
+            }
+            // 其他事件吞入继续
+        }
+        core::hint::spin_loop();
+    }
+    None // 预算耗尽（无悬挂变更——NAK 域）
+}
+
+/// 描述符帧读回（数据帧 → 宿主字节域——链式 TD 数据取证面）。
+pub fn desc_read(buf: u64, n: usize) -> Option<[u8; 34]> {
+    if n == 0 || n > 34 {
+        return None;
+    }
+    let mut out = [0u8; 34];
+    for (i, b) in out.iter_mut().enumerate().take(n) {
+        // SAFETY: 数据帧域内 1 B volatile 读。
+        *b = unsafe { read_volatile((buf + i as u64) as *const u8) };
+    }
+    Some(out)
 }
 
 // ---------------------------------------------------------------------------
@@ -1104,9 +1767,10 @@ pub fn event_semantic() -> bool {
         && ((d3 >> EV_EP_SHIFT) & 0xFF) == 3
         && ((d3 >> EV_SLOT_SHIFT) & 0xFF) == 5
         && d3 & TRB_C == 1;
-    // (b) 环界域：RING_N=16 × 16 B = 256 B 单帧；ER_N=32 × 16 B = 512 B
-    //     半帧；TRB 16 B 步进对齐。
-    let lay_ok = RING_N * TRB_BYTES == 256
+    // (b) 环界域：RING_N=64 × 16 B = 1 KiB 单帧（M59 扩容——集线器域
+    //     枚举链界内容纳）；ER_N=32 × 16 B = 512 B 半帧；TRB 16 B 步进
+    //     对齐。
+    let lay_ok = RING_N * TRB_BYTES == 1024
         && ER_N * TRB_BYTES == 512
         && TRB_BYTES == 16
         && ERST_ENTRY_BYTES == 16
@@ -1282,4 +1946,166 @@ pub fn irq_semantic() -> bool {
         && crate::ioapic::E1K_IRQ_VECTOR == 0x44
         && crate::ioapic::XHCI_IRQ_VECTOR != crate::ioapic::E1K_IRQ_VECTOR;
     bits_ok && tri_ok && ehb_ok && vec_ok
+}
+
+// ---------------------------------------------------------------------------
+// 链式 TD + 集线器域执行体与语义核（M59 笔111/112——t186/t187 承接域）
+// ---------------------------------------------------------------------------
+
+/// 链式数据段读取报告（t186 取证面——跨 TRB 双缓冲 + 单目对照全谱事实）。
+#[derive(Clone, Copy)]
+pub struct ChainReport {
+    /// 链式 TD 完成事件兑现旗。
+    pub seen: bool,
+    /// 链式 TD 兑现判据（CC=SUCCESS）。
+    pub ok: bool,
+    /// 首目 8 B 窗（config 描述符头域——bLength/bType/wTotalLength）。
+    pub a: [u8; 8],
+    /// 尾目 26 B 窗（iface+hid+ep 域——跨 TRB 缓冲指针切换域）。
+    pub b: [u8; 26],
+    /// 单目对照臂 9 B（config 头单 TRB 读回——与 a 域逐位对账）。
+    pub single: [u8; 9],
+    /// 单目对照兑现旗。
+    pub single_ok: bool,
+}
+
+/// 配置描述符链式读取（t186 执行体）：GET_DESCRIPTOR(config) 34 B =
+/// 8 B @bufA（CHAIN）+ 26 B @bufB 跨缓冲双 TRB 数据段 + 状态域 IOC
+/// 单事件；单目对照臂：config 前缀 9 B 单 TRB 读回。活跃槽路由随
+/// [`ep1_kick`] 双臂（hub 下游 kbd / 直连器件）。
+pub fn config_desc_chain(dev: &mut XhciDev, frames: &FrameAllocator) -> Option<ChainReport> {
+    let slot_id = if dev.hub_mode { dev.kbd_slot } else { dev.slot };
+    let ring_slot = if dev.hub_mode { dev.kbd_ep0 } else { dev.ep0 };
+    let ba = frames.alloc()?;
+    let bb = frames.alloc()?;
+    let bs = frames.alloc()?;
+    frame_zero(ba, 8);
+    frame_zero(bb, 32);
+    frame_zero(bs, 16);
+    // 链式臂：Setup + Data(8 B CHAIN) + Data(26 B) + Status 四 TRB TD。
+    let mut rs = ring_slot;
+    let (_p, seen, ok) = ctl_data_status(
+        dev,
+        slot_id,
+        &mut rs,
+        GET_DESCRIPTOR_RT,
+        GET_DESCRIPTOR_REQ,
+        0x0200, // wValue = (type 0x02 << 8) | index 0
+        0,
+        CFG_DESC_LEN,
+        &[(ba, 8), (bb, u32::from(CFG_DESC_LEN) - 8)],
+    );
+    if dev.hub_mode {
+        dev.kbd_ep0 = rs;
+    } else {
+        dev.ep0 = rs;
+    }
+    if !ok {
+        return Some(ChainReport {
+            seen,
+            ok,
+            a: [0; 8],
+            b: [0; 26],
+            single: [0; 9],
+            single_ok: false,
+        }); // 完成码失配 fail-visible 显形（数据域零值如实出域）
+    }
+    // 单目对照臂：config 前缀 9 B 单 TRB 数据段（无 CHAIN——TD 界 =
+    // 单 TRB）。
+    let mut rs = if dev.hub_mode { dev.kbd_ep0 } else { dev.ep0 };
+    let (_p2, seen2, ok2) = ctl_data_status(
+        dev,
+        slot_id,
+        &mut rs,
+        GET_DESCRIPTOR_RT,
+        GET_DESCRIPTOR_REQ,
+        0x0200,
+        0,
+        9,
+        &[(bs, 9)],
+    );
+    if dev.hub_mode {
+        dev.kbd_ep0 = rs;
+    } else {
+        dev.ep0 = rs;
+    }
+    let a_full = desc_read(ba, 8)?;
+    let b_full = desc_read(bb, 26)?;
+    let single_full = desc_read(bs, 9)?;
+    let mut a = [0u8; 8];
+    a.copy_from_slice(&a_full[..8]);
+    let mut single = [0u8; 9];
+    single.copy_from_slice(&single_full[..9]);
+    let mut b = [0u8; 26];
+    b.copy_from_slice(&b_full[..26]);
+    Some(ChainReport {
+        seen,
+        ok,
+        a,
+        b,
+        single,
+        single_ok: seen2 && ok2,
+    })
+}
+
+/// 链式 TRB TD 语义核（t186 NEG 段执行体——纯函数零硬件依赖）。
+pub fn chain_semantic() -> bool {
+    // (a) TRB type 值域金值：Normal 1 / Setup 2 / Data 3 / Status 4 /
+    //     Link 6（QEMU TR_* 枚举实录）——Data 域与既有三域互异。
+    let ty_ok =
+        TRB_NORMAL == 1 && TRB_SETUP == 2 && TRB_DATA == 3 && TRB_STATUS == 4 && TRB_LINK == 6;
+    // (b) 链式 TD 长度算术：8+26=34（config 描述符族域宽）+ 单目 9 B
+    //     对照域（TD 界 = 单 TRB）。
+    let len_ok = (8 + 26) == CFG_DESC_LEN as usize && CFG_DESC_LEN == 34;
+    // (c) CHAIN 位域：bit4 与 TC bit2 互异（Link 转接 vs TD 内链——
+    //     位域独立守恒）。
+    let bit_ok = TRB_CHAIN == 1 << 4 && TRB_TC == 1 << 2 && (TRB_CHAIN & TRB_TC) == 0;
+    // (d) TRT 零基线：Setup TRB TRT 域 = 00b（QEMU 无 TRT 判读实录）
+    //     + Setup 长度 8 B 金值。
+    let trt_ok = TRT_ZERO == 0 && SETUP_LEN == 8;
+    // (e) 方向域矩阵：Data IN bit16=1 / Status 对向 OUT bit16=0（IN 数
+    //     据段控制传输——Status 方向恒对向域）。
+    let dir_ok = TRB_DIR_IN == 1 << 16 && (TRB_DIR_IN & TRB_IOC) == 0;
+    // (f) 环界域守恒：RING_N=64 扩容域 + Link 自绕槽位算术（63）。
+    let ring_ok = RING_N == 64 && RING_N - 1 == 63;
+    ty_ok && len_ok && bit_ok && trt_ok && dir_ok && ring_ok
+}
+
+/// 集线器域语义核（t187 NEG 段执行体——纯函数零硬件依赖）。
+pub fn hub_semantic() -> bool {
+    // (a) RouteString 打包算术：nibble 域逐阶（tier2 = hub 端口+1 =
+    //     1）+ 根口 dw1[23:16] 1-based（QEMU xhci_lookup_uport 实录口
+    //     径：path = 根口 + "." + nibble 逐阶拼接）。
+    let route = HUB_ROUTE_TIER2;
+    let route_ok = route == 1
+        && ROUTE_NIBBLE_SHIFT == 4
+        && ROOT_PORT_SHIFT == 16
+        && (route & 0xF) == 1
+        && (route >> 4 & 0xF) == 0;
+    // (b) 端口状态位域金值：attach 态 = CONNECTION|POWER = 0x0101、
+    //     复位后 = +ENABLE = 0x0103；变更位 C_CONNECTION/C_RESET。
+    let stat_ok = (PSTAT_CONN | PSTAT_POWER) == 0x0101
+        && (PSTAT_CONN | PSTAT_ENABLE | PSTAT_POWER) == 0x0103
+        && PCHG_CONN == 0x0001
+        && PCHG_RESET == 0x0010;
+    // (c) 端口特性选择子域：RESET 4 / C_CONNECTION 16 / C_RESET 20
+    //     （QEMU PORT_* 枚举实录）。
+    let feat_ok = PORT_FEAT_RESET == 4 && PORT_FEAT_C_CONN == 16 && PORT_FEAT_C_RESET == 20;
+    // (d) hub 描述符金值：type 0x29 + nports 8 + chars 0x000a + 定长 9。
+    let desc_ok = HUB_DESC_TYPE == 0x29
+        && HUB_NPORTS_GOLD == 8
+        && HUB_CHARS_GOLD == 0x000a
+        && HUB_DESC_LEN == 10;
+    // (e) 状态变更位图域：2 B（1 + ceil(8/8)）+ bit1 = 端口 1 事件。
+    let sts_ok = HUB_STS_LEN == 2 && HUB_STS_PORT1 == 0x02;
+    // (f) 类请求 bmRequestType 三域互异：0xA0（hub IN）/ 0xA3（端口
+    //     IN）/ 0x23（端口 OUT）+ 端口域 1-based。
+    let rt_ok = HUB_RT_IN == 0xA0
+        && HUB_RT_PORT == 0xA3
+        && HUB_RT_PORT_OUT == 0x23
+        && HUB_RT_PORT != HUB_RT_IN
+        && HUB_RT_PORT_OUT != HUB_RT_PORT;
+    // (g) 类码域：hub 0x09 vs kbd 接口级类（0x00）判读分域。
+    let cls_ok = USB_CLASS_HUB == 0x09;
+    route_ok && stat_ok && feat_ok && desc_ok && sts_ok && rt_ok && cls_ok
 }

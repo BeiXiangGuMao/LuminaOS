@@ -1223,3 +1223,283 @@ pub fn flush_semantic() -> bool {
     let seg_ok = CMDH_PRDTL_MAX == 8 && MPRD_SEGS == CMDH_PRDTL_MAX;
     ops_ok && hdr_ok && cnt_ok && seg_ok
 }
+
+// ---------------------------------------------------------------------------
+// NCQ/FPDMA 队列域事实源（M59-AHCINCQ 笔110——QEMU hw/ide/ahci.c 源码实录）
+//
+// 实录锚（stable-10.0 hw/ide/ahci.c + ahci-internal.h）：
+//   * `is_ncq()` 族：READ_FPDMA_QUEUED 0x60 / WRITE_FPDMA_QUEUED 0x61 /
+//     NCQ_NON_DATA 0x63 / RECEIVE_FPDMA_QUEUED 0x64 / SEND_FPDMA_QUEUED
+//     0x65——handle_reg_h2d_fis 前置分派闸（`is_ncq(cmd_fis[2])`）。
+//   * `process_ncq_command()`：tag = ncq_fis->tag >> 3（byte12 bits 7:3）；
+//     LBA = lba5<<40 | lba4<<32 | lba3<<24 | lba2<<16 | lba1<<8 | lba0
+//     （byte8-10 = LBA 31:24/39:32/47:40——NCQFrame 实录口径）；count =
+//     sector_count_high<<8 | sector_count_low（byte11 = features 高域）。
+//   * NCQ 排队即清 CI（`ahci_clear_cmd_issue` 在排队时刻——非完成时刻，
+//     非 NCQ 命令 CI 完成时清）；SACT 位由**软件 RW1 写置位**（QEMU
+//     scr_act 写域 `pr->scr_act |= val`——HBA 侧不自置）；完成 SDB FIS
+//     清位（`pr->scr_act &= ~ad->finished`）。
+//   * 完成 SDB FIS @FIS 接收区 0x58（RES_FIS_SDBFIS）：type 0xA1 + I 旗
+//     0x40（NCQ 恒 1）+ payload = finished 位图（1<<tag）；PxIS.SDBS
+//     bit3 触发（`AHCI_PORT_IRQ_BIT_SDBS`）。
+//   * CAP 恒置 HOST_CAP_NCQ（bit30）；NCS 域 bits 15:8 = 31（
+//     `AHCI_NUM_COMMAND_SLOTS << 8` 实录——0 基 31 = 32 槽）。
+// ---------------------------------------------------------------------------
+
+/// ATA READ FPDMA QUEUED（NCQ 读——ACS-8 0x60）。
+pub const ATA_READ_FPDMA_QUEUED: u8 = 0x60;
+/// ATA WRITE FPDMA QUEUED（NCQ 写——ACS-8 0x61）。
+pub const ATA_WRITE_FPDMA_QUEUED: u8 = 0x61;
+/// PxSACT 寄存器偏移（0x34——SCR Active 域；QEMU scr_act RW1 写域）。
+pub const PX_SACT: usize = 0x34;
+/// PxFBB 寄存器偏移前哨：PxFB（0x08——FIS 接收区基址低位域）。
+pub const PX_FB: usize = 0x08;
+/// PxIS.SDBS（Set Device Bits FIS 状态位 bit3——QEMU SDBS 触发实录）。
+pub const PIS_SDBS: u32 = 1 << 3;
+/// SDB FIS 类型（0xA1——QEMU SATA_FIS_TYPE_SDB 实录）。
+pub const FIS_SDB_TYPE: u8 = 0xA1;
+/// SDB FIS I 旗（0x40——NCQ 完成 I 位恒 1——QEMU ahci_write_fis_sdb 实录）。
+pub const FIS_SDB_I: u8 = 0x40;
+/// FIS 接收区 SDB FIS 偏移（0x58——QEMU RES_FIS_SDBFIS 实录）。
+pub const RES_FIS_SDBFIS: usize = 0x58;
+/// CAP.NCS 域位移（bits 15:8——QEMU `AHCI_NUM_COMMAND_SLOTS << 8` 实录）。
+pub const CAP_NCS_SHIFT: usize = 8;
+/// CAP.NCS 金值（31——0 基域 + 1 = 32 槽；QEMU AHCI_NUM_COMMAND_SLOTS）。
+pub const CAP_NCS_GOLD: u32 = 31;
+/// NCQ 队列深度事实源（NCS+1 = 32——与 AHCI_MAX_CMDS 同源口径）。
+pub const NCQ_DEPTH: usize = 32;
+/// is_ncq 命令族（QEMU SATA 3.2 §13.6.3.2 五目——实录域）。
+pub const NCQ_CMD_FAMILY: [u8; 5] = [0x60, 0x61, 0x63, 0x64, 0x65];
+/// NCQ 排队写域 LBA 锚（3000——与 t181 1000 / t182 2000 错域零扰；
+/// 4 MiB 试验盘 8192 扇区界内域）。
+pub const NCQ_LBA_W: u64 = 3000;
+/// NCQ 读域 LBA 锚（t181 既写域——NCQ 读真消费既有盘面图样）。
+pub const NCQ_LBA_R: u64 = RW_LANE_LBA;
+/// NCQ 单命令扇区数（8 扇区 4 KiB——t181 同谱域宽）。
+pub const NCQ_SECTORS: u16 = RW_LANE_SECTORS;
+
+/// FPDMA QUEUED CFIS 打包核（NCQFrame 映射单事实源——QEMU 源码实录
+/// 口径：byte3 = features = count[7:0]、byte7 = device（LBA bit6=1 +
+/// FUA bit7 零基线）、byte8-10 = LBA 31:24/39:32/47:40、byte11 =
+/// hob features = count[15:8]、byte12 = count 寄存器 = tag<<3（bits
+/// 7:3 tag 域 + bit0 RARC 零基线）、byte13 = prio 零基线）。
+pub fn fpdma_cfis_pack(cmd: u8, lba: u64, count: u16, tag: u8) -> [u32; 5] {
+    let d0 = u32::from(FIS_H2D)
+        | u32::from(FIS_H2D_C) << 8
+        | u32::from(cmd) << 16
+        | u32::from(count & 0xFF) << 24;
+    let d1 = (lba & 0xFF) as u32
+        | ((lba >> 8 & 0xFF) as u32) << 8
+        | ((lba >> 16 & 0xFF) as u32) << 16
+        | u32::from(ATA_DEV_LBA) << 24;
+    // byte8-10 = LBA 31:24/39:32/47:40（NCQFrame lba3/lba4/lba5 实录位）
+    // + byte11 = count[15:8]（NCQFrame sector_count_high 实录位）。
+    let d2 = ((lba >> 24 & 0xFF) as u32)
+        | ((lba >> 32 & 0xFF) as u32) << 8
+        | ((lba >> 40 & 0xFF) as u32) << 16
+        | u32::from(count >> 8) << 24;
+    let d3 = u32::from(tag & 0x1F) << 3; // byte12 = tag<<3（prio/icc/ctrl 零基线）
+    [d0, d1, d2, d3, 0]
+}
+
+/// FPDMA QUEUED CFIS 回解（语义核回环对账面——NCQFrame 视角对称：
+/// 返回 cmd/lba/count/tag；tag 自 byte12 >> 3——QEMU `tag >> 3` 同谱）。
+pub fn fpdma_cfis_unpack(d: [u32; 5]) -> (u8, u64, u16, u8) {
+    let cmd = (d[0] >> 16 & 0xFF) as u8;
+    let lba = (d[1] & 0xFF) as u64
+        | ((d[1] >> 8 & 0xFF) as u64) << 8
+        | ((d[1] >> 16 & 0xFF) as u64) << 16
+        | ((d[2] & 0xFF) as u64) << 24
+        | ((d[2] >> 8 & 0xFF) as u64) << 32
+        | ((d[2] >> 16 & 0xFF) as u64) << 40;
+    let count = ((d[0] >> 24 & 0xFF) | (d[2] >> 24 & 0xFF) << 8) as u16;
+    let tag = (d[3] >> 3 & 0x1F) as u8;
+    (cmd, lba, count, tag)
+}
+
+/// NCQ 队列域取证报告（t185 取证面——排队/完成/SDB FIS 全谱事实）。
+#[derive(Clone, Copy)]
+pub struct NcqReport {
+    /// CAP 原值（NCS 域取证面）。
+    pub cap: u32,
+    /// NCS 解码值（+1 = 槽数——QEMU 口径 31+1=32）。
+    pub ncs: u32,
+    /// CI 双位击发后即时 CI 回读（排队即清判据——QEMU NCQ 特性实录）。
+    pub ci_rb: u32,
+    /// 排队后 SACT 即时回读（双命令在飞判据——0x3 金值域）。
+    pub sact_q: u32,
+    /// 完成后 SACT 回读（全清判据——SDB FIS 清位域）。
+    pub sact_done: u32,
+    /// PxIS 回读（SDBS bit3 位域取证）。
+    pub is_rb: u32,
+    /// SDB FIS type 回读（0xA1 金值域）。
+    pub sdb_type: u8,
+    /// SDB FIS flags 回读（0x40 I 旗金值域）。
+    pub sdb_flags: u8,
+    /// SDB FIS payload 回读（finished 位图——末拍 tag 位）。
+    pub sdb_payload: u32,
+    /// NCQ 读域对账字数（u32 粒度——pattern 逐字走查）。
+    pub words_r: usize,
+    /// NCQ 写域后验对账字数（非 NCQ 读车道回读域）。
+    pub words_w: usize,
+    /// 双域失配数（零 = 双车道兑现）。
+    pub mism: u32,
+}
+
+/// NCQ 双命令排队击发（t185 执行体——WRITE FPDMA @slot0 + READ FPDMA
+/// @slot1 同拍在飞）。序（AHCI 1.3.1 §5.3.3 NCQ 发出序）：停车道清窗 →
+/// 双命令头/命令表重写（slot0 @CLB+0 / slot1 @CLB+32；第二命令表
+/// @CT+256 独立域——FB 1024..1279 与 CT 1280..1535 界外零交叠）→ PxIS
+/// 全清 → **SACT 双位 RW1 先置**（软件置位域——QEMU scr_act 写域实录）
+/// → FRE|ST 上升沿重映射 → CI=0x3 单写双击发 → 排队即清 CI 轮询 +
+/// SACT 全清轮询（SDB FIS 完成域）→ 收尾停车道。
+///
+/// SAFETY: 前置——base/preg/clb/ct 为 bring-up 布点且恒等映射域；
+/// NCQ_LBA_R 域为 rw_lane_roundtrip 既写盘面（pattern 同源）。
+pub fn ncq_roundtrip(frames: &FrameAllocator) -> Option<NcqReport> {
+    let dev = STATE_LOCKED.lock().clone()?;
+    let base = dev.bar5;
+    let preg = port_base(dev.port);
+    // 布点回读：PxCLB（低位域）+ PxFB（SDB FIS 取证域）。
+    let clb = u64::from(rd32(base, preg));
+    let fb = u64::from(rd32(base, preg + PX_FB));
+    let cap = rd32(base, HBA_CAP);
+    let ncs = (cap >> CAP_NCS_SHIFT & 0xFF) + 1;
+    // 数据域双帧（写域/读域分帧隔离——t181 同谱纪律）。
+    let wbuf = frames.alloc()?;
+    let rbuf = frames.alloc()?;
+    let words = usize::from(NCQ_SECTORS) * 512 / 4;
+    // 读域期望图样预填（NCQ 读回灌对账基准——pattern 单事实源）。
+    for i in 0..words {
+        frame_wr32(rbuf, i * 4, rw_lane_pattern(i, NCQ_LBA_R));
+    }
+    // 写域填充（NCQ 写域图样——@NCQ_LBA_W 错域锚）。
+    for i in 0..words {
+        frame_wr32(wbuf, i * 4, rw_lane_pattern(i, NCQ_LBA_W));
+    }
+    // (1) 防御性停车道（入域清窗）。
+    stop_lane(base, preg);
+    // (2) 双命令头重写：slot0 @CLB+0（W=1 写）/ slot1 @CLB+32（W=0 读）
+    //     + CTBA 双布点（slot1 命令表 @CT+256——第二表独立域）。
+    let ct0 = frame_rd64(clb, CLB_OFF + 8); // bring-up 布点单事实源
+    let ct1 = ct0 + 256;
+    frame_wr32(clb, 0, cmdh_flags_pack(true, 1));
+    frame_wr32(clb, 4, 0);
+    frame_wr64(clb, 8, ct0);
+    frame_wr32(clb, 16, 0);
+    frame_wr32(clb, 32, cmdh_flags_pack(false, 1));
+    frame_wr32(clb, 36, 0);
+    frame_wr64(clb, 40, ct1);
+    frame_wr32(clb, 48, 0);
+    // (3) 双命令表 CFIS + PRDT：slot0 WRITE FPDMA tag0 @NCQ_LBA_W /
+    //     slot1 READ FPDMA tag1 @NCQ_LBA_R。
+    let fis_w = fpdma_cfis_pack(ATA_WRITE_FPDMA_QUEUED, NCQ_LBA_W, NCQ_SECTORS, 0);
+    let fis_r = fpdma_cfis_pack(ATA_READ_FPDMA_QUEUED, NCQ_LBA_R, NCQ_SECTORS, 1);
+    for (ct, fis) in [(ct0, fis_w), (ct1, fis_r)] {
+        for (k, v) in fis.iter().enumerate() {
+            frame_wr32(ct, k * 4, *v);
+        }
+        frame_wr64(ct, PRDT_BASE, if ct == ct0 { wbuf } else { rbuf });
+        frame_wr32(
+            ct,
+            PRDT_BASE + 12,
+            (usize::from(NCQ_SECTORS) * 512 - 1) as u32 & PRDT_DBC_MASK,
+        );
+    }
+    // (4) PxIS 陈旧位全清（写 1 清零语义）。
+    wr32(base, preg + PX_IS, 0xFFFF_FFFF);
+    // (5) SACT 双位先置（AHCI §5.3.3 软件置位序——RW1 域实录）。
+    wr32(base, preg + PX_SACT, 0x3);
+    // (6) FRE 先于 ST——ST 0→1 上升沿触发 HBA 命令表重映射。
+    wr32(base, preg + PX_CMD, rd32(base, preg + PX_CMD) | PXCMD_FRE);
+    wr32(base, preg + PX_CMD, rd32(base, preg + PX_CMD) | PXCMD_ST);
+    // (7) CI=0x3 单写双击发（QEMU check_cmd 单轮双 slot 同步排队——
+    //     NCQ 排队即清 CI 实录判据）。
+    wr32(base, preg + PX_CI, 0x3);
+    let ci_rb = rd32(base, preg + PX_CI);
+    let sact_q = rd32(base, preg + PX_SACT);
+    // (8) SACT 全清有界轮询（双命令完成域——SDB FIS 逐拍清位）。
+    let mut sact_done = sact_q;
+    let deadline = ostd::time::now() + WAIT_BUDGET;
+    while ostd::time::now() < deadline {
+        sact_done = rd32(base, preg + PX_SACT);
+        if sact_done == 0 {
+            break;
+        }
+        core::hint::spin_loop();
+    }
+    // (9) SDB FIS 取证回读（FIS 接收区 0x58——type/flags/payload 域）。
+    let sdb_type = frame_rd32(fb + RES_FIS_SDBFIS as u64, 0) as u8;
+    let sdb_flags = (frame_rd32(fb + RES_FIS_SDBFIS as u64, 0) >> 8) as u8;
+    let sdb_payload = frame_rd32(fb + RES_FIS_SDBFIS as u64, 4);
+    let is_rb = rd32(base, preg + PX_IS);
+    // (10) 收尾停车道。
+    stop_lane(base, preg);
+    // (11) 双域对账：读域 NCQ 回灌逐字走查 + 写域非 NCQ 读车道后验
+    //      （read_back_verify 只读域——pattern 单事实源）。
+    let mut mism = 0u32;
+    for i in 0..words {
+        if frame_rd32(rbuf, i * 4) != rw_lane_pattern(i, NCQ_LBA_R) {
+            mism += 1;
+        }
+    }
+    let mut words_w = words;
+    if let Some(v) = read_back_verify(frames, NCQ_LBA_W, NCQ_SECTORS) {
+        mism += v.mismatches;
+        words_w = v.words;
+    } else {
+        mism += words as u32; // 后验车道缺席 = 全域失配 fail-visible
+    }
+    Some(NcqReport {
+        cap,
+        ncs,
+        ci_rb,
+        sact_q,
+        sact_done,
+        is_rb,
+        sdb_type,
+        sdb_flags,
+        sdb_payload,
+        words_r: words,
+        words_w,
+        mism,
+    })
+}
+
+/// NCQ 队列域语义核（t185 NEG 段执行体——纯函数零硬件依赖）。
+#[allow(clippy::eq_op)] // 金值断言域——常量折叠等式为判据本体（非误用）
+pub fn ncq_semantic() -> bool {
+    // (a) 命令族界域：is_ncq 五目 + 与非 NCQ 车道四目互异（LBA48/LBA28
+    //     DMA/IDENTIFY 域外零交叠）。
+    let fam_ok = NCQ_CMD_FAMILY == [0x60, 0x61, 0x63, 0x64, 0x65]
+        && NCQ_CMD_FAMILY.iter().all(|&c| {
+            c != ATA_READ_DMA_EXT
+                && c != ATA_WRITE_DMA_EXT
+                && c != ATA_FLUSH_CACHE_EXT
+                && c != ATA_IDENTIFY
+        });
+    // (b) FPDMA 打包回环：tag<<3 域 + count features/高域拆分 + LBA48
+    //     六字节装配（NCQFrame 口径——含高位 LBA 0x1_0000_0000 域）。
+    let big_lba: u64 = 0x1_0000_0064; // 2^32 + 100（高位域 exercisable）
+    let d = fpdma_cfis_pack(ATA_WRITE_FPDMA_QUEUED, big_lba, 0x1234, 5);
+    let (cmd, lba, count, tag) = fpdma_cfis_unpack(d);
+    let pack_ok = cmd == ATA_WRITE_FPDMA_QUEUED && lba == big_lba && count == 0x1234 && tag == 5;
+    // (c) byte12 位域金值：tag<<3 + RARC bit0 零基线（QEMU
+    //     NCQ_FIS_RARC_MASK 0x01 域外）。
+    let tag_ok = d[3] == 5 << 3 && d[3] & 0x01 == 0;
+    // (d) SACT/CI 位算术：双命令位图 0x3 + tag 位域 1<<tag（RW1 域）。
+    let bits_ok = (1u32 | 1u32 << 1) == 0x3 && 1u32 << 7 == 0x80;
+    // (e) SDB FIS 解码矩阵：type 0xA1 + I 旗 0x40 + payload = finished
+    //     位图（1<<tag 域——QEMU ahci_write_fis_sdb 实录口径）。
+    let sdb_ok = FIS_SDB_TYPE == 0xA1
+        && FIS_SDB_I == 0x40
+        && RES_FIS_SDBFIS == 0x58
+        && PIS_SDBS == 1 << 3
+        && (1u32 << 1) & 0x3 != 0;
+    // (f) CAP.NCS 解码：31 << 8 域 → NCS = (cap >> 8) & 0xFF + 1 = 32
+    //     （QEMU AHCI_NUM_COMMAND_SLOTS 口径——NCQ_DEPTH 同源）。
+    let ncs_ok = CAP_NCS_GOLD == 31
+        && NCQ_DEPTH == 32
+        && ((CAP_NCS_GOLD << CAP_NCS_SHIFT) >> CAP_NCS_SHIFT & 0xFF) as usize + 1 == NCQ_DEPTH;
+    fam_ok && pack_ok && tag_ok && bits_ok && sdb_ok && ncs_ok
+}
