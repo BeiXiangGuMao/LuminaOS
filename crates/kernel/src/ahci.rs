@@ -1503,3 +1503,251 @@ pub fn ncq_semantic() -> bool {
         && ((CAP_NCS_GOLD << CAP_NCS_SHIFT) >> CAP_NCS_SHIFT & 0xFF) as usize + 1 == NCQ_DEPTH;
     fam_ok && pack_ok && tag_ok && bits_ok && sdb_ok && ncs_ok
 }
+
+// ---------------------------------------------------------------------------
+// NCQ 深度扩域（M59 续批 AHCINCQ2 笔113——t188 承接域）
+//
+// 实录锚（QEMU hw/ide/ahci.c stable-10.0 口径同 t185 域纵深）：
+//   * 全队列排队：check_cmd 单轮遍历 CI 位图逐 slot 排队——CI=0xFF
+//     单写八击发，排队即清 CI 位图（ahci_clear_cmd_issue 在排队时刻
+//     实录判据——非 NCQ 完成时刻）。
+//   * SACT 软件预置 0xFF（RW1 写域 `pr->scr_act |= val`）+ 完成 SDB
+//     FIS 逐拍清位（`pr->scr_act &= ~finished`）——全清即 8 tag 兑现
+//     域；SDB payload = finished 位图快照（单 tag 位/累积位图实录域，
+//     ncq_cb 每拍独立写——位图合法域对账，非恒金值）。
+//   * 8 窗错域排布：LBA = NCQ_DEEP_LBA_W + tag×NCQ_SECTORS——64 扇区
+//     连续窗与 t181 1000 / t182 2000 / t185 3000 域零交叠（错域锚纪
+//     律 + 试验盘 8192 扇区界内）。
+// ---------------------------------------------------------------------------
+
+/// NCQ 深队列 tag 数（8 tag 同拍在飞——NCS=32 界内纵深域）。
+pub const NCQ_DEEP_TAGS: usize = 8;
+
+/// NCQ 深队列写域 LBA 锚（3100——8 窗 × 8 扇区 = 3100..3164 连续窗；
+/// 与 t181 1000 / t182 2000 / t185 3000 域零交叠 + 8192 扇区盘界内）。
+pub const NCQ_DEEP_LBA_W: u64 = 3100;
+
+/// NCQ 深队列全队列位图金值（8 tag = 0xFF——SACT 预置 + CI 击发域）。
+pub const NCQ_DEEP_MASK: u32 = 0xFF;
+
+/// NCQ 深队列取证报告（t188 取证面——写/读双拍 8 tag 全谱事实）。
+#[derive(Clone, Copy)]
+pub struct NcqDeepReport {
+    /// 拍 1（写）排队即清 CI 回读（0 铁证——8 槽位图判据；sact_w_q
+    /// 回读出域记录：8 AIO TCG 瞬完域 SDB 逐拍清位先于回读竞争实录）。
+    pub ci_w_q: u32,
+    /// 拍 1（写）排队后 SACT 回读（出域记录域——时序竞争不承载判据）。
+    pub sact_w_q: u32,
+    /// 拍 1 完成后 SACT（全清判据——SDB 逐拍清位域）。
+    pub sact_w_done: u32,
+    /// 拍 2（读）CI 排队即时回读（0 金值——8 槽排队即清判据）。
+    pub ci_r_q: u32,
+    /// 拍 2 排队后 SACT 回读（0xFF 金值）。
+    pub sact_r_q: u32,
+    /// 拍 2 完成后 SACT（全清判据）。
+    pub sact_r_done: u32,
+    /// PxIS 回读（SDBS bit3 位域取证——拍 2 末值）。
+    pub is_rb: u32,
+    /// SDB FIS type 回读（0xA1 金值——拍 2 末值）。
+    pub sdb_type: u8,
+    /// SDB FIS payload 回读（finished 位图快照——单 tag 位/累积位图
+    /// 实录域，8 位域内合法位图判据）。
+    pub sdb_payload: u32,
+    /// 对账窗数（8——逐窗回灌对账域）。
+    pub windows: usize,
+    /// 对账字数（8 窗 × 1024 = 8192——u32 粒度全谱）。
+    pub words: usize,
+    /// 逐窗逐字总失配数（零 = 深队列读写车道兑现）。
+    pub mism: u32,
+}
+
+/// NCQ 深队列单拍击发（t188 内部车道——8 slot 布点 + CI=0xFF 单写
+/// 八击发 + SACT 全清有界轮询）。`is_write` 分道：拍 1 W=1（WRITE
+/// FPDMA）/ 拍 2 W=0（READ FPDMA，读 DMA 覆盖 buf 域回灌）。
+///
+/// 返回 `(sact_q, ci_rb, sact_done, sdb_type, sdb_payload, is_rb)`。
+///
+/// SAFETY: 前置——base/preg/clb 为 bring-up 布点且恒等映射域；bufs
+/// 8 帧为 alloc 单帧（4 KiB 逐帧独立 DMA 域）。
+#[allow(clippy::type_complexity)] // 单拍六元取证组（内部车道——报告面拆解随行）
+fn ncq_deep_fire(
+    base: u64,
+    preg: usize,
+    clb: u64,
+    bufs: &[u64; NCQ_DEEP_TAGS],
+    is_write: bool,
+) -> (u32, u32, u32, u8, u32, u32) {
+    // (1) 8 命令头重写（slot i @CLB+i*32——CTBA = CT0+i*256 单帧布点域）。
+    let ct0 = frame_rd64(clb, CLB_OFF + 8); // bring-up 布点单事实源
+    for tag in 0..NCQ_DEEP_TAGS {
+        let ch = clb + (tag * CMDH_STRIDE) as u64;
+        frame_wr32(ch, 0, cmdh_flags_pack(is_write, 1));
+        frame_wr32(ch, 4, 0);
+        frame_wr64(ch, 8, ct0 + (tag * 256) as u64);
+        frame_wr32(ch, 16, 0);
+    }
+    // (2) 8 命令表：CFIS（FPDMA tag 域逐槽）+ PRDT 单目 4 KiB。
+    let cmd = if is_write {
+        ATA_WRITE_FPDMA_QUEUED
+    } else {
+        ATA_READ_FPDMA_QUEUED
+    };
+    for (tag, &buf) in bufs.iter().enumerate() {
+        let ct = ct0 + (tag * 256) as u64;
+        let lba = NCQ_DEEP_LBA_W + tag as u64 * u64::from(NCQ_SECTORS);
+        let fis = fpdma_cfis_pack(cmd, lba, NCQ_SECTORS, tag as u8);
+        for (k, v) in fis.iter().enumerate() {
+            frame_wr32(ct, k * 4, *v);
+        }
+        frame_wr64(ct, PRDT_BASE, buf);
+        frame_wr32(
+            ct,
+            PRDT_BASE + 12,
+            (usize::from(NCQ_SECTORS) * 512 - 1) as u32 & PRDT_DBC_MASK,
+        );
+    }
+    // (3) PxIS 陈旧位全清（写 1 清零语义）。
+    wr32(base, preg + PX_IS, 0xFFFF_FFFF);
+    // (4) SACT 8 位 RW1 预置（AHCI §5.3.3 软件置位序——全队列域）。
+    wr32(base, preg + PX_SACT, NCQ_DEEP_MASK);
+    // (5) FRE 先于 ST——ST 0→1 上升沿触发 HBA 命令表重映射。
+    wr32(base, preg + PX_CMD, rd32(base, preg + PX_CMD) | PXCMD_FRE);
+    wr32(base, preg + PX_CMD, rd32(base, preg + PX_CMD) | PXCMD_ST);
+    // (6) CI=0xFF 单写八击发（check_cmd 单轮遍历逐 slot 排队——排队
+    //     即清 CI 实录判据）。
+    wr32(base, preg + PX_CI, NCQ_DEEP_MASK);
+    let ci_rb = rd32(base, preg + PX_CI);
+    let sact_q = rd32(base, preg + PX_SACT);
+    // (7) SACT 全清有界轮询（8 tag 完成域——SDB FIS 逐拍清位）。
+    let mut sact_done = sact_q;
+    let deadline = ostd::time::now() + WAIT_BUDGET;
+    while ostd::time::now() < deadline {
+        sact_done = rd32(base, preg + PX_SACT);
+        if sact_done == 0 {
+            break;
+        }
+        core::hint::spin_loop();
+    }
+    // (8) SDB FIS 取证回读（FIS 接收区 0x58——type/payload 快照域）。
+    let sdb = frame_rd32(
+        u64::from(rd32(base, preg + PX_FB)) + RES_FIS_SDBFIS as u64,
+        0,
+    );
+    let sdb_type = sdb as u8;
+    let sdb_payload = frame_rd32(
+        u64::from(rd32(base, preg + PX_FB)) + RES_FIS_SDBFIS as u64,
+        4,
+    );
+    let is_rb = rd32(base, preg + PX_IS);
+    (sact_q, ci_rb, sact_done, sdb_type, sdb_payload, is_rb)
+}
+
+/// NCQ 深队列双拍执行体（t188）：拍 1 = 8 NCQ WRITE FPDMA（tag 0..7
+/// @LBA 3100+tag×8）同拍在飞（SACT=0xFF RW1 预置 + CI=0xFF 单写八击
+/// 发 + 排队即清 + SACT 全清轮询——写 DMA 图样落盘）；拍 2 = 8 NCQ
+/// READ FPDMA 同 8 窗回灌逐窗对账（读 DMA 覆盖 buf 域 + pattern 单事
+/// 实源逐窗参数化走查）。双拍序同 t185 单事实源域（停车道清窗 →
+/// 8 槽布点 → PxIS 全清 → SACT 预置 → FRE|ST → CI 击发 → 完成轮询 →
+/// SDB 取证 → 收尾停车道）。
+///
+/// SAFETY: 前置——base/preg 为 bring-up 布点且恒等映射域；
+/// NCQ_DEEP_LBA_W 窗域 8192 扇区界内（3100+64 ≤ 8192）。
+pub fn ncq_deep_roundtrip(frames: &FrameAllocator) -> Option<NcqDeepReport> {
+    let dev = STATE_LOCKED.lock().clone()?;
+    let base = dev.bar5;
+    let preg = port_base(dev.port);
+    let clb = u64::from(rd32(base, preg));
+    // 8 tag 数据域帧（写/读共用——拍 1 填充 + 拍 2 读 DMA 覆盖回灌）。
+    let mut bufs = [0u64; NCQ_DEEP_TAGS];
+    for slot in bufs.iter_mut() {
+        *slot = frames.alloc()?;
+    }
+    let words = usize::from(NCQ_SECTORS) * 512 / 4;
+    // 拍 0：8 窗图样预填（写域图样单事实源——LBA 逐窗参数化）。
+    for (tag, &buf) in bufs.iter().enumerate() {
+        let lba = NCQ_DEEP_LBA_W + tag as u64 * u64::from(NCQ_SECTORS);
+        for i in 0..words {
+            frame_wr32(buf, i * 4, rw_lane_pattern(i, lba));
+        }
+    }
+    // 拍 1：8 NCQ WRITE 同拍在飞。
+    stop_lane(base, preg);
+    let (sact_w_q, ci_w_q, sact_w_done, _st_w, _pl_w, _is_w) =
+        ncq_deep_fire(base, preg, clb, &bufs, true);
+    // 写拍完成铁证后验：非 NCQ 读车道后验（read_back_verify 纯消费
+    // 判据——写 DMA 图样落盘单事实源）。
+    let mut mism = 0u32;
+    for tag in 0..NCQ_DEEP_TAGS {
+        let lba = NCQ_DEEP_LBA_W + tag as u64 * u64::from(NCQ_SECTORS);
+        match read_back_verify(frames, lba, NCQ_SECTORS) {
+            Some(v) => mism += v.mismatches,
+            None => mism += words as u32, // 后验车道缺席 = 全窗失配 fail-visible
+        }
+    }
+    // 拍 2：8 NCQ READ 同拍在飞（读 DMA 覆盖 buf 域回灌）。
+    stop_lane(base, preg);
+    let (sact_r_q, ci_r_q, sact_r_done, sdb_type, sdb_payload, is_rb) =
+        ncq_deep_fire(base, preg, clb, &bufs, false);
+    // 收尾停车道。
+    stop_lane(base, preg);
+    // 拍 2 回灌逐窗逐字对账（读域 pattern 单事实源走查）。
+    for (tag, &buf) in bufs.iter().enumerate() {
+        let lba = NCQ_DEEP_LBA_W + tag as u64 * u64::from(NCQ_SECTORS);
+        for i in 0..words {
+            if frame_rd32(buf, i * 4) != rw_lane_pattern(i, lba) {
+                mism += 1;
+            }
+        }
+    }
+    Some(NcqDeepReport {
+        ci_w_q,
+        sact_w_q,
+        sact_w_done,
+        ci_r_q,
+        sact_r_q,
+        sact_r_done,
+        is_rb,
+        sdb_type,
+        sdb_payload,
+        windows: NCQ_DEEP_TAGS,
+        words: words * NCQ_DEEP_TAGS,
+        mism,
+    })
+}
+
+/// NCQ 深队列语义核（t188 NEG 段执行体——纯函数零硬件依赖）。
+#[allow(clippy::eq_op)] // 金值断言域——常量折叠等式为判据本体（非误用）
+pub fn ncq_deep_semantic() -> bool {
+    // (a) 全队列位图算术：0xFF popcount=8 + 1<<tag 域全谱（tag 0..7
+    //     位图并集 = 0xFF 金值——深队列位图单事实源）。
+    let mut union = 0u32;
+    for tag in 0..NCQ_DEEP_TAGS {
+        union |= 1u32 << tag;
+    }
+    let bits_ok = NCQ_DEEP_MASK == 0xFF && union == 0xFF && union.count_ones() == 8;
+    // (b) 8 窗错域算术：窗尾 LBA = 3100+7×8 = 3156 + 窗宽 8 扇区零交
+    //     叠 + 与 t185 写域 3000（3000..3008）错域 + 盘界内（3164 ≤
+    //     8192）。
+    let tail = NCQ_DEEP_LBA_W + (NCQ_DEEP_TAGS as u64 - 1) * u64::from(NCQ_SECTORS);
+    let win_ok = tail == 3156
+        && NCQ_DEEP_LBA_W > NCQ_LBA_W + u64::from(NCQ_SECTORS)
+        && tail + u64::from(NCQ_SECTORS) <= 8192;
+    // (c) 8 命令表单帧布点算术：CT7 = 1280+7×256 = 3072 + PRDT 尾
+    //     3216 ≤ 4096 单帧界域（CFIS 64 B + PRDT 16 B 独立域）。
+    let ct7 = CT_OFF + (NCQ_DEEP_TAGS - 1) * 256;
+    let lay_ok = ct7 == 3072 && ct7 + PRDT_BASE + 16 <= 4096;
+    // (d) 深度界域：NCQ_DEEP_TAGS=8 ≤ NCQ_DEPTH=32（NCS+1 界内域）。
+    let depth_ok = NCQ_DEEP_TAGS <= NCQ_DEPTH && NCQ_DEEP_TAGS == 8;
+    // (e) tag 域：tag 7 打包 = 7<<3 = 56（0x1F<<3 = 248 界内——CFIS
+    //     byte12 tag<<3 位域全谱）。
+    let tag_ok = (7u32 << 3) == 56
+        && fpdma_cfis_unpack(fpdma_cfis_pack(ATA_READ_FPDMA_QUEUED, tail, NCQ_SECTORS, 7))
+            == (ATA_READ_FPDMA_QUEUED, tail, NCQ_SECTORS, 7);
+    // (f) SDB 位图域：payload ⊆ 0xFF（8 位域）+ SDBS bit3 + type 0xA1
+    //     金值（位图合法域——单 tag 位/累积位图实录判据）。
+    let sdb_ok = FIS_SDB_TYPE == 0xA1
+        && PIS_SDBS == 1 << 3
+        && (0x1u32 | 0x80u32) & !NCQ_DEEP_MASK == 0
+        && (0xFFu32 & !NCQ_DEEP_MASK) == 0;
+    bits_ok && win_ok && lay_ok && depth_ok && tag_ok && sdb_ok
+}

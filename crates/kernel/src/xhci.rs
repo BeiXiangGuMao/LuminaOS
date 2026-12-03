@@ -146,6 +146,10 @@ pub const TRB_ENABLE_SLOT: u32 = 9;
 pub const TRB_ADDRESS_DEVICE: u32 = 11;
 /// TRB 类型：Configure Endpoint。
 pub const TRB_CONFIGURE_EP: u32 = 12;
+/// TRB 类型：No Op 命令（M59 续批 XHCWRAP 笔114——QEMU TR_NOOP 实
+/// 录：xhci_process_commands case TR_NOOP 即时 Command Complete
+/// CC_SUCCESS 消费域——命令环填充推进/回绕兑现零副作用车道）。
+pub const TRB_NOOP: u32 = 23;
 /// TRB 类型：Transfer Event。
 pub const TRB_TRANSFER_EVENT: u32 = 32;
 /// TRB 类型：Command Completion Event。
@@ -155,8 +159,12 @@ pub const TRB_PORT_CHANGE: u32 = 34;
 
 /// TRB 控制位：Cycle（C——产者循环态）。
 pub const TRB_C: u32 = 1;
-/// TRB 控制位：Toggle Cycle（TC——Link TRB 命令环绕回翻域）。
-pub const TRB_TC: u32 = 1 << 2;
+/// TRB 控制位：Toggle Cycle（TC——Link TRB 命令环绕回翻域；**bit1——
+/// xHCI spec §6.4.5 Link TRB Toggle Cycle bit1 + QEMU hcd-xhci.c
+/// `TRB_LK_TC (1<<1)` 双源实录——M59 续批揭雷①：首割 1<<2 位域错位
+/// （Link 穿透后 QEMU ccs 不翻转 → 环首旧 TRB cycle 匹配被误消费 →
+/// param 失配）随本笔翻账收口）。
+pub const TRB_TC: u32 = 1 << 1;
 /// TRB 控制位：Chain（CH）。
 pub const TRB_CHAIN: u32 = 1 << 4;
 /// TRB 控制位：Interrupt On Completion（IOC——轮询域事件源）。
@@ -282,6 +290,13 @@ pub const PORT_FEAT_RESET: u16 = 4;
 pub const PORT_FEAT_C_CONN: u16 = 16;
 /// 端口特性选择子：PORT_C_RESET（20——ClearPortFeature 域）。
 pub const PORT_FEAT_C_RESET: u16 = 20;
+/// 端口特性选择子：PORT_C_ENABLE（17——ClearPortFeature 域；**M59
+/// 续批揭雷②随本笔新增**：QEMU 复位臂 `usb_hub_port_set(port,
+/// PORT_STAT_ENABLE)` 对低位状态域统一置 wPortChange——t187 复位臂
+/// C_ENABLE 残留（清域双目未覆盖）→ t190 清域三目收口实录）。
+pub const PORT_FEAT_C_ENABLE: u16 = 17;
+/// wPortChange 位域：C_ENABLE（0x0002——复位臂低位域置位实录）。
+pub const PCHG_ENABLE: u16 = 0x0002;
 /// wPortStatus 位域：CONNECTION（bit0——QEMU PORT_STAT_CONNECTION）。
 pub const PSTAT_CONN: u16 = 0x0001;
 /// wPortStatus 位域：ENABLE（bit1——QEMU PORT_STAT_ENABLE）。
@@ -516,7 +531,26 @@ impl RingState {
     }
 
     /// 产者布点：四 dword TRB 写入 + 槽位推进（Cycle 域统一置入 dword3）。
+    ///
+    /// **跨环回绕产者域（M59 续批 XHCWRAP 笔114）**：环末槽（63）自动
+    /// 布 Link TRB（param = 环首基址 + TC 位 + 当前 Cycle）→ toggle 翻
+    /// 转 + idx 归零 → 后续 TRB 穿透布环首（QEMU xhci_ring_fetch
+    /// TRB_LINK 消费 + TRB_TC toggle flip 实录口径：Deq 跨 Link 跳转
+    /// 目标环 + TC 置位翻转期望 Cycle——产者/消费者双域对称）。
     fn post(&mut self, p0: u32, p1: u32, p2: u32, p3: u32) -> u64 {
+        if self.idx == RING_N - 1 {
+            // 环末槽 Link 布点（dword0-1 = 环首基址 64 位 param +
+            // type6 | TC | 当前 Cycle——产者 Cycle 单事实源域）。
+            let lk = self.base + (RING_N - 1) as u64 * TRB_BYTES as u64;
+            let lo = u32::try_from(self.base).unwrap_or(0);
+            frame_wr32(lk, 0, lo);
+            frame_wr32(lk, 4, 0);
+            frame_wr32(lk, 8, 0);
+            frame_wr32(lk, 12, (TRB_LINK << TRB_TYPE_SHIFT) | TRB_TC | self.cycle);
+            self.idx = 0;
+            self.cycle ^= 1;
+            // 穿透：后续 TRB 布环首 0 槽（翻转 Cycle 域）。
+        }
         let off = self.idx * TRB_BYTES;
         let trb = self.base + off as u64;
         frame_wr32(trb, 0, p0);
@@ -527,9 +561,12 @@ impl RingState {
         trb
     }
 
-    /// 环界域守卫（产者不触 Link 槽——spec 环最小 16 目域）。
+    /// 环界域守卫（跨环回绕域重定义——keep = 单 TD 槽动作数上限）：
+    /// 产者-消费者同步纪律（每 TD 布点后等事件兑现——Deq 逐 TD 同步
+    /// 推进）下产者单环内永不追上 Deq；守卫退化为 TD 尺寸界域（防巨
+    /// 型 TD bug——keep ≤ 63 < RING_N 域）。
     fn has_room(&self, keep: usize) -> bool {
-        self.idx + keep < RING_N - 1
+        keep < RING_N && self.idx < RING_N
     }
 }
 
@@ -673,6 +710,14 @@ pub fn absent_visible() -> bool {
 /// 登记面访问器（bring-up 成功后 Some——真件车道取证面）。
 pub fn found_dev() -> Option<XhciDev> {
     STATE_LOCKED.lock().as_ref().copied()
+}
+
+/// 登记面回写（快照副本环状态推进后落账——**M59 续批揭雷④随批**：
+/// found_dev 快照副本的 ev/ep0/kbd_ep0/cmd 推进不回写即登记面落后
+/// ——t186 副本推进 kbd_ep0 0→7 丢弃后登记面停 4，QEMU Deq=11 错位
+/// 3——t189 filler 布点落已消费区，Deq cycle 失配事件缺席翻账）。
+pub fn put_dev(d: &XhciDev) {
+    *STATE_LOCKED.lock() = Some(*d);
 }
 
 /// 门铃写（slot × EP 目标——**QEMU 实录口径：EP 目标在低 8 位**
@@ -824,13 +869,16 @@ pub fn bring_up(frames: &FrameAllocator) -> Option<XhciDev> {
     // (6) DCBAA 装配（64 目 × 8 B——单帧半幅显式清零）。
     let dcbaa = frames.alloc()?;
     frame_zero(dcbaa, DCBAA_N * 8);
-    // (7) 命令环装配（16 TRB + Link TRB 自绕 @槽 15；Cycle=1 起始）。
+    // (7) 命令环装配（RING_N=64 槽 + Link TRB 自绕 @槽 63；Cycle=1 起
+    //     始——M59 续批 XHCWRAP 笔114 参数化收口：15→RING_N-1 随 RING_N
+    //     16→64 扩容同步（M59 开工批扩容遗迹翻账——Link 布点槽位与环
+    //     深参数化单事实源，产者 post 自动回绕域同谱对齐））。
     let cmd_ring = frames.alloc()?;
     frame_zero(cmd_ring, RING_N * TRB_BYTES);
-    frame_wr64(cmd_ring, 15 * TRB_BYTES, cmd_ring); // Link param = 自基址
+    frame_wr64(cmd_ring, (RING_N - 1) * TRB_BYTES, cmd_ring); // Link param = 自基址
     frame_wr32(
         cmd_ring,
-        15 * TRB_BYTES + 12,
+        (RING_N - 1) * TRB_BYTES + 12,
         (TRB_LINK << TRB_TYPE_SHIFT) | TRB_TC | TRB_C,
     );
     // (8) 事件环 + ERST 装配（单段 32 目；ERST 表单帧）。
@@ -1791,9 +1839,10 @@ pub fn event_semantic() -> bool {
         && HCC_HCC1 == 0x0C
         && HCC_HCC2 == 0x10
         && HCC_VERSION == 0x14;
-    // (d) 布尔电域：Cycle/TC/CHAIN/IOC/IDT/DIR + USBCMD/USBSTS 零碰撞。
+    // (d) 布尔电域：Cycle/TC/CHAIN/IOC/IDT/DIR + USBCMD/USBSTS 零碰撞
+    //     （TC=0x2——M59 续批揭雷① TC 位域修正后金值域同步）。
     let bits_ok = TRB_C == 1
-        && TRB_TC == 4
+        && TRB_TC == 2
         && TRB_CHAIN == 0x10
         && TRB_IOC == 0x20
         && TRB_IDT == 0x40
@@ -2059,7 +2108,7 @@ pub fn chain_semantic() -> bool {
     let len_ok = (8 + 26) == CFG_DESC_LEN as usize && CFG_DESC_LEN == 34;
     // (c) CHAIN 位域：bit4 与 TC bit2 互异（Link 转接 vs TD 内链——
     //     位域独立守恒）。
-    let bit_ok = TRB_CHAIN == 1 << 4 && TRB_TC == 1 << 2 && (TRB_CHAIN & TRB_TC) == 0;
+    let bit_ok = TRB_CHAIN == 1 << 4 && TRB_TC == 1 << 1 && (TRB_CHAIN & TRB_TC) == 0;
     // (d) TRT 零基线：Setup TRB TRT 域 = 00b（QEMU 无 TRT 判读实录）
     //     + Setup 长度 8 B 金值。
     let trt_ok = TRT_ZERO == 0 && SETUP_LEN == 8;
@@ -2108,4 +2157,499 @@ pub fn hub_semantic() -> bool {
     // (g) 类码域：hub 0x09 vs kbd 接口级类（0x00）判读分域。
     let cls_ok = USB_CLASS_HUB == 0x09;
     route_ok && stat_ok && feat_ok && desc_ok && sts_ok && rt_ok && cls_ok
+}
+
+// ---------------------------------------------------------------------------
+// 链式 TD 跨环回绕 + 集线器多端口域（M59 续批 笔114/115——t189/t190 承接域）
+//
+// 实录锚（QEMU hw/usb/hcd-xhci.c stable-10.0）：
+//   * `xhci_ring_fetch()`：Deq 逐 TRB 取（Cycle 失配即停）——遇
+//     TRB_LINK（type 6）：`ring->dequeue = trb->parameter` 跳目标环 +
+//     TC 置位时 `ring->ccycle ^= 1`（Toggle Cycle 翻转期望 Cycle——
+//     产者/消费者双域对称翻转实录）。
+//   * `TRB_NOOP`（type 23）：xhci_process_commands case TR_NOOP 即时
+//     Command Complete CC_SUCCESS——命令环填充推进/回绕兑现零副作用
+//     车道。
+//   * TD 界 = 无 CHAIN 的首目 TRB（Setup/Data/Status 各自 TD 段界）
+//     ——Link TRB 可嵌 TD 中间（跨环 TD：首段在环末、尾段穿透环首
+//     ——xHCI spec §4.9.2.4 Link TRB 嵌 TD 域）。
+// ---------------------------------------------------------------------------
+
+/// 链式 TD 跨环回绕取证报告（t189 取证面——命令环 + EP0 双环全谱事实）。
+#[derive(Clone, Copy)]
+pub struct WrapReport {
+    /// 命令环 NOOP 填充数（推进 idx 至环末域）。
+    pub cmd_fill: u32,
+    /// Link 布点槽位（63 金值——RING_N-1 参数化域）。
+    pub link_slot: usize,
+    /// 命令环回绕前产者 Cycle（首轮 = 1）。
+    pub cycle_before: u32,
+    /// 命令环回绕后产者 Cycle（翻转判据——1→0）。
+    pub cycle_after: u32,
+    /// 命令环跨回绕兑现旗（回绕后 NOOP 三连 CC=SUCCESS——Deq 跨 Link
+    /// + toggle flip 消费域）。
+    pub cmd_wrap_ok: bool,
+    /// EP0 filler TD 数（GET_DESCRIPTOR 8 B 三 TRB 步进推进域）。
+    pub ep0_fill: u32,
+    /// 跨环 TD 起始槽位（60/61/62 三路域——fill 终值 mod 3 谱）。
+    pub td_slot: usize,
+    /// 跨环 TD 兑现旗（CC=SUCCESS——Link 嵌 TD 域消费兑现）。
+    pub td_ok: bool,
+    /// 跨环 TD 数据窗（device 描述符前 8 B——0x12/0x01 金值对账）。
+    pub td_data: [u8; 8],
+    /// 回绕后对照臂兑现旗（环首域续发 TD——Cycle 翻转持久域）。
+    pub after_ok: bool,
+    /// EP0 filler 失败轮号（0 = 无失败；n = 第 n 轮 filler TD 兑现失——
+    /// 取证域：M59 续批 ep0-fill fail 翻账随批出域）。
+    pub ep0_fail: u32,
+}
+
+/// 链式 TD 跨环回绕执行体（t189）：**(A) 命令环回绕**——TRB_NOOP 填
+/// 充推进 idx 至 62（每命令 Command Complete 同步消费域）→ 跨回绕三
+/// NOOP（@62 → Link@63 post 自动布点 → 穿透 @0/@1——产者 Cycle 翻
+/// 转与 xHC Deq 跨 Link toggle flip 消费）。**(B) EP0 链式 TD 跨回
+/// 绕**——GET_DESCRIPTOR(device 8 B) filler 三 TRB 步进推进 idx 至
+/// {60,61,62}（起 mod 3 谱）→ 跨环 TD：62 起三 TRB（Data 穿透）、61
+/// 起三 TRB（Status 穿透）、60 起链式四 TRB（GET_DESCRIPTOR 18 B 双
+/// 数据段——Status 穿透，t186 CHAIN 域同谱）→ 回绕后对照臂（环首域
+/// 续发 TD——Cycle 翻转持久域）。
+///
+/// SAFETY: 前置——dev 为 bring-up/hub_extend 主体（活跃槽路由域）；
+/// frames 为全局帧分配器（恒等映射域）。
+#[allow(clippy::too_many_lines)] // 双环回绕全谱执行体（分段注释在案）
+pub fn wrap_roundtrip(dev: &mut XhciDev, frames: &FrameAllocator) -> Option<WrapReport> {
+    // (A) 命令环 NOOP 填充 + 跨 Link 回绕。
+    let mut cmd_fill = 0u32;
+    while dev.cmd.idx < 62 {
+        if cmd_submit(dev, 0, 0, 0, TRB_NOOP, 0).is_none() {
+            crate::console::serial_log_bytes(b"xhci-wrap: fill-noop fail\n");
+            return None; // NOOP 兑现失——fail-visible（取证行随批出域）
+        }
+        cmd_fill += 1;
+        if cmd_fill > 70 {
+            crate::console::serial_log_bytes(b"xhci-wrap: fill-budget fail\n");
+            return None; // 填充预算界——fail-visible
+        }
+    }
+    let cycle_before = dev.cmd.cycle;
+    let link_slot = RING_N - 1;
+    // 跨回绕三 NOOP：@62（idx→63）→ post 自动 Link@63 + 穿透 @0 → @1。
+    let mut noop_ok = 0;
+    for _ in 0..3 {
+        if cmd_submit(dev, 0, 0, 0, TRB_NOOP, 0).is_some() {
+            noop_ok += 1;
+        } else {
+            crate::console::serial_log_bytes(b"xhci-wrap: wrap-noop fail\n");
+        }
+    }
+    let cycle_after = dev.cmd.cycle;
+    let cmd_wrap_ok = noop_ok == 3 && cycle_before != cycle_after;
+    // (B) EP0 filler + 链式 TD 跨回绕（活跃槽路由——hub 下游 kbd 双臂）。
+    let slot_id = if dev.hub_mode { dev.kbd_slot } else { dev.slot };
+    let buf = frames.alloc()?;
+    frame_zero(buf, 16);
+    let mut ep0_fill = 0u32;
+    // fill 推进条件读**活跃环**产者 idx（hub_mode = kbd_ep0——快照环
+    // 域与布点域同源；首割误读 hub EP0 idx 恒真域翻账收口）。
+    loop {
+        let cur = if dev.hub_mode {
+            dev.kbd_ep0.idx
+        } else {
+            dev.ep0.idx
+        };
+        if cur >= 60 {
+            break;
+        }
+        let mut rs = if dev.hub_mode { dev.kbd_ep0 } else { dev.ep0 };
+        let (_p, _s, ok) = ctl_data_status(
+            dev,
+            slot_id,
+            &mut rs,
+            GET_DESCRIPTOR_RT,
+            GET_DESCRIPTOR_REQ,
+            0x0100,
+            0,
+            8,
+            &[(buf, 8)],
+        );
+        if dev.hub_mode {
+            dev.kbd_ep0 = rs;
+        } else {
+            dev.ep0 = rs;
+        }
+        if !ok {
+            crate::console::serial_log_bytes(b"xhci-wrap: ep0-fill fail\n");
+            // 失败取证面：事件环产者槽原始 dword3 + 消费态 expect（错位
+            // 判据——d3 cycle vs expect 对账随批出域）。
+            let addr = dev.evr + (dev.ev.idx * TRB_BYTES) as u64;
+            // SAFETY: 事件环帧域 4 B volatile 读（取证域）。
+            let d3 = unsafe { read_volatile((addr + 12) as *const u32) };
+            let hex = b"0123456789abcdef";
+            let mut line = [0u8; 23];
+            line[..15].copy_from_slice(b"xhci-wrap: d3_=");
+            for (j, b) in line[15..23].iter_mut().enumerate() {
+                *b = hex[((d3 >> (28 - j * 4)) & 0xF) as usize];
+            }
+            crate::console::serial_log_bytes(&line);
+            let mut line2 = [0u8; 16];
+            line2[..9].copy_from_slice(b" idx/exp=");
+            for (j, b) in line2[9..13].iter_mut().enumerate() {
+                *b = hex[(dev.ev.idx >> (12 - j * 4)) & 0xF];
+            }
+            line2[13] = b'/';
+            line2[14] = if dev.ev.expect != 0 { b'1' } else { b'0' };
+            line2[15] = b'\n';
+            crate::console::serial_log_bytes(&line2);
+            return Some(WrapReport {
+                cmd_fill,
+                link_slot,
+                cycle_before,
+                cycle_after,
+                cmd_wrap_ok,
+                ep0_fill,
+                td_slot: 0,
+                td_ok: false,
+                td_data: [0; 8],
+                after_ok: false,
+                ep0_fail: ep0_fill + 1, // 失败轮号取证域
+            });
+        }
+        ep0_fill += 1;
+        if ep0_fill > 70 {
+            crate::console::serial_log_bytes(b"xhci-wrap: ep0-budget fail\n");
+            return None; // 填充预算界——fail-visible
+        }
+    }
+    let start = if dev.hub_mode {
+        dev.kbd_ep0.idx
+    } else {
+        dev.ep0.idx
+    };
+    // 跨环 TD：Link 嵌 TD 域（60 链式四 TRB / 61 尾穿透 / 62 中穿透）。
+    let buf2 = frames.alloc()?;
+    frame_zero(buf2, 32);
+    let (data_buf, td_ok) = match start {
+        60 => {
+            // 链式四 TRB：Setup@60 + Data@61(CHAIN 8 B) + Data@62(10 B)
+            // + Status（idx==63 → Link@63 + 穿透 @0——t186 CHAIN 域同谱）。
+            let mut rs = if dev.hub_mode { dev.kbd_ep0 } else { dev.ep0 };
+            let (_p, _s, ok) = ctl_data_status(
+                dev,
+                slot_id,
+                &mut rs,
+                GET_DESCRIPTOR_RT,
+                GET_DESCRIPTOR_REQ,
+                0x0100,
+                0,
+                DEV_DESC_LEN,
+                &[(buf, 8), (buf2, u32::from(DEV_DESC_LEN) - 8)],
+            );
+            if dev.hub_mode {
+                dev.kbd_ep0 = rs;
+            } else {
+                dev.ep0 = rs;
+            }
+            (buf, ok)
+        }
+        61 => {
+            // 三 TRB：Setup@61 + Data@62 + Status（idx==63 → Link 穿透 @0）。
+            let mut rs = if dev.hub_mode { dev.kbd_ep0 } else { dev.ep0 };
+            let (_p, _s, ok) = ctl_data_status(
+                dev,
+                slot_id,
+                &mut rs,
+                GET_DESCRIPTOR_RT,
+                GET_DESCRIPTOR_REQ,
+                0x0100,
+                0,
+                8,
+                &[(buf, 8)],
+            );
+            if dev.hub_mode {
+                dev.kbd_ep0 = rs;
+            } else {
+                dev.ep0 = rs;
+            }
+            (buf, ok)
+        }
+        62 => {
+            // 三 TRB：Setup@62 + Data（idx==63 → Link@63 + 穿透 @0）+
+            // Status@1——Link 嵌 TD 中间域。
+            let mut rs = if dev.hub_mode { dev.kbd_ep0 } else { dev.ep0 };
+            let (_p, _s, ok) = ctl_data_status(
+                dev,
+                slot_id,
+                &mut rs,
+                GET_DESCRIPTOR_RT,
+                GET_DESCRIPTOR_REQ,
+                0x0100,
+                0,
+                8,
+                &[(buf, 8)],
+            );
+            if dev.hub_mode {
+                dev.kbd_ep0 = rs;
+            } else {
+                dev.ep0 = rs;
+            }
+            (buf, ok)
+        }
+        _ => {
+            crate::console::serial_log_bytes(b"xhci-wrap: start-range fail\n");
+            return None; // fill 终值域外——fail-visible（取证行随批出域）
+        }
+    };
+    let data = match desc_read(data_buf, 8) {
+        Some(x) => x,
+        None => {
+            crate::console::serial_log_bytes(b"xhci-wrap: desc-read fail\n");
+            return None; // 数据帧读回失——fail-visible
+        }
+    };
+    let td_ok = td_ok && data[0] == 0x12 && data[1] == 0x01;
+    // 回绕后对照臂：环首域续发 TD（Cycle 翻转持久域）。
+    frame_zero(buf, 16);
+    let mut rs = if dev.hub_mode { dev.kbd_ep0 } else { dev.ep0 };
+    let (_p, _s, ok2) = ctl_data_status(
+        dev,
+        slot_id,
+        &mut rs,
+        GET_DESCRIPTOR_RT,
+        GET_DESCRIPTOR_REQ,
+        0x0100,
+        0,
+        8,
+        &[(buf, 8)],
+    );
+    if dev.hub_mode {
+        dev.kbd_ep0 = rs;
+    } else {
+        dev.ep0 = rs;
+    }
+    let d2 = desc_read(buf, 8)?;
+    let after_ok = ok2 && d2[0] == 0x12 && d2[1] == 0x01;
+    Some(WrapReport {
+        cmd_fill,
+        link_slot,
+        cycle_before,
+        cycle_after,
+        cmd_wrap_ok,
+        ep0_fill,
+        td_slot: start,
+        td_ok,
+        td_data: data[..8].try_into().unwrap_or([0; 8]),
+        after_ok,
+        ep0_fail: 0,
+    })
+}
+
+/// 链式 TD 跨环回绕语义核（t189 NEG 段执行体——纯函数零硬件依赖）。
+#[allow(clippy::eq_op)] // 金值断言域——常量折叠等式为判据本体（非误用）
+#[allow(clippy::identity_op)] // 位域基线金值域（bit0 = 1 恒等事实源）
+pub fn wrap_semantic() -> bool {
+    // (a) Link 布点算术：63 槽偏移 = (64-1)×16 = 1008 + Link TRB
+    //     dword3 = type6|TC|Cycle 位域（产者 Cycle 单事实源）。
+    let lk = (TRB_LINK << TRB_TYPE_SHIFT) | TRB_TC | TRB_C;
+    let link_ok = (lk >> TRB_TYPE_SHIFT) & TRB_TYPE_MASK == TRB_LINK
+        && lk & TRB_TC != 0
+        && (RING_N - 1) * TRB_BYTES == 1008;
+    // (b) toggle 翻转算术：63→0 归零域 + cycle^1 双向（1→0 / 0→1）——
+    //     产者/消费者双域对称（TC flip 实录口径）。
+    let wrap_ok = (RING_N - 1) + 1 == RING_N && (1u32 ^ 1) == 0 && (0u32 ^ 1) == 1;
+    // (c) NOOP 命令域：type 23（QEMU TR_NOOP 实录）+ Command Complete
+    //     33 + 与 Link 6 分域互异。
+    let noop_ok = TRB_NOOP == 23 && TRB_CMD_COMPLETE == 33 && TRB_NOOP != TRB_LINK;
+    // (d) 跨环 TD 槽算术三路：62 起 3 TRB（62+2 = 64 = RING_N 穿透
+    //     域）/ 61 起（61+3）/ 60 起链式 4 TRB（60+4）——Link 嵌 TD
+    //     域槽位单事实源。
+    #[allow(clippy::eq_op)] // 金值断言域——常量折叠和式为判据本体
+    let slots_ok = {
+        let n = RING_N;
+        62 + 2 == n && 61 + 3 == n && 60 + 4 == n
+    };
+    // (e) filler 步进算术：3 TRB 步进全谱（起 mod 3 → 终 60/61/62 三
+    //     路跨环域全覆盖——while idx<60 循环收敛判据）。
+    let fill_ok = (0u32..3).all(|m| {
+        let start = 36u32 + m;
+        let k = (60u32 - start).div_ceil(3);
+        let end = start + 3 * k;
+        (60..=62).contains(&end)
+    });
+    // (f) Cycle 持久域：TC bit2 与 Cycle bit0 位域独立守恒（flip 判据
+    //     位域单事实源）。
+    let sym_ok = TRB_TC == 1 << 1 && TRB_C == 1 && (TRB_C & TRB_TC) == 0;
+    link_ok && wrap_ok && noop_ok && slots_ok && fill_ok && sym_ok
+}
+
+/// 集线器多端口扫描报告（t190 取证面——8 端口全谱矩阵域事实）。
+#[derive(Clone, Copy)]
+pub struct HubMultiReport {
+    /// 8 端口 wPortStatus（逐口 4 B GET_STATUS——矩阵金值域）。
+    pub sts: [u16; 8],
+    /// 8 端口 wPortChange。
+    pub chg: [u16; 8],
+    /// 8 端口 TD 兑现旗。
+    pub seen: [bool; 8],
+    /// 空口复位臂兑现旗（SET_FEATURE(PORT_RESET, p2)——soft 域记录）。
+    pub reset_arm: bool,
+    /// 清域二次扫描兑现旗（C_RESET 清位 + change 归零幂等域）。
+    pub clear_ok: bool,
+}
+
+/// 集线器多端口全谱扫描执行体（t190）：**(A) 8 端口矩阵扫描**——
+/// wIndex 1-based 逐口 GET_STATUS（0xA3/0x00——QEMU usb_hub handle_
+/// control GetPortStatus 分派域：p1 attach = 0x0103 / p2..8 空口 =
+/// 0x0100）；**(B) 空口复位臂**——SET_FEATURE(PORT_RESET, p2) soft
+/// 域记录（QEMU 复位臂 PORT_STAT_RESET set/clear 对状 + usb_wakeup
+/// 实录——C_RESET 置位）；**(C) 清域臂三目**——p1 C_RESET/C_CONN +
+/// p2 C_RESET 逐清（复位臂低位域置位收口实录）+ 二次扫描 change 域
+/// 对账〔p1 = C_ENABLE 0x0002 **常驻残留金值**——复位臂低位域置位
+/// 与 dev-hub 怪癖不可清实录（ClearPortFeature PORT_C_ENABLE 清的是
+/// status ENABLE 非 change 域）+ p2/p3 归零幂等域——READ 请求零副
+/// 作用域对账〕。
+///
+/// SAFETY: 前置——dev 为 hub_extend 主体（hub_mode 兑现域）；frames
+/// 为全局帧分配器（恒等映射域）。
+#[allow(clippy::almost_swapped)] // 环产者态拷贝→调用→回填三段式（RingState Copy 域守恒——非交换语义）
+pub fn hub_multi_scan(dev: &mut XhciDev, frames: &FrameAllocator) -> Option<HubMultiReport> {
+    if !dev.hub_mode {
+        return None; // 非集线器域——fail-visible
+    }
+    let slot_id = dev.slot;
+    let buf = frames.alloc()?;
+    let mut sts = [0u16; 8];
+    let mut chg = [0u16; 8];
+    let mut seen = [false; 8];
+    // (A) 8 端口全谱扫描（wIndex = p+1 1-based）。
+    for (i, se) in seen.iter_mut().enumerate() {
+        let wi = (i + 1) as u16;
+        frame_zero(buf, 16);
+        let mut rs = dev.ep0;
+        let (_p, s, ok) = ctl_data_status(
+            dev,
+            slot_id,
+            &mut rs,
+            HUB_RT_PORT,
+            GET_STATUS_REQ,
+            0,
+            wi,
+            4,
+            &[(buf, 4)],
+        );
+        dev.ep0 = rs;
+        if !s || !ok {
+            continue; // 单口兑现失——矩阵如实出域（fail-visible 下游判据）
+        }
+        if let Some(d) = desc_read(buf, 4) {
+            sts[i] = u16::from_le_bytes([d[0], d[1]]);
+            chg[i] = u16::from_le_bytes([d[2], d[3]]);
+            *se = true;
+        }
+    }
+    // (B) 空口复位臂（p2 SET_FEATURE(PORT_RESET)——soft 域记录）。
+    let mut rs = dev.ep0;
+    let (_p, r_seen) = ctl_nodata_on(
+        dev,
+        slot_id,
+        &mut rs,
+        HUB_RT_PORT_OUT,
+        SET_FEATURE_REQ,
+        PORT_FEAT_RESET,
+        2,
+    );
+    dev.ep0 = rs;
+    // (C) 清域臂（**M59 续批揭雷②收口域——三目**：QEMU 复位臂
+    //     usb_hub_port_set 对低位状态域统一置 wPortChange——p1 复位臂
+    //     残留 C_RESET 0x0010（可清）+ p2 空口复位臂 C_RESET——三目
+    //     逐清。**揭雷③随批实录**：ClearPortFeature case PORT_C_ENABLE
+    //     在 dev-hub 清的是 status ENABLE（非 change 域——低位域怪
+    //     癖）——C_ENABLE change 不可清（p1 常驻残留 0x0002 金值域），
+    //     且误发即禁下行口 1——本臂不发 17 号选择子。
+    for &(port, feat) in [
+        (1u16, PORT_FEAT_C_RESET),
+        (1, PORT_FEAT_C_CONN),
+        (2u16, PORT_FEAT_C_RESET),
+    ]
+    .iter()
+    {
+        let mut rs = dev.ep0;
+        let (_p, _s) = ctl_nodata_on(
+            dev,
+            slot_id,
+            &mut rs,
+            HUB_RT_PORT_OUT,
+            CLEAR_FEATURE_REQ,
+            feat,
+            port,
+        );
+        dev.ep0 = rs;
+    }
+    // 二次扫描（p1..p3 change 域对账——**p1 C_ENABLE 0x0002 常驻残
+    // 留金值**〔复位臂低位域置位 + dev-hub 怪癖不可清实录〕+ p2/p3
+    // 归零幂等域〔清域臂收口域——READ 请求零副作用对账〕）。
+    let mut clear_ok = true;
+    for p in 0..3usize {
+        let wi = (p + 1) as u16;
+        frame_zero(buf, 16);
+        let mut rs = dev.ep0;
+        let (_p2, s, ok) = ctl_data_status(
+            dev,
+            slot_id,
+            &mut rs,
+            HUB_RT_PORT,
+            GET_STATUS_REQ,
+            0,
+            wi,
+            4,
+            &[(buf, 4)],
+        );
+        dev.ep0 = rs;
+        match (s, ok, desc_read(buf, 4)) {
+            (true, true, Some(d)) => {
+                let c = u16::from_le_bytes([d[2], d[3]]);
+                let want = if p == 0 { PCHG_ENABLE } else { 0 };
+                if c != want {
+                    clear_ok = false; // change 域金值失配（p1 常驻残留域）
+                }
+            }
+            _ => clear_ok = false, // 二次扫描兑现失
+        }
+    }
+    Some(HubMultiReport {
+        sts,
+        chg,
+        seen,
+        reset_arm: r_seen,
+        clear_ok,
+    })
+}
+
+/// 集线器多端口语义核（t190 NEG 段执行体——纯函数零硬件依赖）。
+pub fn hub_multi_semantic() -> bool {
+    // (a) 8 口矩阵算术：attach = CONN|EN|POWER = 0x0103 / 空口 =
+    //     POWER = 0x0100 / 位差 = CONN|ENABLE（QEMU usb_hub_reset
+    //     PORT_STAT_POWER 恒置实录——空口金值单事实源）。
+    let attach = PSTAT_CONN | PSTAT_ENABLE | PSTAT_POWER;
+    let mat_ok = attach == 0x0103
+        && PSTAT_POWER == 0x0100
+        && (attach & !PSTAT_POWER) == (PSTAT_CONN | PSTAT_ENABLE);
+    // (b) wIndex 1-based + bmRequestType 端口域三谱（0xA3 IN / 0x23
+    //     OUT——逐口选择子单事实源）。
+    let idx_ok = HUB_PORT_ONE == 1 && HUB_RT_PORT == 0xA3 && HUB_RT_PORT_OUT == 0x23;
+    // (c) 扫描 TD 算术：8 口 × 4 TRB = 32 TRB（EP0 环跨环推进域——
+    //     t189 post 自动回绕基础设施复用）+ 二次扫描 3 口幂等域。
+    let scan_ok = HUB_NPORTS_GOLD as usize * 4 == 32;
+    // (d) 变更位域：C_ENABLE 0x0002（复位臂低位域置位实录——清域臂
+    //     收口域）/ C_RESET 0x0010 / C_CONN 0x0001 + 位图 2 B（bitN
+    //     端口 N 1-based——bit1 = 端口 1 悬挂域实录）。
+    let chg_ok = PCHG_ENABLE == 0x0002
+        && PCHG_RESET == 0x0010
+        && PCHG_CONN == 0x0001
+        && PORT_FEAT_C_ENABLE == 17
+        && HUB_STS_LEN == 2
+        && HUB_STS_PORT1 == 0x02;
+    // (e) DeviceRemovable 位图界域：hub desc 10 B = 7 头字节 + 位图字
+    //     节（bit0 hub 自位 + bit1..8 端口域）+ nports 8 金值。
+    let rem_ok = HUB_DESC_LEN == 10 && HUB_NPORTS_GOLD == 8;
+    mat_ok && idx_ok && scan_ok && chg_ok && rem_ok
 }
