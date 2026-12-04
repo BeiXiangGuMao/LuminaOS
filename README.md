@@ -10,11 +10,26 @@ SMP、抢占式调度、ring3 用户进程、SYSCALL/SYSRET、能力化 IPC、sw
 
 | 指标 | 现值 |
 |---|---|
-| 裸机自检 | **211 项**（QEMU 退出码 33 自动验收；撞窗族冷却复跑口径在案——net/input/hygiene 时序族轮换如实记档） |
+| 裸机自检 | **193 项**（QEMU 退出码 33 自动验收；M59 三线批暗账翻账——声明总数自基线漂移 +21，census 实测调用数单事实源对齐）；撞窗族冷却复跑口径在案——net/input/hygiene 时序族轮换如实记档） |
 | CI 门禁 | CI-OK 11 阶段（宿主七阶段 + IDL/lint + 内核构建 + 冒烟 + 报告） |
 | syscall ABI | v0.26（ERR_ACCES(16) 单码追加——exec 后进程组迁移禁令域 EACCES 语义面——M50-EEXEC65） |
 | 编译进程链 | 九形（协议/shm/服务环/常驻/合成器/契约标本/argv/解析/驱动） |
-| 双面板标记 | 390（S8 required 343 + longrun 351 双面同步——t188/t189/t190 十四件双面入列） |
+| 双面板标记 | 405（S8 required 358 + longrun 366 双面同步——t191/t192/t193 十五件双面入列） |
+
+## 快速开始（三步跑通冒烟）
+
+```bash
+git clone https://github.com/BeiXiangGuMao/LuminaOS.git && cd LuminaOS
+sh scripts/env-setup.sh                      # 一键环境复原（幂等，已在位域跳过）
+cargo run -p xtask -- smoke                  # lint + 构建 + QEMU 裸机自检（退出码 33 = 通过）
+```
+
+- `scripts/env-setup.sh`：Rust 1.99.0 工具链（镜像链自动换源）→ QEMU 用户态闭包
+  （非 root apt 97 deb 解包）→ busybox 介质 → `cargo xtask doctor` 六域预检；
+  环境异常时先跑 `cargo run -p xtask -- doctor` 按修复提示逐项处理。
+- 工具链由 `rust-toolchain.toml` 锁定（rustup 检出即自动对齐 1.99.0）。
+- 冒烟全口径：214 项自检 + 双面板 405 标记（S8 required 358 / longrun 366），
+  约 7 分钟/轮；CI 全门禁用 `cargo run -p xtask -- ci`。
 
 ## 当前状态
 

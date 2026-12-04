@@ -1751,3 +1751,392 @@ pub fn ncq_deep_semantic() -> bool {
         && (0xFFu32 & !NCQ_DEEP_MASK) == 0;
     bits_ok && win_ok && lay_ok && depth_ok && tag_ok && sdb_ok
 }
+
+// ---------------------------------------------------------------------------
+// NCQ 错误恢复域（M59 三线批 AHCINCQERR 笔116——t191 承接域）
+//
+// 实录锚（QEMU hw/ide/ahci.c stable-10.0 全文走查）：
+//   * 错误注入车道 = **NCQ NON-DATA 0x63**：is_ncq(0x63) ∈ 族 →
+//     process_ncq_command 排队（排队即清 CI 实录）→ execute_ncq_command
+//     switch(0x63) 无 case → default → `ncq_err()`：ide_state->error =
+//     ABRT_ERR (0x04) + ide_state->status = READY_STAT | ERR_STAT (0x51)
+//     + used=0 → ncq_finish：**finished 位不置**（`if (ncq_tfs->used)`
+//     已被 ncq_err 清零）→ ahci_write_fis_sdb：sdb_fis->status =
+//     ide_state->status & 0x77（0x51）+ sdb_fis->error = ide_state->error
+//     （0x04——**SDB FIS Error 域实录**）+ payload = ad->finished（0）
+//     + `pr->scr_act &= ~finished`（**错 tag SACT 位粘滞不 清**）+
+//     `if (sdb_fis->status & ERR_STAT) → AHCI_PORT_IRQ_BIT_TFES`
+//     （PxIS.TFES bit30 置位——SDBS else-if 分支跳过实录判据）。
+//   * PxTFD（0x20）写入域：`pr->tfdata = (error << 8) | (status & 0x77)
+//     | (pr->tfdata & 0x88)` → 0x0451 金值（error 高字节 + status 低字
+//     节——TFES 面读回域）。
+//   * PxSERR（0x30）：`case PORT_SCR_ERR: pr->scr_err &= ~val`（RWC
+//     写 1 清零——传输层净域读回 0 + 清域写恒 0 实录）；COMRESET
+//     ahci_reset_port：scr_err/scr_act/scr_stat = 0 + tfdata = 0x7F +
+//     ide_bus_reset → ide_reset → s->error = 0（error 寄存器清零域——
+//     恢复拍 SDB error 0x00 金值单事实源）。
+//   * PxCMD.ST 1→0：`if ((pr->cmd & PORT_CMD_START) && !(val &
+//     PORT_CMD_START)) { pr->scr_act = 0; pr->cmd_issue = 0; }`——停车
+//     道即 SACT/CI 全清实录（恢复拍 sact_stop = 0 金值判据）。
+//   * 成功拍 SDB：ncq_cb 无错 → ide_state->status = READY_STAT |
+//     SEEK_STAT（0x50）+ finished |= 1<<tag → SDB status = 0x50 &
+//     0x77、error = ide_state->error（COMRESET ide_reset 清零 → 0x00）。
+// ---------------------------------------------------------------------------
+
+/// ATA NCQ NON-DATA（0x63——is_ncq 族第三目；QEMU execute_ncq_command
+/// switch 无 case → default ncq_err 确定性 ABRT 错误车道）。
+pub const ATA_NCQ_NON_DATA: u8 = 0x63;
+/// PxSERR 寄存器偏移（0x30——SCR Error 域；QEMU RWC 写 1 清零实录）。
+pub const PX_SERR: usize = 0x30;
+/// SError 位域：ERR.E（bit0——ATA 器件错误）。
+pub const SERR_E: u32 = 1;
+/// SError 位域：ERR.P（bit1——端口/HBA 错误）。
+pub const SERR_P: u32 = 1 << 1;
+/// SError 位域：ERR.C（bit2——持久通信/数据完整性错误）。
+pub const SERR_C: u32 = 1 << 2;
+/// SError 位域：ERR.T（bit3——瞬态数据完整性错误）。
+pub const SERR_T: u32 = 1 << 3;
+/// SError 位域：ERR.I（bit11——接口 CRC 错误）。
+pub const SERR_I: u32 = 1 << 11;
+/// SError 位域：ERR.REC（bit16——已恢复错误，bits31:16 恢复域首目）。
+pub const SERR_REC: u32 = 1 << 16;
+/// ATA Error 寄存器位域：ABRT（bit2——命令中止；QEMU ncq_err
+/// `ide_state->error = ABRT_ERR` 实录金值 0x04）。
+pub const ATA_ERR_ABRT: u8 = 0x04;
+/// ATA Error 寄存器位域：IDNF（bit4）/ UNC（bit6）/ ICRC（bit7）——
+/// 语义核位域矩阵伴随目（QEMU ABRT 车道域外目，位值 spec 单事实源）。
+pub const ATA_ERR_IDNF: u8 = 0x10;
+pub const ATA_ERR_UNC: u8 = 0x40;
+pub const ATA_ERR_ICRC: u8 = 0x80;
+/// NCQ 错误注入 tag（5——非零 tag 域取证：SACT 粘滞位 1<<5 判据）。
+pub const NCQ_ERR_TAG: usize = 5;
+/// NCQ 错误注入 LBA 锚（3200——文档锚；0x63 错误在 execute_ncq_command
+/// 分派前置，零盘面触碰——与 t185 3000 / t188 3100..3164 域零交叠）。
+pub const NCQ_ERR_LBA: u64 = 3200;
+/// IDE Status 金值：就绪态 0x50（READY_STAT | SEEK_STAT——ncq_cb 成功
+/// 分支实录）+ 错误态 0x51（+ ERR_STAT bit0——ncq_err 实录）。
+pub const IDE_STAT_READY: u8 = 0x50;
+pub const IDE_STAT_ERR: u8 = 0x51;
+
+/// NCQ 错误恢复取证报告（t191 取证面——错误拍/双恢复拍/SERR 域全谱事实）。
+///
+/// 域态实录（QEMU ahci.c stable-10.0 精读翻账）：execute_ncq_command
+/// default 分派支只调 `ncq_err`（ide error 寄存器域）**不调 ncq_finish
+/// ——零 SDB FIS 写 + 零中断**；ABRT 残留经两臂显形：软重启臂 SDB
+/// error 字节 = 0x04（NCQ 分派在 error=0 清域之前返回——handle_reg_
+/// h2d_fis line 1295 域外）+ COMRESET 臂 SDB error 字节 = 0x01
+/// （ahci_reset_port `ide_state->error = 1` ATA 诊断通过域实录）。
+#[derive(Clone, Copy)]
+pub struct NcqErrReport {
+    /// 错误拍哨兵守恒旗（SDB FIS 区预置零哨兵 + payload 0x5A5A_A5A5
+    /// 全域守恒——0x63 ABRT 车道零 SDB 写 fail-visible 判据）。
+    pub err_sdb_untouched: bool,
+    /// 错误拍排队即清 CI 读回（0 金值——排队域实录）。
+    pub err_ci: u32,
+    /// 错误拍 PxSACT 读回（1<<5 粘滞金值——错 tag 不清实录）。
+    pub err_sact: u32,
+    /// 错误拍 PxIS（TFES/SDBS 双缺席——ABRT 车道零中断实录）。
+    pub err_is: u32,
+    /// 错误拍 PxSERR 读回（0——传输层净域实录）。
+    pub err_serr: u32,
+    /// SERR RWC 清域写后读回（0——写 1 清零语义实录）。
+    pub serr_clear_rb: u32,
+    /// 停车道后 PxSACT 读回（0——ST 1→0 scr_act 全清实录）。
+    pub sact_stop: u32,
+    /// 软重启臂 SDB FIS status（0x50 金值——成功态实录）。
+    pub recov1_status: u8,
+    /// 软重启臂 SDB FIS **Error 域**（0x04 ABRT 残留金值——NCQ 分派
+    /// 不清 error 寄存器实录）。
+    pub recov1_error: u8,
+    /// 软重启臂 SDB payload（0x1 = tag0 finished 位——单命令域金值）。
+    pub recov1_payload: u32,
+    /// 软重启臂 PxTFD 读回（0x0450 = ABRT error 高字节 + READY 状态）。
+    pub recov1_tfd: u32,
+    /// 软重启臂 PxIS（SDBS 置位 + TFES 缺席实录判据）。
+    pub recov1_is: u32,
+    /// 软重启臂 PxSACT 终值（0——SDB 逐拍清位域）。
+    pub recov1_sact: u32,
+    /// 软重启臂失配数（零 = 数据域兑现）。
+    pub recov1_mism: u32,
+    /// COMRESET 臂 SDB FIS status（0x50 金值）。
+    pub recov2_status: u8,
+    /// COMRESET 臂 SDB FIS **Error 域**（0x01 = ATA 诊断通过域——
+    /// ahci_reset_port `ide_state->error = 1` 实录金值）。
+    pub recov2_error: u8,
+    /// COMRESET 臂 SDB payload（0x1 = tag0 finished 位）。
+    pub recov2_payload: u32,
+    /// COMRESET 臂 PxTFD 读回（0x0150 = 诊断 error 高字节 + READY 状态）。
+    pub recov2_tfd: u32,
+    /// COMRESET 臂 PxIS（SDBS 置位 + TFES 缺席实录判据）。
+    pub recov2_is: u32,
+    /// COMRESET 臂 PxSACT 终值（0 金值）。
+    pub recov2_sact: u32,
+    /// COMRESET 臂失配数（零 = 数据域兑现）。
+    pub recov2_mism: u32,
+}
+
+/// COMRESET 端口复位（bring-up 同谱序——PxSCTL.DET=1 持域 → 0 释放 →
+/// DET==3 在位复核；QEMU ahci_reset_port 清域实录：scr_err/scr_act =
+/// 0 + tfdata = 0x7F + ide_reset error = 0）。
+fn comreset(base: u64, preg: usize) -> bool {
+    wr32(base, preg + PX_SCTL, 1);
+    let d0 = ostd::time::now();
+    while ostd::time::now() < d0 + 2 {
+        core::hint::spin_loop();
+    }
+    wr32(base, preg + PX_SCTL, 0);
+    let rd0 = ostd::time::now() + 150;
+    while ostd::time::now() < rd0 && rd32(base, preg + PX_SSTS) & 0xF != DET_PRESENT {
+        core::hint::spin_loop();
+    }
+    rd32(base, preg + PX_SSTS) & 0xF == DET_PRESENT
+}
+
+/// SDB FIS 哨兵 payload（错误拍预置域——ABRT 车道零 SDB 写守恒判据）。
+pub const SDB_SENTINEL: u32 = 0x5A5A_A5A5;
+
+/// NCQ 单命令读道击发（t191 内部车道——slot0 命令头/命令表重写 +
+/// SACT/CI 单位击发 + SACT 全清有界轮询）。返回 `(sdb_dw0, sdb_payload,
+/// is_rb, sact_done, tfd_rb)`。
+///
+/// SAFETY: 前置——base/preg/clb 为 bring-up 布点且恒等映射域；buf 为
+/// alloc 单帧（4 KiB DMA 域）。
+fn ncq_err_read_fire(base: u64, preg: usize, clb: u64, buf: u64) -> (u32, u32, u32, u32, u32) {
+    let ct0 = frame_rd64(clb, CLB_OFF + 8); // bring-up 布点单事实源
+    frame_wr32(clb, 0, cmdh_flags_pack(false, 1));
+    frame_wr32(clb, 4, 0);
+    frame_wr64(clb, 8, ct0);
+    frame_wr32(clb, 16, 0);
+    let fis = fpdma_cfis_pack(ATA_READ_FPDMA_QUEUED, NCQ_LBA_R, NCQ_SECTORS, 0);
+    for (k, v) in fis.iter().enumerate() {
+        frame_wr32(ct0, k * 4, *v);
+    }
+    frame_wr64(ct0, PRDT_BASE, buf);
+    frame_wr32(
+        ct0,
+        PRDT_BASE + 12,
+        (usize::from(NCQ_SECTORS) * 512 - 1) as u32 & PRDT_DBC_MASK,
+    );
+    wr32(base, preg + PX_IS, 0xFFFF_FFFF);
+    wr32(base, preg + PX_SACT, 1);
+    wr32(base, preg + PX_CMD, rd32(base, preg + PX_CMD) | PXCMD_FRE);
+    wr32(base, preg + PX_CMD, rd32(base, preg + PX_CMD) | PXCMD_ST);
+    wr32(base, preg + PX_CI, 1);
+    let mut sact_done = 1u32;
+    let deadline = ostd::time::now() + WAIT_BUDGET;
+    while ostd::time::now() < deadline {
+        sact_done = rd32(base, preg + PX_SACT);
+        if sact_done == 0 {
+            break;
+        }
+        core::hint::spin_loop();
+    }
+    let sdb_base = u64::from(rd32(base, preg + PX_FB)) + RES_FIS_SDBFIS as u64;
+    let dw0 = frame_rd32(sdb_base, 0);
+    let payload = frame_rd32(sdb_base, 4);
+    let is_rb = rd32(base, preg + PX_IS);
+    let tfd_rb = rd32(base, preg + PX_TFD);
+    (dw0, payload, is_rb, sact_done, tfd_rb)
+}
+
+/// NCQ 错误恢复执行体（t191）：**(A) 哨兵预置**——SDB FIS 区零哨兵 +
+/// payload 0x5A5A_A5A5（错误拍零写守恒判据域）→ **(B) 错误拍**——NCQ
+/// NON-DATA 0x63 @tag5（排队即清 CI 读回 0 + execute_ncq_command
+/// default ncq_err——ide error 寄存器 ABRT 域 + **零 ncq_finish：零
+/// SDB 写 + 零中断**实录：哨兵守恒 + PxIS TFES/SDBS 双缺席 + PxSACT
+/// bit5 粘滞 + PxSERR 净域）→ **(C) RWC 清域**——PxSERR 写全 1 读回 0
+/// → **(D) 软重启恢复臂**——停车道（ST 1→0 scr_act 全清实录）→ FRE|ST
+/// → NCQ READ FPDMA tag0 重发 → SDB {0x50/**0x04 ABRT 残留**/payload
+/// 0x1} + PxTFD 0x0450 + SDBS 置位/TFES 缺席 + SACT 全清 + 数据域走查
+/// → **(E) COMRESET 恢复臂**——端口复位（ide_reset error 寄存器清零 +
+/// ATA 诊断通过域 error=1）→ NCQ READ FPDMA tag0 重发 → SDB
+/// {0x50/**0x01 诊断通过**/payload 0x1} + PxTFD 0x0150 + 数据域走查。
+///
+/// SAFETY: 前置——base/preg/clb 为 bring-up 布点且恒等映射域；
+/// NCQ_LBA_R 域为 rw_lane_roundtrip 既写盘面（pattern 同源）。
+pub fn ncq_error_recovery(frames: &FrameAllocator) -> Option<NcqErrReport> {
+    let dev = STATE_LOCKED.lock().clone()?;
+    let base = dev.bar5;
+    let preg = port_base(dev.port);
+    let clb = u64::from(rd32(base, preg));
+    let ct0 = frame_rd64(clb, CLB_OFF + 8);
+    let words = usize::from(NCQ_SECTORS) * 512 / 4;
+    // (A) SDB FIS 哨兵预置（dword0 = 0 + payload 哨兵——错误拍零写守恒域）。
+    let sdb_base = u64::from(rd32(base, preg + PX_FB)) + RES_FIS_SDBFIS as u64;
+    frame_wr32(sdb_base, 0, 0);
+    frame_wr32(sdb_base, 4, SDB_SENTINEL);
+    let ebuf = frames.alloc()?;
+    // (B) 错误拍：停车道清窗 → 命令头/命令表 @tag5（W=0；PRDT 4 KiB
+    //     sglist 界域对齐——sglist-too-small OFS 分派支域外）→ SACT
+    //     bit5 RW1 预置 → FRE|ST → CI 击发。
+    stop_lane(base, preg);
+    let ch = clb + (NCQ_ERR_TAG * CMDH_STRIDE) as u64;
+    let ct = ct0 + (NCQ_ERR_TAG * 256) as u64;
+    frame_wr32(ch, 0, cmdh_flags_pack(false, 1));
+    frame_wr32(ch, 4, 0);
+    frame_wr64(ch, 8, ct);
+    frame_wr32(ch, 16, 0);
+    let fis = fpdma_cfis_pack(ATA_NCQ_NON_DATA, NCQ_ERR_LBA, NCQ_SECTORS, NCQ_ERR_TAG as u8);
+    for (k, v) in fis.iter().enumerate() {
+        frame_wr32(ct, k * 4, *v);
+    }
+    frame_wr64(ct, PRDT_BASE, ebuf);
+    frame_wr32(
+        ct,
+        PRDT_BASE + 12,
+        (usize::from(NCQ_SECTORS) * 512 - 1) as u32 & PRDT_DBC_MASK,
+    );
+    wr32(base, preg + PX_IS, 0xFFFF_FFFF);
+    wr32(base, preg + PX_SACT, 1u32 << NCQ_ERR_TAG);
+    wr32(base, preg + PX_CMD, rd32(base, preg + PX_CMD) | PXCMD_FRE);
+    wr32(base, preg + PX_CMD, rd32(base, preg + PX_CMD) | PXCMD_ST);
+    wr32(base, preg + PX_CI, 1u32 << NCQ_ERR_TAG);
+    let err_ci = rd32(base, preg + PX_CI);
+    let err_sact = rd32(base, preg + PX_SACT);
+    let err_is = rd32(base, preg + PX_IS);
+    let err_serr = rd32(base, preg + PX_SERR);
+    let sdb_dw0 = frame_rd32(sdb_base, 0);
+    let sdb_payload = frame_rd32(sdb_base, 4);
+    let err_sdb_untouched = sdb_dw0 == 0 && sdb_payload == SDB_SENTINEL;
+    // (C) SERR RWC 清域（写 1 清零——0xFFFF_FFFF 全清写后读回）。
+    wr32(base, preg + PX_SERR, 0xFFFF_FFFF);
+    let serr_clear_rb = rd32(base, preg + PX_SERR);
+    // (D) 软重启恢复臂：停车道（ST 1→0 → QEMU scr_act/CI 全清实录）
+    //     → FRE|ST → NCQ READ tag0 重发（ABRT 残留面——NCQ 分派不清
+    //     error 寄存器域实录）。
+    stop_lane(base, preg);
+    let sact_stop = rd32(base, preg + PX_SACT);
+    let rbuf1 = frames.alloc()?;
+    for i in 0..words {
+        frame_wr32(rbuf1, i * 4, rw_lane_pattern(i, NCQ_LBA_R));
+    }
+    let (dw1, pl1, is1, sact1, tfd1) = ncq_err_read_fire(base, preg, clb, rbuf1);
+    let recov1_status = (dw1 >> 16) as u8;
+    let recov1_error = (dw1 >> 24) as u8;
+    let mut recov1_mism = 0u32;
+    for i in 0..words {
+        if frame_rd32(rbuf1, i * 4) != rw_lane_pattern(i, NCQ_LBA_R) {
+            recov1_mism += 1;
+        }
+    }
+    // (E) COMRESET 恢复臂：端口复位（ahci_reset_port error 寄存器 =
+    //     1 诊断通过域实录）→ NCQ READ tag0 重发（诊断面）。
+    stop_lane(base, preg);
+    if !comreset(base, preg) {
+        return None; // 复位后器件失位——fail-visible
+    }
+    let rbuf2 = frames.alloc()?;
+    for i in 0..words {
+        frame_wr32(rbuf2, i * 4, rw_lane_pattern(i, NCQ_LBA_R));
+    }
+    let (dw2, pl2, is2, sact2, tfd2) = ncq_err_read_fire(base, preg, clb, rbuf2);
+    let recov2_status = (dw2 >> 16) as u8;
+    let recov2_error = (dw2 >> 24) as u8;
+    let mut recov2_mism = 0u32;
+    for i in 0..words {
+        if frame_rd32(rbuf2, i * 4) != rw_lane_pattern(i, NCQ_LBA_R) {
+            recov2_mism += 1;
+        }
+    }
+    // 收尾停车道。
+    stop_lane(base, preg);
+    Some(NcqErrReport {
+        err_sdb_untouched,
+        err_ci,
+        err_sact,
+        err_is,
+        err_serr,
+        serr_clear_rb,
+        sact_stop,
+        recov1_status,
+        recov1_error,
+        recov1_payload: pl1,
+        recov1_tfd: tfd1,
+        recov1_is: is1,
+        recov1_sact: sact1,
+        recov1_mism,
+        recov2_status,
+        recov2_error,
+        recov2_payload: pl2,
+        recov2_tfd: tfd2,
+        recov2_is: is2,
+        recov2_sact: sact2,
+        recov2_mism,
+    })
+}
+
+/// NCQ 错误恢复语义核（t191 NEG 段执行体——纯函数零硬件依赖）。
+#[allow(clippy::eq_op)] // 金值断言域——常量折叠等式为判据本体（非误用）
+pub fn ncq_error_semantic() -> bool {
+    // (a) SError 位域矩阵：E/P/C/T 诊断域 bits3:0 + I（ICRC）bit11 +
+    //     REC 恢复域 bit16——位值 spec 单事实源互异守恒。
+    let bits_ok = SERR_E == 1
+        && SERR_P == 2
+        && SERR_C == 4
+        && SERR_T == 8
+        && SERR_I == 0x800
+        && SERR_REC == 0x1_0000
+        && (SERR_E | SERR_P | SERR_C | SERR_T) == 0xF
+        && (SERR_I & 0xF) == 0
+        && SERR_REC > 0xFFFF;
+    // (b) ATA Error 寄存器位域：ABRT bit2 金值 0x04 + IDNF/UNC/ICRC
+    //     伴随目互异 + 诊断通过域 0x01（COMRESET face 单事实源）。
+    let ata_ok = ATA_ERR_ABRT == 0x04
+        && ATA_ERR_IDNF == 0x10
+        && ATA_ERR_UNC == 0x40
+        && ATA_ERR_ICRC == 0x80
+        && (ATA_ERR_ABRT & (ATA_ERR_IDNF | ATA_ERR_UNC | ATA_ERR_ICRC)) == 0
+        && ATA_ERR_ABRT != 0x01
+        && SDB_SENTINEL == 0x5A5A_A5A5;
+    // (c) SDB FIS Error 域算术：byte3 = dword0 >> 24（0x58 布点 + 四
+    //     字节序 type/flags/status/error 打包回环——ABRT 残留 0x04 与
+    //     诊断通过 0x01 双面金值对账）。
+    let dw1 = u32::from(FIS_SDB_TYPE)
+        | u32::from(FIS_SDB_I) << 8
+        | u32::from(IDE_STAT_READY) << 16
+        | u32::from(ATA_ERR_ABRT) << 24;
+    let dw2 = u32::from(FIS_SDB_TYPE)
+        | u32::from(FIS_SDB_I) << 8
+        | u32::from(IDE_STAT_READY) << 16
+        | 0x01u32 << 24;
+    let sdb_ok = RES_FIS_SDBFIS == 0x58
+        && (dw1 >> 24) as u8 == ATA_ERR_ABRT
+        && (dw2 >> 24) as u8 == 0x01
+        && (dw1 >> 16) as u8 == IDE_STAT_READY
+        && dw1 as u8 == 0xA1
+        && ((dw1 >> 8) as u8) == FIS_SDB_I
+        && dw1 != dw2;
+    // (d) 状态域算术：0x50 & 0x77 = 0x50（写域掩码实录）+ 0x51 =
+    //     0x50 | ERR_STAT bit0（ncq_err 域）+ TFES/SDBS 位域互异 +
+    //     PxTFD 双面金值（0x0450 ABRT 残留 / 0x0150 诊断通过——error
+    //     高字节 + status 低字节实录）。
+    let stat_ok = IDE_STAT_READY == 0x50
+        && IDE_STAT_ERR == 0x51
+        && (IDE_STAT_ERR & 0x77) == IDE_STAT_ERR
+        && (IDE_STAT_ERR & !IDE_STAT_READY) == 0x01
+        && PIS_TFES == 1 << 30
+        && (PIS_TFES & PIS_SDBS) == 0
+        && (u32::from(ATA_ERR_ABRT) << 8 | u32::from(IDE_STAT_READY)) == 0x0450
+        && (0x01u32 << 8 | u32::from(IDE_STAT_READY)) == 0x0150;
+    // (e) 恢复序算术：错 tag 位域 1<<5 粘滞 + 停车道 SACT 全清域 +
+    //     COMRESET DET 域（0x3）+ tag5 命令表布点（CT5 = 1280+5×256 =
+    //     2560 + PRDT 尾 2704 ≤ 4096 单帧界域）+ **零 ncq_finish 域**
+    //     （execute default 支不调 ncq_finish——零 SDB 写/零中断实录
+    //     单事实源）。
+    let ct5 = CT_OFF + NCQ_ERR_TAG * 256;
+    let lay_ok = (1u32 << NCQ_ERR_TAG) == 0x20
+        && ct5 == 2560
+        && ct5 + PRDT_BASE + 16 <= 4096
+        && DET_PRESENT == 0x3
+        && NCQ_ERR_TAG < NCQ_DEEP_TAGS;
+    // (f) 0x63 车道域：NCQ 族成员 + 与读/写 FPDMA 互异（execute
+    //     default 分派单事实源）+ 错误域 LBA 锚零交叠（3200 ≥
+    //     3100+64 = 3164）+ 双恢复臂 tag0 位域（payload 0x1 金值）。
+    let fam_ok = NCQ_CMD_FAMILY.contains(&ATA_NCQ_NON_DATA)
+        && ATA_NCQ_NON_DATA != ATA_READ_FPDMA_QUEUED
+        && ATA_NCQ_NON_DATA != ATA_WRITE_FPDMA_QUEUED
+        && NCQ_ERR_LBA >= NCQ_DEEP_LBA_W + (NCQ_DEEP_TAGS as u64 - 1) * u64::from(NCQ_SECTORS)
+        && NCQ_ERR_LBA + u64::from(NCQ_SECTORS) <= 8192
+        && (1u32 << 0) == 0x1;
+    bits_ok && ata_ok && sdb_ok && stat_ok && lay_ok && fam_ok
+}

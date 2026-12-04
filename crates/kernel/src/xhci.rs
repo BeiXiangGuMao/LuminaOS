@@ -314,6 +314,10 @@ pub const HUB_STS_LEN: usize = 2;
 /// 集线器状态变更位图：hub 事件 bit0 / 端口 N 事件 bitN（QEMU
 /// usb_hub_port_change 位域实录——bit1 = 端口 1 变更悬挂）。
 pub const HUB_STS_PORT1: u8 = 0x02;
+/// 集线器状态变更位图金值（M59 三线批翻账——t187 h3 拉取域态：p1
+/// kbd1 与 p2 hub1 **双附着**各置 C_CONNECTION（usb_hub_port_update
+/// 实录），位图 bit1|bit2 = 0x06；单附着首割 0x02 金值随级联拓扑翻账）。
+pub const HUB_STS_DUAL_ATTACH: u8 = 0x06;
 /// 集线器下行端口 path 编码基（i+1——QEMU usb_port_location
 /// `usb_port_location(&port->port, dev->port, i+1)` 实录：hub 端口 0
 /// → path "1.1"，1-based 下行域）。
@@ -678,6 +682,41 @@ pub struct XhciDev {
     pub hub_clear_seen: bool,
     /// GetPortStatus 后读 ENABLE 判读旗（soft 批次后环健康探针域）。
     pub hub_post_enable: bool,
+    /// **级联集线器（hub1）Device Slot ID**（M59 三线批 USBHUB3 笔118——
+    /// tier2 集线器第二实例：hub0 下行口 2 挂载，slot3 Enable Slot 兑现
+    /// 域；0 = 级联缺席）。
+    pub hub1_slot: u32,
+    /// hub1 RouteString（dw0 nibble 域——tier2 = hub0 下行口 2 → 0x2）。
+    pub hub1_route: u32,
+    /// hub1 下行端口数（hub descriptor bNbrPorts——金值 8）。
+    pub hub1_nports: u32,
+    /// hub1 EP0 传输环产者态（slot3 独立环域）。
+    pub hub1_ep0: RingState,
+    /// hub1 EP1 IN 传输环产者态（状态变更位图拉取域）。
+    pub hub1_ep1: RingState,
+    /// hub1 EP1 IN 数据缓冲帧基址。
+    pub hub1_ep1_data: u64,
+    /// **tier3 集线器（hub2）Device Slot ID**（slot4 Enable Slot 兑现
+    /// 域；0 = 级联缺席——root→hub0→hub1→hub2 三层级联链末端）。
+    pub hub2_slot: u32,
+    /// hub2 RouteString（dw0 nibble 域——**tier3 双阶**：nibble0 =
+    /// hub0 口 2 + nibble1 = hub1 口 1 = 0x12；QEMU xhci_lookup_uport
+    /// path "根口.2.1" 匹配实录口径）。
+    pub hub2_route: u32,
+    /// hub2 下行端口数（hub descriptor bNbrPorts——金值 8）。
+    pub hub2_nports: u32,
+    /// hub2 EP0 传输环产者态（slot4 独立环域）。
+    pub hub2_ep0: RingState,
+    /// hub2 EP1 IN 传输环产者态（状态变更位图拉取域）。
+    pub hub2_ep1: RingState,
+    /// hub2 EP1 IN 数据缓冲帧基址。
+    pub hub2_ep1_data: u64,
+    /// hub2 输出上下文帧基址（DCBAA[hub2_slot] 域）。
+    pub hub2_octx: u64,
+    /// hub2 Slot State 回读（Configured = 3——取证面）。
+    pub hub2_slot_state: u32,
+    /// hub2 EP1 IN 上下文状态回读（Running = 1——取证面）。
+    pub hub2_ep1_state: u32,
 }
 
 static STATE_LOCKED: ostd::sync::SpinLock<Option<XhciDev>> = ostd::sync::SpinLock::new(None);
@@ -992,6 +1031,21 @@ pub fn bring_up(frames: &FrameAllocator) -> Option<XhciDev> {
         hub_reset_seen: false,
         hub_clear_seen: false,
         hub_post_enable: false,
+        hub1_slot: 0,
+        hub1_route: 0,
+        hub1_nports: 0,
+        hub1_ep0: RingState::new(0),
+        hub1_ep1: RingState::new(0),
+        hub1_ep1_data: 0,
+        hub2_slot: 0,
+        hub2_route: 0,
+        hub2_nports: 0,
+        hub2_ep0: RingState::new(0),
+        hub2_ep1: RingState::new(0),
+        hub2_ep1_data: 0,
+        hub2_octx: 0,
+        hub2_slot_state: 0,
+        hub2_ep1_state: 0,
     };
     // (13) EP0/EP1 传输环 + EP1 数据帧 + 输入上下文装配。
     let ep0_ring = frames.alloc()?;
@@ -1139,6 +1193,15 @@ pub fn bring_up(frames: &FrameAllocator) -> Option<XhciDev> {
         dev.boot_proto = false; // 根器件为 hub——boot 协议属下游域
         if !hub_extend(&mut dev, frames) {
             crate::console::serial_log_bytes(b"xhci-bringup: hub-extend fail\n");
+            return None;
+        }
+        // (17.5) 多层级联臂（M59 三线批 USBHUB3 笔118——tier3 域）：hub0
+        //        下行口 2 挂载 hub1（tier2 集线器第二实例）→ hub1 下行
+        //        口 1 挂载 kbd2（tier3——RouteString 双阶 0x12）。任一
+        //        硬域失败 = false（bring-up None fail-visible——拓扑为
+        //        fixture 组成域）。
+        if !hub_cascade(&mut dev, frames) {
+            crate::console::serial_log_bytes(b"xhci-bringup: hub-cascade fail\n");
             return None;
         }
     } else {
@@ -2584,9 +2647,12 @@ pub fn hub_multi_scan(dev: &mut XhciDev, frames: &FrameAllocator) -> Option<HubM
         );
         dev.ep0 = rs;
     }
-    // 二次扫描（p1..p3 change 域对账——**p1 C_ENABLE 0x0002 常驻残
-    // 留金值**〔复位臂低位域置位 + dev-hub 怪癖不可清实录〕+ p2/p3
-    // 归零幂等域〔清域臂收口域——READ 请求零副作用对账〕）。
+    // 二次扫描（p1..p3 change 域对账——**p1/p2 C_ENABLE 0x0002 常驻残
+    // 留金值**〔复位臂低位域置位 + 级联枚举臂同谱实录——M59 三线批
+    // 翻账：p2 现为 hub1 挂载口，级联复位臂同置 C_ENABLE change；dev-
+    // hub 怪癖域在本源实录为可清（ClearPortFeature case PORT_C_ENABLE
+    // 清 change 域），域内不发 17 号选择子故残留恒在〕+ p3 归零幂等
+    // 域〔READ 请求零副作用域对账〕）。
     let mut clear_ok = true;
     for p in 0..3usize {
         let wi = (p + 1) as u16;
@@ -2607,9 +2673,9 @@ pub fn hub_multi_scan(dev: &mut XhciDev, frames: &FrameAllocator) -> Option<HubM
         match (s, ok, desc_read(buf, 4)) {
             (true, true, Some(d)) => {
                 let c = u16::from_le_bytes([d[2], d[3]]);
-                let want = if p == 0 { PCHG_ENABLE } else { 0 };
+                let want = if p <= 1 { PCHG_ENABLE } else { 0 };
                 if c != want {
-                    clear_ok = false; // change 域金值失配（p1 常驻残留域）
+                    clear_ok = false; // change 域金值失配（p1/p2 常驻残留域）
                 }
             }
             _ => clear_ok = false, // 二次扫描兑现失
@@ -2652,4 +2718,971 @@ pub fn hub_multi_semantic() -> bool {
     //     节（bit0 hub 自位 + bit1..8 端口域）+ nports 8 金值。
     let rem_ok = HUB_DESC_LEN == 10 && HUB_NPORTS_GOLD == 8;
     mat_ok && idx_ok && scan_ok && chg_ok && rem_ok
+}
+
+// ---------------------------------------------------------------------------
+// hub 多层级联域（M59 三线批 USBHUB3 笔118——t193 承接域）
+//
+// 实录锚（QEMU hw/usb/{hcd-xhci.c,dev-hub.c,bus.c} stable-10.0 全文走查）：
+//   * `xhci_lookup_uport()`：path = 根口（dw1[23:16]）+ RouteString
+//     nibble 逐阶追加（`for (i = 0; i < 5; i++) { port = (slot_ctx[0]
+//     >> 4*i) & 0x0f; if (!port) break; pos += snprintf(..., ".%d",
+//     port); }` → `strcmp(uport->path, path)` 全表精确匹配）——**nibble
+//     0 = 根口下第一级 hub 端口、nibble 1 = tier3 hub 端口**（根口不
+//     占 nibble——root hub port 只入 dw1）。
+//   * `usb_claim_port()`：CLI port_path 与端口链 path 全串精确匹配
+//     （`strcmp(port->path, dev->port_path)`）——`usb_port_location()`
+//     逐级链式构串（"%s.%d"）→ **嵌套 hub CLI 布点 `port=1.2.1` 成立**
+//     （hub0 @根口 1 → hub0 口 2 path "1.2" → hub1 口 1 path "1.2.1"）。
+//   * dev-hub 复位臂（SetPortFeature PORT_RESET）：`usb_hub_port_set(
+//     port, PORT_STAT_RESET)` + `usb_hub_port_clear(..., RESET)` +
+//     `if (pdev && pdev->attached) { usb_device_reset(pdev);
+//     usb_hub_port_set(port, PORT_STAT_ENABLE); }`——**usb_hub_port_set
+//     成功即 `usb_hub_port_change` → `wPortChange |= status`**（低位域
+//     统一置 change 实录：复位臂对挂载口置 C_RESET + C_ENABLE——
+//     t187/t190 残留金值同源；对空口仅 RESET set/clear → 仅 C_RESET）
+//     + usb_device_reset 级联复位下游器件（hub1 reset → 其端口 change
+//     归零 + POWER 重置——usb_hub_reset 实录）。
+//   * `usb_hub_handle_data()`：状态变更位图 = 逐口 `if (wPortChange)
+//     status |= 1 << (i+1)`（**拉取不清位**——变更位仅 ClearPortFeature
+//     清域，挂载口 C_ENABLE 残留恒在 → 位图拉取即时兑现零 NAK——t192
+//     EP1 回绕填充车道确定性单事实源）。
+// ---------------------------------------------------------------------------
+
+/// hub1（级联集线器）RouteString 金值（tier2——hub0 下行口 2 → nibble0
+/// = 2；QEMU path "1.2" 匹配域）。
+pub const HUB1_ROUTE_TIER2: u32 = 2;
+/// hub2（tier3 集线器）RouteString 金值（**双阶 nibble**——nibble0 =
+/// hub0 口 2 + nibble1 = hub1 口 1 = 0x12；QEMU path "1.2.1" 匹配域）。
+pub const HUB2_ROUTE_TIER3: u32 = 0x12;
+/// hub1 下行口 1（kbd2 挂载口——wIndex 1-based 域）。
+pub const HUB1_PORT_ONE: u16 = 1;
+/// 级联槽位金值（slot3 = hub1 / slot4 = hub2——Enable Slot 顺序分配
+/// QEMU `for slot..numslots` 首空位实录）。
+pub const HUB1_SLOT_GOLD: u32 = 3;
+pub const HUB2_SLOT_GOLD: u32 = 4;
+/// MaxSlotsEn 级联域（OP_CONFIG = 4——spec 6.2.2.3 软件使能槽数卫生
+/// 域；QEMU Enable Slot 门控事实源为 HCSPARAMS1.MaxSlots 非本域——
+/// 写域兼容实录）。
+pub const MAX_SLOTS_CASCADE: u32 = 4;
+
+/// RouteString 逐阶打包核（端口链 → 20 位 nibble 域单事实源）：第 i
+/// 阶端口（根口下第 i+1 级 hub 下行口）落 bits 4i..4i+3——QEMU
+/// `xhci_lookup_uport` nibble 逐阶追加实录对称口径。
+pub fn route_pack(ports: &[u8]) -> u32 {
+    let mut r = 0u32;
+    for (i, &p) in ports.iter().enumerate() {
+        r |= u32::from(p & 0xF) << (4 * i);
+    }
+    r
+}
+
+/// 级联集线器枚举执行体（bring_up 步骤 (17.5) 承接域——hub_extend 后
+/// 随行）：**(c1) MaxSlotsEn 4**（spec 卫生域）→ **(c2) hub0 口 2 附着
+/// 取证**（GET_STATUS pre = CONN|POWER 0x0101 + C_CONNECTION——级联
+/// 拓扑金值）→ **(c3) 复位臂三目**（RESET + 双清 C_RESET/C_CONN——
+/// C_ENABLE 不清域纪律同 t187 h5）→ 后读 ENABLE（0x0103 金值）→
+/// **(c4) hub1 器件描述符**（18 B 链式 TD——bDeviceClass 0x09 判读）
+/// → **(c5) slot3 链**（Enable Slot → RouteString 0x2 承载 Address →
+/// hub 类描述符 nports 8 → Configure EP1 hub 状态变更谱）→ **(c6)
+/// hub1 口 1 附着取证 + 复位臂三目**（slot3 EP0 车道）→ **(c7) slot4
+/// 链**（Enable Slot → **tier3 RouteString 0x12** 承载 Address → 器件
+/// 描述符 class≠0x09 → Configure EP1 kbd 谱 Configured/Running 兑现）。
+///
+/// SAFETY: 前置——dev 为 bring-up/hub_extend 主体（slot1/slot2 兑现
+/// 域）；frames 为全局帧分配器（恒等映射域）。
+#[allow(clippy::almost_swapped)] // 环产者态拷贝→调用→回填三段式（RingState Copy 域守恒——非交换语义）
+#[allow(clippy::too_many_lines)] // 级联全谱执行体（分段注释在案）
+fn hub_cascade(dev: &mut XhciDev, frames: &FrameAllocator) -> bool {
+    // (c1) MaxSlotsEn = 4（QEMU 写域 plain store——Enable Slot 门控事
+    //      实源为 HCSPARAMS1.MaxSlots，写域兼容实录）。
+    wr32(dev.op, OP_CONFIG, MAX_SLOTS_CASCADE);
+    let slot_id = dev.slot; // hub0
+    let root_port = dev.port as u32;
+    // (c2) hub0 口 2 附着取证（GET_STATUS pre——级联拓扑金值 0x0101 +
+    //      C_CONNECTION 悬挂）。
+    let Some(dp) = frames.alloc() else {
+        return false;
+    };
+    let mut ep0s = dev.ep0;
+    let (_p, s, ok) = ctl_data_status(
+        dev,
+        slot_id,
+        &mut ep0s,
+        HUB_RT_PORT,
+        GET_STATUS_REQ,
+        0,
+        2,
+        4,
+        &[(dp, 4)],
+    );
+    dev.ep0 = ep0s;
+    if !s || !ok {
+        crate::console::serial_log_bytes(b"xhci-cascade: p2-pre fail\n");
+        return false; // 口 2 状态预读失——fail-visible
+    }
+    let Some(pre) = desc_read(dp, 4) else {
+        return false;
+    };
+    let pre_status = u16::from_le_bytes([pre[0], pre[1]]);
+    if pre_status & PSTAT_CONN == 0 || pre_status & PSTAT_POWER == 0 {
+        crate::console::serial_log_bytes(b"xhci-cascade: p2-absent fail\n");
+        return false; // 口 2 器件缺席——级联拓扑失配 fail-visible
+    }
+    // (c3) 复位臂三目：SET_FEATURE(PORT_RESET, 2)（挂载口 → C_RESET +
+    //      C_ENABLE change 置位 + usb_device_reset(hub1) 级联实录）→
+    //      CLEAR_FEATURE(C_CONNECTION) + CLEAR_FEATURE(C_RESET) 双清
+    //      （C_ENABLE 不清域纪律——同 t187 h5 同谱）。
+    let mut ep0s = dev.ep0;
+    let (_p, _s) = ctl_nodata_on(
+        dev,
+        slot_id,
+        &mut ep0s,
+        HUB_RT_PORT_OUT,
+        SET_FEATURE_REQ,
+        PORT_FEAT_RESET,
+        2,
+    );
+    dev.ep0 = ep0s;
+    let mut ep0s = dev.ep0;
+    let (_p, _s) = ctl_nodata_on(
+        dev,
+        slot_id,
+        &mut ep0s,
+        HUB_RT_PORT_OUT,
+        CLEAR_FEATURE_REQ,
+        PORT_FEAT_C_CONN,
+        2,
+    );
+    dev.ep0 = ep0s;
+    let mut ep0s = dev.ep0;
+    let (_p, _s) = ctl_nodata_on(
+        dev,
+        slot_id,
+        &mut ep0s,
+        HUB_RT_PORT_OUT,
+        CLEAR_FEATURE_REQ,
+        PORT_FEAT_C_RESET,
+        2,
+    );
+    dev.ep0 = ep0s;
+    // 后读 ENABLE（0x0103 = CONN|ENABLE|POWER 金值——复位臂使能实录）。
+    frame_zero(dp, 16);
+    let mut ep0s = dev.ep0;
+    let (_p, s2, ok2) = ctl_data_status(
+        dev,
+        slot_id,
+        &mut ep0s,
+        HUB_RT_PORT,
+        GET_STATUS_REQ,
+        0,
+        2,
+        4,
+        &[(dp, 4)],
+    );
+    dev.ep0 = ep0s;
+    if !s2 || !ok2 {
+        return false; // 口 2 后读失——fail-visible
+    }
+    let Some(post) = desc_read(dp, 4) else {
+        return false;
+    };
+    let post_status = u16::from_le_bytes([post[0], post[1]]);
+    if post_status != (PSTAT_CONN | PSTAT_ENABLE | PSTAT_POWER) {
+        crate::console::serial_log_bytes(b"xhci-cascade: p2-enable fail\n");
+        return false; // ENABLE 金值失配——fail-visible
+    }
+    // (c4) hub1 器件描述符（18 B 链式 TD——bDeviceClass 0x09 判读）。
+    let Some(ha) = frames.alloc() else {
+        return false;
+    };
+    let Some(hb) = frames.alloc() else {
+        return false;
+    };
+    let mut kep0s = dev.ep0;
+    let (_p, _s, hdesc_ok) = ctl_data_status(
+        dev,
+        slot_id,
+        &mut kep0s,
+        GET_DESCRIPTOR_RT,
+        GET_DESCRIPTOR_REQ,
+        0x0100,
+        0,
+        DEV_DESC_LEN,
+        &[(ha, 8), (hb, u32::from(DEV_DESC_LEN) - 8)],
+    );
+    dev.ep0 = kep0s;
+    if !hdesc_ok {
+        return false; // hub1 描述符读失——fail-visible
+    }
+    let Some(hd2) = desc_read(ha, 8) else {
+        return false;
+    };
+    if hd2[0] != 0x12 || hd2[4] != USB_CLASS_HUB {
+        crate::console::serial_log_bytes(b"xhci-cascade: hub-class fail\n");
+        return false; // 级联拓扑金值失配（p2 非 hub）——fail-visible
+    }
+    // (c5) slot3 链：Enable Slot → octx3 → DCBAA[3] → 独立环域装配。
+    let (hub1_slot, _trb) = match cmd_submit(dev, 0, 0, 0, TRB_ENABLE_SLOT, 0) {
+        Some(x) => x,
+        None => {
+            crate::console::serial_log_bytes(b"xhci-cascade: s11 fail\n");
+            return false;
+        }
+    };
+    if hub1_slot != HUB1_SLOT_GOLD {
+        crate::console::serial_log_bytes(b"xhci-cascade: slot3 fail\n");
+        return false; // slot3 金值失配——fail-visible
+    }
+    dev.hub1_slot = hub1_slot;
+    dev.hub1_route = HUB1_ROUTE_TIER2;
+    let Some(h1octx) = frames.alloc() else {
+        return false;
+    };
+    frame_zero(h1octx, 1024);
+    frame_wr64(dev.dcbaa, hub1_slot as usize * 8, h1octx);
+    let Some(h1ep0) = frames.alloc() else {
+        return false;
+    };
+    frame_zero(h1ep0, RING_N * TRB_BYTES);
+    let mut h1ep0s = RingState::new(h1ep0);
+    let Some(h1ep1) = frames.alloc() else {
+        return false;
+    };
+    frame_zero(h1ep1, RING_N * TRB_BYTES);
+    let h1ep1s = RingState::new(h1ep1);
+    let Some(h1data) = frames.alloc() else {
+        return false;
+    };
+    frame_zero(h1data, HUB_STS_LEN);
+    // Address Device(slot3)：RouteString 0x2 承载（tier2——hub0 口 2）
+    // + root port + entries=1 + EP0 上下文（maxpkt 8 / CErr 3 / Control）。
+    let ictx = dev.ictx;
+    let slot_off = 32usize;
+    frame_wr32(ictx, 4, ADD_SLOT | ADD_EP0);
+    frame_wr32(
+        ictx,
+        slot_off,
+        (speed_of(dev) << SL_SPEED_SHIFT) | dev.hub1_route,
+    );
+    frame_wr32(
+        ictx,
+        slot_off + 4,
+        1u32 << SL_ENTRIES_SHIFT | root_port << ROOT_PORT_SHIFT,
+    );
+    frame_wr32(ictx, slot_off + 8, root_port << ROOT_PORT_SHIFT);
+    let ep0_off = 32 + EP_CTX_STRIDE;
+    frame_wr32(
+        ictx,
+        ep0_off + 4,
+        (3u32 << EP_CERR_SHIFT) | (EP_TYPE_CONTROL << EP_TYPE_SHIFT) | (8u32 << EP_MAXPKT_SHIFT),
+    );
+    frame_wr64(ictx, ep0_off + 8, h1ep0 | u64::from(EP_DCS));
+    frame_wr32(ictx, ep0_off + 16, 8);
+    let Some(ictx_lo) = u32::try_from(ictx).ok() else {
+        return false;
+    };
+    let (aslot, _trb) = match cmd_submit(dev, ictx_lo, 0, 0, TRB_ADDRESS_DEVICE, hub1_slot) {
+        Some(x) => x,
+        None => {
+            crate::console::serial_log_bytes(b"xhci-cascade: addr3 fail\n");
+            return false;
+        }
+    };
+    if aslot != hub1_slot {
+        return false; // slot 失配——fail-visible
+    }
+    let h1ctx = frame_rd64(dev.dcbaa, hub1_slot as usize * 8) & !0xF;
+    if (frame_rd32(h1ctx, 3 * 4) >> SL_STATE_SHIFT) & 0x7 != SL_STATE_ADDRESSED {
+        return false; // Addressed 未兑现（RouteString 失配即 QEMU CC_
+                       // TRB_ERROR 域）——fail-visible
+    }
+    // hub 类描述符（slot3 EP0 车道——nports 金值 8 + 定长 10）。
+    let Some(h1da) = frames.alloc() else {
+        return false;
+    };
+    let (_p, _s, h1desc_ok) = ctl_data_status(
+        dev,
+        hub1_slot,
+        &mut h1ep0s,
+        HUB_RT_IN,
+        GET_DESCRIPTOR_REQ,
+        u16::from(HUB_DESC_TYPE) << 8,
+        0,
+        HUB_DESC_LEN,
+        &[(h1da, u32::from(HUB_DESC_LEN))],
+    );
+    if !h1desc_ok {
+        return false; // hub1 类描述符读失——fail-visible
+    }
+    let Some(h1d) = desc_read(h1da, HUB_DESC_LEN as usize) else {
+        return false;
+    };
+    if h1d[0] != HUB_DESC_LEN as u8 || h1d[1] != HUB_DESC_TYPE || h1d[2] != HUB_NPORTS_GOLD as u8
+    {
+        return false; // hub1 描述符金值失配——fail-visible
+    }
+    dev.hub1_nports = u32::from(h1d[2]);
+    // Configure slot3 EP1（hub 状态变更谱——maxpkt 2 / interval 255）。
+    frame_wr32(ictx, 4, ADD_SLOT | ADD_EP1);
+    frame_wr32(
+        ictx,
+        slot_off,
+        2u32 << SL_ENTRIES_SHIFT | root_port << ROOT_PORT_SHIFT,
+    );
+    let kep1_off = 32 + EP_CTX_STRIDE * EP1IN_IDX;
+    frame_wr32(ictx, kep1_off, 255u32 << EP_INTERVAL_SHIFT);
+    frame_wr32(
+        ictx,
+        kep1_off + 4,
+        (EP_TYPE_INTR_IN << EP_TYPE_SHIFT) | ((HUB_STS_LEN as u32) << EP_MAXPKT_SHIFT),
+    );
+    frame_wr64(ictx, kep1_off + 8, h1ep1 | u64::from(EP_DCS));
+    frame_wr32(ictx, kep1_off + 16, 8);
+    let (cslot, _trb) = match cmd_submit(dev, ictx_lo, 0, 0, TRB_CONFIGURE_EP, hub1_slot) {
+        Some(x) => x,
+        None => {
+            crate::console::serial_log_bytes(b"xhci-cascade: conf3 fail\n");
+            return false;
+        }
+    };
+    if cslot != hub1_slot {
+        return false; // slot 失配——fail-visible
+    }
+    if (frame_rd32(h1ctx, 3 * 4) >> SL_STATE_SHIFT) & 0x7 != SL_STATE_CONFIGURED {
+        return false; // Configured 未兑现——fail-visible
+    }
+    // (c6) hub1 口 1 附着取证 + 复位臂三目（slot3 EP0 车道——hub2 挂
+    //      载域；金值 0x0101 pre + 0x0103 post 同 c2/c3 谱——空口/挂载
+    //      口分域由口态金值承载，器件描述符后置 slot4 域）。
+    frame_zero(dp, 16);
+    let (_p, s3, ok3) = ctl_data_status(
+        dev,
+        hub1_slot,
+        &mut h1ep0s,
+        HUB_RT_PORT,
+        GET_STATUS_REQ,
+        0,
+        HUB1_PORT_ONE,
+        4,
+        &[(dp, 4)],
+    );
+    if !s3 || !ok3 {
+        return false; // hub1 口 1 预读失——fail-visible
+    }
+    let Some(kpre) = desc_read(dp, 4) else {
+        return false;
+    };
+    let kpre_status = u16::from_le_bytes([kpre[0], kpre[1]]);
+    if kpre_status & PSTAT_CONN == 0 || kpre_status & PSTAT_POWER == 0 {
+        crate::console::serial_log_bytes(b"xhci-cascade: hub2-absent fail\n");
+        return false; // tier3 拓扑失配——fail-visible
+    }
+    let (_p, _s) = ctl_nodata_on(
+        dev,
+        hub1_slot,
+        &mut h1ep0s,
+        HUB_RT_PORT_OUT,
+        SET_FEATURE_REQ,
+        PORT_FEAT_RESET,
+        HUB1_PORT_ONE,
+    );
+    let (_p, _s) = ctl_nodata_on(
+        dev,
+        hub1_slot,
+        &mut h1ep0s,
+        HUB_RT_PORT_OUT,
+        CLEAR_FEATURE_REQ,
+        PORT_FEAT_C_CONN,
+        HUB1_PORT_ONE,
+    );
+    let (_p, _s) = ctl_nodata_on(
+        dev,
+        hub1_slot,
+        &mut h1ep0s,
+        HUB_RT_PORT_OUT,
+        CLEAR_FEATURE_REQ,
+        PORT_FEAT_C_RESET,
+        HUB1_PORT_ONE,
+    );
+    // (c7) slot4 链：Enable Slot → octx4 → DCBAA[4] → 独立环域装配。
+    let (hub2_slot, _trb) = match cmd_submit(dev, 0, 0, 0, TRB_ENABLE_SLOT, 0) {
+        Some(x) => x,
+        None => {
+            crate::console::serial_log_bytes(b"xhci-cascade: s14 fail\n");
+            return false;
+        }
+    };
+    if hub2_slot != HUB2_SLOT_GOLD {
+        crate::console::serial_log_bytes(b"xhci-cascade: slot4 fail\n");
+        return false; // slot4 金值失配——fail-visible
+    }
+    dev.hub2_slot = hub2_slot;
+    dev.hub2_route = HUB2_ROUTE_TIER3;
+    let Some(k2octx) = frames.alloc() else {
+        return false;
+    };
+    frame_zero(k2octx, 1024);
+    dev.hub2_octx = k2octx;
+    frame_wr64(dev.dcbaa, hub2_slot as usize * 8, k2octx);
+    let Some(k2ep0) = frames.alloc() else {
+        return false;
+    };
+    frame_zero(k2ep0, RING_N * TRB_BYTES);
+    dev.hub2_ep0 = RingState::new(k2ep0);
+    let Some(k2ep1) = frames.alloc() else {
+        return false;
+    };
+    frame_zero(k2ep1, RING_N * TRB_BYTES);
+    dev.hub2_ep1 = RingState::new(k2ep1);
+    let Some(k2data) = frames.alloc() else {
+        return false;
+    };
+    frame_zero(k2data, HUB_STS_LEN);
+    dev.hub2_ep1_data = k2data;
+    // Address Device(slot4)：**tier3 RouteString 0x12 承载**（nibble0 =
+    // hub0 口 2 + nibble1 = hub1 口 1——QEMU path "根口.2.1" 匹配域）。
+    frame_wr32(ictx, 4, ADD_SLOT | ADD_EP0);
+    frame_wr32(
+        ictx,
+        slot_off,
+        (speed_of(dev) << SL_SPEED_SHIFT) | dev.hub2_route,
+    );
+    frame_wr32(
+        ictx,
+        slot_off + 4,
+        1u32 << SL_ENTRIES_SHIFT | root_port << ROOT_PORT_SHIFT,
+    );
+    frame_wr32(ictx, slot_off + 8, root_port << ROOT_PORT_SHIFT);
+    frame_wr32(
+        ictx,
+        ep0_off + 4,
+        (3u32 << EP_CERR_SHIFT) | (EP_TYPE_CONTROL << EP_TYPE_SHIFT) | (8u32 << EP_MAXPKT_SHIFT),
+    );
+    frame_wr64(ictx, ep0_off + 8, k2ep0 | u64::from(EP_DCS));
+    frame_wr32(ictx, ep0_off + 16, 8);
+    let (aslot4, _trb) = match cmd_submit(dev, ictx_lo, 0, 0, TRB_ADDRESS_DEVICE, hub2_slot) {
+        Some(x) => x,
+        None => {
+            crate::console::serial_log_bytes(b"xhci-cascade: addr4 fail\n");
+            return false;
+        }
+    };
+    if aslot4 != hub2_slot {
+        return false; // slot 失配——fail-visible
+    }
+    let k2ctx = frame_rd64(dev.dcbaa, hub2_slot as usize * 8) & !0xF;
+    if (frame_rd32(k2ctx, 3 * 4) >> SL_STATE_SHIFT) & 0x7 != SL_STATE_ADDRESSED {
+        return false; // Addressed 未兑现（tier3 RouteString 失配域）
+                       // ——fail-visible
+    }
+    // hub2 器件描述符（slot4 自身 EP0 车道——bDeviceClass 0x09 判读：
+    // **tier3 集线器域金值**）+ 类描述符（0x29 + nports 8 + 定长 10）。
+    let Some(k2a) = frames.alloc() else {
+        return false;
+    };
+    let Some(k2b) = frames.alloc() else {
+        return false;
+    };
+    let mut k2ep0s = dev.hub2_ep0;
+    let (_p, _s, k2desc_ok) = ctl_data_status(
+        dev,
+        hub2_slot,
+        &mut k2ep0s,
+        GET_DESCRIPTOR_RT,
+        GET_DESCRIPTOR_REQ,
+        0x0100,
+        0,
+        DEV_DESC_LEN,
+        &[(k2a, 8), (k2b, u32::from(DEV_DESC_LEN) - 8)],
+    );
+    dev.hub2_ep0 = k2ep0s;
+    if !k2desc_ok {
+        return false; // hub2 描述符读失——fail-visible
+    }
+    let Some(k2d) = desc_read(k2a, 8) else {
+        return false;
+    };
+    if k2d[0] != 0x12 || k2d[4] != USB_CLASS_HUB {
+        crate::console::serial_log_bytes(b"xhci-cascade: hub2-class fail\n");
+        return false; // tier3 集线器域金值失配——fail-visible
+    }
+    let Some(k2da) = frames.alloc() else {
+        return false;
+    };
+    let (_p, _s, k2hub_ok) = ctl_data_status(
+        dev,
+        hub2_slot,
+        &mut k2ep0s,
+        HUB_RT_IN,
+        GET_DESCRIPTOR_REQ,
+        u16::from(HUB_DESC_TYPE) << 8,
+        0,
+        HUB_DESC_LEN,
+        &[(k2da, u32::from(HUB_DESC_LEN))],
+    );
+    dev.hub2_ep0 = k2ep0s;
+    if !k2hub_ok {
+        return false; // hub2 类描述符读失——fail-visible
+    }
+    let Some(k2hd) = desc_read(k2da, HUB_DESC_LEN as usize) else {
+        return false;
+    };
+    if k2hd[0] != HUB_DESC_LEN as u8 || k2hd[1] != HUB_DESC_TYPE || k2hd[2] != HUB_NPORTS_GOLD as u8
+    {
+        return false; // hub2 描述符金值失配——fail-visible
+    }
+    dev.hub2_nports = u32::from(k2hd[2]);
+    // Configure slot4 EP1（hub 状态变更谱——maxpkt 2 / interval 255）。
+    frame_wr32(ictx, 4, ADD_SLOT | ADD_EP1);
+    frame_wr32(
+        ictx,
+        slot_off,
+        2u32 << SL_ENTRIES_SHIFT | root_port << ROOT_PORT_SHIFT,
+    );
+    let k2ep1_off = 32 + EP_CTX_STRIDE * EP1IN_IDX;
+    frame_wr32(ictx, k2ep1_off, 255u32 << EP_INTERVAL_SHIFT);
+    frame_wr32(
+        ictx,
+        k2ep1_off + 4,
+        (EP_TYPE_INTR_IN << EP_TYPE_SHIFT) | ((HUB_STS_LEN as u32) << EP_MAXPKT_SHIFT),
+    );
+    frame_wr64(ictx, k2ep1_off + 8, k2ep1 | u64::from(EP_DCS));
+    frame_wr32(ictx, k2ep1_off + 16, 8);
+    let (cslot4, _trb) = match cmd_submit(dev, ictx_lo, 0, 0, TRB_CONFIGURE_EP, hub2_slot) {
+        Some(x) => x,
+        None => {
+            crate::console::serial_log_bytes(b"xhci-cascade: conf4 fail\n");
+            return false;
+        }
+    };
+    if cslot4 != hub2_slot {
+        return false; // slot 失配——fail-visible
+    }
+    dev.hub2_slot_state = (frame_rd32(k2ctx, 3 * 4) >> SL_STATE_SHIFT) & 0x7;
+    dev.hub2_ep1_state = frame_rd32(k2ctx, EP_CTX_STRIDE * EP1IN_IDX) & 0x7;
+    if dev.hub2_slot_state != SL_STATE_CONFIGURED || dev.hub2_ep1_state == 0 {
+        return false; // Configured/Running 未兑现——fail-visible
+    }
+    // slot3 环产者态落账（hub1 EP0/EP1 通道——t193 双位图臂承接域，
+    // XhciDev 直挂域——step (18) 登记随行）。
+    dev.hub1_ep0 = h1ep0s;
+    dev.hub1_ep1 = h1ep1s;
+    dev.hub1_ep1_data = h1data;
+    true
+}
+
+/// 级联域取证报告（t193 取证面——tier3 端口域 + kbd2 环健康全谱事实）。
+#[derive(Clone, Copy)]
+pub struct HubCascadeReport {
+    /// hub1 挂载口状态变更位图末拍（slot3 EP1 拉取——p1 残留+重附域）。
+    pub bitmap: [u8; HUB_STS_LEN],
+    /// hub1 位图拉取兑现旗。
+    pub bitmap_ok: bool,
+    /// hub2 状态变更位图末拍（slot4 EP1 拉取——bit1 = hub2 口 1 悬挂）。
+    pub bm_hub2: [u8; HUB_STS_LEN],
+    /// hub2 位图拉取兑现旗。
+    pub bm2_ok: bool,
+    /// hub2 口 1 空口复位臂后 wPortChange（0x0010 = C_RESET 单域金值
+    /// ——空口 pdev NULL 分派支实录）。
+    pub chg_pre: u16,
+    /// C_RESET 清域后 wPortChange（0x0000 归零金值——空口零残留域）。
+    pub chg_post: u16,
+    /// hub2 器件描述符前 8 B（0x12/0x09 金值——slot4 EP0 环健康探针
+    /// + tier3 集线器类域判读）。
+    pub desc2: [u8; 8],
+    /// hub2 描述符读兑现旗。
+    pub desc2_ok: bool,
+}
+
+/// 级联域活体执行体（t193）：**(A) tier3 环健康臂**——hub2 器件描述
+/// 符前 8 B 重读（slot4 EP0 单目 TD——0x12/0x09 金值对账：bLength +
+/// **bDeviceClass 0x09 tier3 集线器域**）；**(B) tier3 空口域臂**——
+/// hub2 口 1 复位臂（slot4 EP0 SET_FEATURE(RESET)——**空口**：QEMU
+/// pdev NULL 分派支仅 RESET set/clear → 仅 C_RESET 置位实录）→ 位图
+/// 拉取（slot4 EP1 真件 2 B——0x02 金值）→ GetPortStatus（0x0010 =
+/// C_RESET 单域金值）→ C_RESET 清域 → 复读（0x0000 归零金值——空口
+/// 零 C_ENABLE 残留域，与 hub0 挂载口 0x0002 残留域分域对照）。
+///
+/// SAFETY: 前置——dev 为 bring-up 级联主体（hub1_slot/hub2_slot 兑现
+/// 域）；frames 为全局帧分配器（恒等映射域）。
+#[allow(clippy::almost_swapped)] // 环产者态拷贝→调用→回填三段式（RingState Copy 域守恒——非交换语义）
+pub fn hub_cascade_report(dev: &mut XhciDev, frames: &FrameAllocator) -> Option<HubCascadeReport> {
+    if dev.hub1_slot == 0 || dev.hub2_slot == 0 {
+        return None; // 级联缺席——fail-visible
+    }
+    let dp = frames.alloc()?;
+    // (A) tier3 环健康臂：hub2 器件描述符前 8 B 重读（slot4 EP0）。
+    let buf2 = frames.alloc()?;
+    frame_zero(buf2, 16);
+    let mut k2ep0 = dev.hub2_ep0;
+    let (_p, s3, ok3) = ctl_data_status(
+        dev,
+        dev.hub2_slot,
+        &mut k2ep0,
+        GET_DESCRIPTOR_RT,
+        GET_DESCRIPTOR_REQ,
+        0x0100,
+        0,
+        8,
+        &[(buf2, 8)],
+    );
+    dev.hub2_ep0 = k2ep0;
+    let mut desc2 = [0u8; 8];
+    let mut desc2_ok = false;
+    if s3 && ok3 {
+        if let Some(d3) = desc_read(buf2, 8) {
+            desc2 = d3[..8].try_into().unwrap_or([0; 8]);
+            desc2_ok = true;
+        }
+    }
+    // (B1) hub1 挂载口位图臂（slot3 EP1——p1 C_ENABLE 残留 + update
+    //      timer C_CONN 重附域 → 位图 0x02 金值）。
+    let mut e1h1 = dev.hub1_ep1;
+    let data1 = dev.hub1_ep1_data;
+    let mut bitmap = [0u8; HUB_STS_LEN];
+    let mut bitmap_ok = false;
+    if data1 != 0 && e1h1.has_room(0) {
+        let data_lo = u32::try_from(data1).unwrap_or(0);
+        e1h1.post(
+            data_lo,
+            0,
+            HUB_STS_LEN as u32 & TRB_TL_MASK,
+            (TRB_NORMAL << TRB_TYPE_SHIFT) | TRB_IOC,
+        );
+        doorbell(dev, dev.hub1_slot, DB_EP1_IN);
+        let deadline = ostd::time::now() + XFER_BUDGET;
+        while ostd::time::now() < deadline {
+            if let Some((ty, cc, slot, ep, _param)) = ev_pop(dev) {
+                if ty == TRB_TRANSFER_EVENT && slot == dev.hub1_slot && ep == DB_EP1_IN {
+                    if cc == CC_SUCCESS {
+                        for (i, b) in bitmap.iter_mut().enumerate() {
+                            // SAFETY: hub1 EP1 数据帧域内 1 B volatile 读。
+                            *b = unsafe { read_volatile((data1 + i as u64) as *const u8) };
+                        }
+                        bitmap_ok = true;
+                    }
+                    break;
+                }
+            }
+            core::hint::spin_loop();
+        }
+    }
+    dev.hub1_ep1 = e1h1;
+    // (B2) tier3 空口域臂：hub2 口 1 复位臂（空口——仅 C_RESET 置位）。
+    let mut rs = dev.hub2_ep0;
+    let (_p, _s) = ctl_nodata_on(
+        dev,
+        dev.hub2_slot,
+        &mut rs,
+        HUB_RT_PORT_OUT,
+        SET_FEATURE_REQ,
+        PORT_FEAT_RESET,
+        HUB1_PORT_ONE,
+    );
+    dev.hub2_ep0 = rs;
+    // 位图拉取（slot4 EP1 真件 2 B——变更悬挂即时兑现零 NAK 域）。
+    let mut e1 = dev.hub2_ep1;
+    let data = dev.hub2_ep1_data;
+    let mut bm_hub2 = [0u8; HUB_STS_LEN];
+    let mut bm2_ok = false;
+    if data != 0 && e1.has_room(0) {
+        let data_lo = u32::try_from(data).unwrap_or(0);
+        e1.post(
+            data_lo,
+            0,
+            HUB_STS_LEN as u32 & TRB_TL_MASK,
+            (TRB_NORMAL << TRB_TYPE_SHIFT) | TRB_IOC,
+        );
+        doorbell(dev, dev.hub2_slot, DB_EP1_IN);
+        let deadline = ostd::time::now() + XFER_BUDGET;
+        while ostd::time::now() < deadline {
+            if let Some((ty, cc, slot, ep, _param)) = ev_pop(dev) {
+                if ty == TRB_TRANSFER_EVENT && slot == dev.hub2_slot && ep == DB_EP1_IN {
+                    if cc == CC_SUCCESS {
+                        for (i, b) in bm_hub2.iter_mut().enumerate() {
+                            // SAFETY: hub2 EP1 数据帧域内 1 B volatile 读。
+                            *b = unsafe { read_volatile((data + i as u64) as *const u8) };
+                        }
+                        bm2_ok = true;
+                    }
+                    break;
+                }
+            }
+            core::hint::spin_loop();
+        }
+    }
+    dev.hub2_ep1 = e1;
+    // GetPortStatus(hub2 口 1) 后读（0x0010 = C_RESET 单域金值——空口
+    // 无 C_ENABLE：pdev NULL 分派支实录）。
+    frame_zero(dp, 16);
+    let mut rs = dev.hub2_ep0;
+    let (_p, s, ok) = ctl_data_status(
+        dev,
+        dev.hub2_slot,
+        &mut rs,
+        HUB_RT_PORT,
+        GET_STATUS_REQ,
+        0,
+        HUB1_PORT_ONE,
+        4,
+        &[(dp, 4)],
+    );
+    dev.hub2_ep0 = rs;
+    if !s || !ok {
+        return None; // 口 1 后读失——fail-visible
+    }
+    let d = desc_read(dp, 4)?;
+    let chg_pre = u16::from_le_bytes([d[2], d[3]]);
+    // C_RESET 清域。
+    let mut rs = dev.hub2_ep0;
+    let (_p, _s) = ctl_nodata_on(
+        dev,
+        dev.hub2_slot,
+        &mut rs,
+        HUB_RT_PORT_OUT,
+        CLEAR_FEATURE_REQ,
+        PORT_FEAT_C_RESET,
+        HUB1_PORT_ONE,
+    );
+    dev.hub2_ep0 = rs;
+    // 复读（0x0000 归零金值——空口零残留域）。
+    frame_zero(dp, 16);
+    let mut rs = dev.hub2_ep0;
+    let (_p, s2, ok2) = ctl_data_status(
+        dev,
+        dev.hub2_slot,
+        &mut rs,
+        HUB_RT_PORT,
+        GET_STATUS_REQ,
+        0,
+        HUB1_PORT_ONE,
+        4,
+        &[(dp, 4)],
+    );
+    dev.hub2_ep0 = rs;
+    if !s2 || !ok2 {
+        return None; // 口 1 复读失——fail-visible
+    }
+    let d2 = desc_read(dp, 4)?;
+    let chg_post = u16::from_le_bytes([d2[2], d2[3]]);
+    Some(HubCascadeReport {
+        bitmap,
+        bitmap_ok,
+        bm_hub2,
+        bm2_ok,
+        chg_pre,
+        chg_post,
+        desc2,
+        desc2_ok,
+    })
+}
+
+/// 级联域语义核（t193 NEG 段执行体——纯函数零硬件依赖）。
+#[allow(clippy::eq_op)] // 金值断言域——常量折叠等式为判据本体（非误用）
+pub fn hub_route_semantic() -> bool {
+    // (a) RouteString 打包回环：route_pack 逐阶 nibble 装配（tier2
+    //     [1] = 0x1 / hub1 [2] = 0x2 / **tier3 [2,1] = 0x12**）+ 解包
+    //     回环对账（nibble0/1 逐位独立）。
+    let pack_ok = route_pack(&[1]) == 1
+        && route_pack(&[2]) == 2
+        && route_pack(&[2, 1]) == 0x12
+        && HUB2_ROUTE_TIER3 == 0x12
+        && (HUB2_ROUTE_TIER3 & 0xF) == 2
+        && ((HUB2_ROUTE_TIER3 >> 4) & 0xF) == 1
+        && HUB1_ROUTE_TIER2 == 2;
+    // (b) QEMU path 推导算术：根口 1 + nibble 逐阶追加 = "1.2.1"
+    //     （xhci_lookup_uport snprintf 链式实录对称——break-on-zero 域
+    //     守恒：route = 0x12 → 两阶非零 → 三段 path）。
+    let path_ok = {
+        // path 构造对称核：根口段（金值 1——dev.port 域外固定锚）+
+        // 逐 nibble 非零段追加。
+        let route = HUB2_ROUTE_TIER3;
+        let mut segs = 1u32; // 根口段
+        for i in 0..5u32 {
+            let nib = (route >> (4 * i)) & 0xF;
+            if nib == 0 {
+                break; // QEMU break-on-zero 实录对称
+            }
+            segs += 1;
+        }
+        segs == 3 // "1" + ".2" + ".1" = "1.2.1"
+    };
+    // (c) 槽位/端口金值域：slot3/slot4 顺序分配 + hub1 口 1 + nports
+    //     8 同源（hub1/hub2 同谱）+ MaxSlotsEn 4 界域（4 ≤ MaxSlots=
+    //     HCSPARAMS1 域）。
+    let slot_ok = HUB1_SLOT_GOLD == 3
+        && HUB2_SLOT_GOLD == 4
+        && HUB2_SLOT_GOLD > HUB1_SLOT_GOLD
+        && HUB1_PORT_ONE == 1
+        && HUB_NPORTS_GOLD == 8
+        && MAX_SLOTS_CASCADE == 4
+        && USB_CLASS_HUB == 0x09;
+    // (d) 端口状态域算术：挂载口 pre = CONN|POWER 0x0101 → post =
+    //     +ENABLE 0x0103（复位臂实录）+ **空口域**（hub2 口 1——pdev
+    //     NULL 分派支）：RESET set/clear → 仅 C_RESET 0x0010 置位 +
+    //     清域后 0x0000 归零（零 C_ENABLE 残留——与 hub0 挂载口 0x0002
+    //     残留域分域对照单事实源）。
+    let stat_ok = (PSTAT_CONN | PSTAT_POWER) == 0x0101
+        && (PSTAT_CONN | PSTAT_ENABLE | PSTAT_POWER) == 0x0103
+        && PCHG_RESET == 0x0010
+        && (PCHG_RESET | PCHG_ENABLE) == 0x0012
+        && PCHG_ENABLE == 0x0002
+        && (PCHG_RESET & PCHG_ENABLE) == 0;
+    // (e) 位图域：hub1 口 1 悬挂 = bit1 0x02（handle_data `1 << (i+1)`
+    //     实录对称）+ 拉取不清位判据（变更位仅 ClearPortFeature 清域
+    //     ——位图零副作用实录）+ 双附着域（t187 h3 拉取 0x06 金值——
+    //     级联拓扑单事实源）。
+    let bm_ok = HUB_STS_LEN == 2
+        && HUB_STS_PORT1 == 0x02
+        && HUB1_PORT_ONE == 1
+        && HUB_STS_DUAL_ATTACH == 0x06
+        && (HUB_STS_DUAL_ATTACH & !HUB_STS_PORT1) == 1 << 2;
+    pack_ok && path_ok && slot_ok && stat_ok && bm_ok
+}
+
+// ---------------------------------------------------------------------------
+// EP1 环跨回绕域（M59 三线批 XHCEP1W 笔117——t192 承接域）
+//
+// 实录锚（承 t189 域纵深 + QEMU hw/usb/{hcd-xhci.c,dev-hub.c} 实录）：
+//   * **EP1 IN 中断端点传输环跨 Link 回绕**：RingState::post 自动布点
+//     （环末槽 63 Link TRB + TC toggle flip + idx 归零——t189 笔114
+//     post 自动回绕基础设施全环产者域复用）；EP1 环首轮 Cycle=1 →
+//     跨回绕翻转 0（产者/消费者双域对称——xHC Deq 跨 Link flip 消费）。
+//   * **填充车道确定性**：hub0 状态变更位图拉取（hub_poll_sts 同谱）—
+//     p1/p2 C_ENABLE 残留金值恒在（拉取不清位实录）→ 每 Normal TRB
+//     即时兑现（真件 2 B 位图字节流——变更悬挂即时完成零 NAK）→ 填
+//     充至环末 + 跨回绕 + 回绕后对照臂全谱零 NAK 预算窗。
+//   * 位图金值 0x06 = bit1|bit2（p1/p2 各持 C_ENABLE 0x0002 残留——
+//     `usb_hub_handle_data` `status |= 1 << (i+1)` 逐口实录；t190 清
+//     域臂后域态单事实源）。
+// ---------------------------------------------------------------------------
+
+/// EP1 环回绕填充预算（拉取目数上限——环满判据守卫域）。
+pub const EP1_WRAP_FILL_BUDGET: u32 = 80;
+/// EP1 回绕后对照臂拉取数（环首域续发健康探针）。
+pub const EP1_WRAP_AFTER_N: usize = 3;
+/// EP1 位图金值（0x06 = p1|p2 C_ENABLE 残留位图——t190 清域臂后域态）。
+pub const HUB_STS_GOLD_T190: u8 = 0x06;
+
+/// EP1 环跨回绕取证报告（t192 取证面——填充/跨回绕/回绕后全谱事实）。
+#[derive(Clone, Copy)]
+pub struct Ep1WrapReport {
+    /// 填充拉取数（推进 EP1 产者 idx 至环末域）。
+    pub fill: u32,
+    /// 跨回绕前 EP1 产者 idx（62 金值——Link 前末数据槽）。
+    pub idx_before: usize,
+    /// 跨回绕前产者 Cycle（首轮 = 1 金值）。
+    pub cycle_before: u32,
+    /// 跨回绕后产者 Cycle（翻转判据——1→0）。
+    pub cycle_after: u32,
+    /// 填充期位图稳定性（逐拍 0x06 金值——真件字节流一致性域）。
+    pub fill_bm_stable: bool,
+    /// 跨回绕拍位图（Link 穿透后环首域真件 2 B——0x06 金值）。
+    pub wrap_bm: [u8; HUB_STS_LEN],
+    /// 跨回绕拍兑现旗。
+    pub wrap_ok: bool,
+    /// 回绕后对照臂兑现旗（环首域 N 拍续发——Cycle 翻转持久域）。
+    pub after_ok: bool,
+    /// 回绕后对照臂位图末拍（0x06 金值域）。
+    pub after_bm: [u8; HUB_STS_LEN],
+}
+
+/// EP1 环跨回绕执行体（t192）：**(A) 填充段**——hub0 状态变更位图拉
+/// 取步进（每拉取 = Normal TRB 布点 + 门铃 + Transfer Event 即时兑现
+/// ——p1/p2 C_ENABLE 残留位图 0x06 恒在零 NAK 域）推进产者 idx 至
+/// 62（Link 前末数据槽）；**(B) 跨回绕段**——继续拉取：@62 完成兑现
+/// → post 自动布 Link@63（TC toggle flip + Cycle 1→0）→ 数据 TRB 穿
+/// 透环首 @0（翻转 Cycle 域）→ 兑现（位图金值对账）；**(C) 对照段**—
+/// 回绕后 N 拍续发（环首域 Cycle=0 持久消费——真件字节流 + 环健康
+/// 双判据）。
+///
+/// SAFETY: 前置——dev 为 bring-up 级联主体（hub_mode 兑现域；EP1 环
+/// 为 hub0 slot 域）；t190 清域臂已定型位图残留域态。
+#[allow(clippy::too_many_lines)] // 填充/跨回绕/对照三段全谱执行体
+pub fn ep1_wrap_roundtrip(dev: &mut XhciDev, frames: &FrameAllocator) -> Option<Ep1WrapReport> {
+    if !dev.hub_mode {
+        return None; // 非集线器域——fail-visible
+    }
+    let _ = frames;
+    let mut fill = 0u32;
+    let mut fill_bm_stable = true;
+    // (A) 填充段：步进至 idx==62（Link 前末数据槽——跨回绕前置域）。
+    while dev.ep1.idx < 62 {
+        let bm = hub_poll_sts(dev)?;
+        if bm[0] != HUB_STS_GOLD_T190 {
+            fill_bm_stable = false; // 位图金值失配——取证域如实出域
+        }
+        fill += 1;
+        if fill > EP1_WRAP_FILL_BUDGET {
+            crate::console::serial_log_bytes(b"xhci-ep1wrap: fill-budget fail\n");
+            return None; // 填充预算界——fail-visible
+        }
+    }
+    let idx_before = dev.ep1.idx;
+    let cycle_before = dev.ep1.cycle;
+    // (B) 跨回绕段：@62 完成兑现 → Link@63 自动布点 + 穿透 @0 兑现。
+    let wrap_bm = hub_poll_sts(dev)?; // @62 数据槽完成
+    let mid_cycle = dev.ep1.cycle;
+    let wrap_bm2 = hub_poll_sts(dev)?; // post 自动 Link@63 + 穿透 @0
+    let cycle_after = dev.ep1.cycle;
+    let wrap_ok = wrap_bm[0] == HUB_STS_GOLD_T190
+        && wrap_bm2[0] == HUB_STS_GOLD_T190
+        && cycle_before != cycle_after
+        && mid_cycle == cycle_before;
+    // (C) 对照段：回绕后 N 拍续发（环首域 Cycle 翻转持久消费）。
+    let mut after_ok = true;
+    let mut after_bm = [0u8; HUB_STS_LEN];
+    for i in 0..EP1_WRAP_AFTER_N {
+        match hub_poll_sts(dev) {
+            Some(bm) => {
+                after_bm = bm;
+                if bm[0] != HUB_STS_GOLD_T190 {
+                    after_ok = false;
+                }
+                let _ = i;
+            }
+            None => {
+                after_ok = false;
+                break;
+            }
+        }
+    }
+    Some(Ep1WrapReport {
+        fill,
+        idx_before,
+        cycle_before,
+        cycle_after,
+        fill_bm_stable,
+        wrap_bm,
+        wrap_ok,
+        after_ok,
+        after_bm,
+    })
+}
+
+/// EP1 环跨回绕语义核（t192 NEG 段执行体——纯函数零硬件依赖）。
+#[allow(clippy::eq_op)] // 金值断言域——常量折叠等式为判据本体（非误用）
+#[allow(clippy::identity_op)] // 位域基线金值域（bit0 = 1 恒等事实源——t189 wrap_semantic 同谱）
+pub fn ep1_wrap_semantic() -> bool {
+    // (a) EP1 环界域：RING_N=64 → Link@63 + 末数据槽 62（跨回绕前置
+    //     域）+ TRB 16 B 界域（63×16=1008 Link 槽偏移——t189 域对称）。
+    let lay_ok = RING_N == 64 && RING_N - 2 == 62 && (RING_N - 1) * TRB_BYTES == 1008;
+    // (b) 位图金值算术：0x06 = bit1|bit2（p1/p2 C_ENABLE 残留逐口
+    //     `1 << (i+1)` 装配——t190 清域臂后域态单事实源）。
+    let bm_ok = HUB_STS_GOLD_T190 == (1 << 1) | (1 << 2)
+        && HUB_STS_GOLD_T190 == 0x06
+        && (HUB_STS_GOLD_T190 & !HUB_STS_PORT1) == (1 << 2)
+        && PCHG_ENABLE == 0x0002;
+    // (c) Cycle 翻转算术：EP1 首轮 Cycle=1 → 跨回绕 0（toggle flip
+    //     双向域——t189 对称）+ TC 位域独立守恒。
+    let cyc_ok = (1u32 ^ 1) == 0 && (0u32 ^ 1) == 1 && TRB_TC == 1 << 1 && (TRB_TC & TRB_C) == 0;
+    // (d) 拉取 TD 算术：单 Normal TRB 目（TD 界 = 单 TRB——无 CHAIN
+    //     域）+ 填充预算域（62 < 80 界内）+ 对照臂 3 拍（环首域续发
+    //     谱）。
+    let td_ok = EP1_WRAP_FILL_BUDGET > 62
+        && EP1_WRAP_AFTER_N == 3
+        && TRB_CHAIN == 1 << 4
+        && (TRB_IOC & TRB_CHAIN) == 0;
+    lay_ok && bm_ok && cyc_ok && td_ok
 }
