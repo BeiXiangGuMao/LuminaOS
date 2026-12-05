@@ -2995,7 +2995,7 @@ fn hub_cascade(dev: &mut XhciDev, frames: &FrameAllocator) -> bool {
     let h1ctx = frame_rd64(dev.dcbaa, hub1_slot as usize * 8) & !0xF;
     if (frame_rd32(h1ctx, 3 * 4) >> SL_STATE_SHIFT) & 0x7 != SL_STATE_ADDRESSED {
         return false; // Addressed 未兑现（RouteString 失配即 QEMU CC_
-                       // TRB_ERROR 域）——fail-visible
+                      // TRB_ERROR 域）——fail-visible
     }
     // hub 类描述符（slot3 EP0 车道——nports 金值 8 + 定长 10）。
     let Some(h1da) = frames.alloc() else {
@@ -3018,8 +3018,7 @@ fn hub_cascade(dev: &mut XhciDev, frames: &FrameAllocator) -> bool {
     let Some(h1d) = desc_read(h1da, HUB_DESC_LEN as usize) else {
         return false;
     };
-    if h1d[0] != HUB_DESC_LEN as u8 || h1d[1] != HUB_DESC_TYPE || h1d[2] != HUB_NPORTS_GOLD as u8
-    {
+    if h1d[0] != HUB_DESC_LEN as u8 || h1d[1] != HUB_DESC_TYPE || h1d[2] != HUB_NPORTS_GOLD as u8 {
         return false; // hub1 描述符金值失配——fail-visible
     }
     dev.hub1_nports = u32::from(h1d[2]);
@@ -3174,7 +3173,7 @@ fn hub_cascade(dev: &mut XhciDev, frames: &FrameAllocator) -> bool {
     let k2ctx = frame_rd64(dev.dcbaa, hub2_slot as usize * 8) & !0xF;
     if (frame_rd32(k2ctx, 3 * 4) >> SL_STATE_SHIFT) & 0x7 != SL_STATE_ADDRESSED {
         return false; // Addressed 未兑现（tier3 RouteString 失配域）
-                       // ——fail-visible
+                      // ——fail-visible
     }
     // hub2 器件描述符（slot4 自身 EP0 车道——bDeviceClass 0x09 判读：
     // **tier3 集线器域金值**）+ 类描述符（0x29 + nports 8 + 定长 10）。

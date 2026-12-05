@@ -1976,7 +1976,12 @@ pub fn ncq_error_recovery(frames: &FrameAllocator) -> Option<NcqErrReport> {
     frame_wr32(ch, 4, 0);
     frame_wr64(ch, 8, ct);
     frame_wr32(ch, 16, 0);
-    let fis = fpdma_cfis_pack(ATA_NCQ_NON_DATA, NCQ_ERR_LBA, NCQ_SECTORS, NCQ_ERR_TAG as u8);
+    let fis = fpdma_cfis_pack(
+        ATA_NCQ_NON_DATA,
+        NCQ_ERR_LBA,
+        NCQ_SECTORS,
+        NCQ_ERR_TAG as u8,
+    );
     for (k, v) in fis.iter().enumerate() {
         frame_wr32(ct, k * 4, *v);
     }

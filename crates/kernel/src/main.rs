@@ -11132,11 +11132,7 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
         let all_seen = seen.iter().all(|&s| s);
         let attach = xhci::PSTAT_CONN | xhci::PSTAT_ENABLE | xhci::PSTAT_POWER;
         let empty_ok = sts[2..].iter().all(|&s| s == xhci::PSTAT_POWER);
-        let scan_ok = rep.is_some()
-            && all_seen
-            && sts[0] == attach
-            && sts[1] == attach
-            && empty_ok;
+        let scan_ok = rep.is_some() && all_seen && sts[0] == attach && sts[1] == attach && empty_ok;
         ok &= scan_ok;
         let _ = writeln!(
             log,
@@ -11191,7 +11187,29 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
         // (a) ERR 段：错误拍全谱金值域（0x63 ABRT 车道——零 SDB 写 +
         //     零中断 + SACT 粘滞 + 排队即清 CI）。
         let rep = vmm::global_frames().and_then(ahci::ncq_error_recovery);
-        let (untouched, err_ci, err_sact, err_is, err_serr, serr_clear_rb, sact_stop, r1st, r1er, r1pl, r1tfd, r1is, r1sact, r1mism, r2st, r2er, r2pl, r2tfd, r2is, r2sact, r2mism) = rep
+        let (
+            untouched,
+            err_ci,
+            err_sact,
+            err_is,
+            err_serr,
+            serr_clear_rb,
+            sact_stop,
+            r1st,
+            r1er,
+            r1pl,
+            r1tfd,
+            r1is,
+            r1sact,
+            r1mism,
+            r2st,
+            r2er,
+            r2pl,
+            r2tfd,
+            r2is,
+            r2sact,
+            r2mism,
+        ) = rep
             .map(|r| {
                 (
                     r.err_sdb_untouched,
@@ -11217,7 +11235,9 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
                     r.recov2_mism,
                 )
             })
-            .unwrap_or((false, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
+            .unwrap_or((
+                false, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            ));
         let err_ok = rep.is_some()
             && untouched
             && err_ci == 0
@@ -11283,7 +11303,6 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
     };
     report(&mut log, t191, "ahci-ncq-err");
 
-
     // t192) xHCI EP1 环跨回绕活体（M59 三线批 XHCEP1W 笔117——②挂账
     //       兑现）：**(A) 填充段**——hub0 状态变更位图拉取步进（每拉
     //       取 = Normal TRB 布点 + 门铃 + Transfer Event 即时兑现——
@@ -11302,7 +11321,17 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
             xhci::put_dev(&d); // 副本环状态推进落账（M59 续批揭雷④收口）
             r
         });
-        let (fill, idx_before, cycle_before, cycle_after, fill_bm_stable, wrap_bm, wrap_ok, after_ok, after_bm) = rep
+        let (
+            fill,
+            idx_before,
+            cycle_before,
+            cycle_after,
+            fill_bm_stable,
+            wrap_bm,
+            wrap_ok,
+            after_ok,
+            after_bm,
+        ) = rep
             .map(|r| {
                 (
                     r.fill,
@@ -11373,17 +11402,18 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
         let mut ok = true;
         let face = xhci::found_dev();
         let cascade_ok = face.is_some()
-            && face.map(|d| {
-                d.hub1_slot == xhci::HUB1_SLOT_GOLD
-                    && d.hub1_route == xhci::HUB1_ROUTE_TIER2
-                    && d.hub1_nports == xhci::HUB_NPORTS_GOLD
-                    && d.hub2_slot == xhci::HUB2_SLOT_GOLD
-                    && d.hub2_route == xhci::HUB2_ROUTE_TIER3
-                    && d.hub2_nports == xhci::HUB_NPORTS_GOLD
-                    && d.hub2_slot_state == xhci::SL_STATE_CONFIGURED
-                    && d.hub2_ep1_state == 1
-            })
-            .unwrap_or(false);
+            && face
+                .map(|d| {
+                    d.hub1_slot == xhci::HUB1_SLOT_GOLD
+                        && d.hub1_route == xhci::HUB1_ROUTE_TIER2
+                        && d.hub1_nports == xhci::HUB_NPORTS_GOLD
+                        && d.hub2_slot == xhci::HUB2_SLOT_GOLD
+                        && d.hub2_route == xhci::HUB2_ROUTE_TIER3
+                        && d.hub2_nports == xhci::HUB_NPORTS_GOLD
+                        && d.hub2_slot_state == xhci::SL_STATE_CONFIGURED
+                        && d.hub2_ep1_state == 1
+                })
+                .unwrap_or(false);
         ok &= cascade_ok;
         let (h1s, h1r, k2s, k2r, k2np, k2ss, k2e1) = face
             .map(|d| {

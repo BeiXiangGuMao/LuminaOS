@@ -2480,6 +2480,310 @@ fn summarize(results: &[StageResult]) -> String {
     )
 }
 
+/// M59 定版轮（编译可用镜像批次）：仓库根推导——由 CARGO_MANIFEST_DIR
+/// 相对回溯（<root>/tools/xtask → <root>），任意克隆位置可用。
+fn image_repo_root() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+}
+
+/// M59 定版轮（编译可用镜像批次）：产物根推导——LUMINA_BUILD_DIR 显式
+/// 覆盖位 > 克隆位置同级 lumina-build（与 .cargo/config.toml 相对
+/// target-dir 同域：产物与源码树分离纪律）。
+fn image_build_root() -> String {
+    if let Ok(v) = std::env::var("LUMINA_BUILD_DIR") {
+        if !v.trim().is_empty() {
+            return v;
+        }
+    }
+    image_repo_root()
+        .parent()
+        .map(|p| format!("{}/lumina-build", p.display()))
+        .unwrap_or_else(|| "/tmp/lumina-build".to_string())
+}
+
+/// workspace 版本号扫描（[workspace.package] version——image 产物命名域）。
+fn workspace_version() -> String {
+    let path = image_repo_root().join("Cargo.toml");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return "dev".to_string();
+    };
+    let mut in_pkg = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            in_pkg = trimmed == "[workspace.package]";
+            continue;
+        }
+        if !in_pkg {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("version = \"") {
+            if let Some(v) = rest.split('"').next() {
+                return v.to_string();
+            }
+        }
+    }
+    "dev".to_string()
+}
+
+/// run-qemu.sh 模板（系统 QEMU 即起——设备拓扑与 S8 冒烟同谱：双 IDE 盘、
+/// ich9-ahci 试验盘、virtio-net/e1000 双网卡、nec-usb-xhci 三级集线器链、
+/// usb-kbd；multiboot module 四件 initrd 逗号序同谱）。
+fn run_qemu_script() -> String {
+    r#"#!/bin/sh
+# Lumina OS 可执行镜像启动脚本（随 image 包发布）
+# 用法：sh run-qemu.sh [额外 qemu 参数]
+#   显示窗：默认 -display sdl；无 X 环境用 LUMINA_DISPLAY=none sh run-qemu.sh
+#   QEMU  ：默认取 PATH 中 qemu-system-x86_64；自备构建用 LUMINA_QEMU=... 指定
+#   控制台：串口即控制台（前台 stdio）；退出 = 关窗口或 Ctrl-C。
+set -eu
+cd "$(dirname "$0")"
+QEMU="${LUMINA_QEMU:-qemu-system-x86_64}"
+DISPLAY_MODE="${LUMINA_DISPLAY:-sdl}"
+
+# 首跑即建盘面（与 CI 冒烟同谱：LFS1 数据盘 1 MiB + swap 盘 1 MiB + AHCI 试验盘 4 MiB）
+mkdir -p runtime
+[ -s runtime/disk.img ] || dd if=/dev/zero of=runtime/disk.img bs=1M count=1
+[ -s runtime/swap.img ] || dd if=/dev/zero of=runtime/swap.img bs=1M count=1
+[ -s runtime/sata.img ] || dd if=/dev/zero of=runtime/sata.img bs=1M count=4
+
+exec "$QEMU" \
+  -kernel lumina-kernel.bin \
+  -initrd "initrd/busybox,initrd/busybox-dynamic,initrd/ld-musl-x86_64.so.1,initrd/DejaVuSansMono.ttf" \
+  -drive file=runtime/disk.img,format=raw,if=ide,index=1,media=disk \
+  -drive file=runtime/swap.img,format=raw,if=ide,index=2,media=disk \
+  -device ich9-ahci,id=ahci0 \
+  -drive file=runtime/sata.img,format=raw,if=none,id=drvsata,media=disk \
+  -device ide-hd,drive=drvsata,bus=ahci0.0,cyls=8192,heads=1,secs=1 \
+  -m 256M \
+  -cpu qemu64,+tsc-deadline \
+  -smp 2 \
+  -no-reboot \
+  -serial stdio \
+  -display "$DISPLAY_MODE" \
+  -device virtio-net-pci,netdev=n0,disable-legacy=on -netdev user,id=n0 \
+  -device e1000,netdev=n1,mac=52:54:00:ab:cd:e1 -netdev user,id=n1 \
+  -device nec-usb-xhci,id=xhci0 \
+  -device usb-hub,id=hub0 \
+  -device usb-kbd,port=1.1 \
+  -device usb-hub,id=hub1,port=1.2 \
+  -device usb-hub,id=hub2,port=1.2.1 \
+  "$@"
+"#
+    .to_string()
+}
+
+/// image 包 README 模板（使用说明 + 验收口径如实标注）。
+fn image_readme(ver: &str) -> String {
+    format!(
+        r#"Lumina OS（曜光系统）可执行镜像包 v{ver}
+=============================================
+
+内容
+  lumina-kernel.bin   multiboot1 内核映像（objcopy -O binary，32 位可装载）
+  initrd/             multiboot module 四件（busybox 静态、busybox-dynamic、
+                      ld-musl-x86_64.so.1、DejaVuSansMono.ttf——与 CI 冒烟同谱）
+  run-qemu.sh         一键启动脚本
+  SHA256SUMS          内核映像与四件介质校验
+
+系统依赖
+  qemu-system-x86_64（建议 >= 6.0）；图形窗需 X/SDL。无显示环境：
+      LUMINA_DISPLAY=none sh run-qemu.sh
+  自备 QEMU 构建：
+      LUMINA_QEMU=/path/to/qemu-system-x86_64 sh run-qemu.sh
+
+启动
+  sh run-qemu.sh
+  预期：串口（前台 stdio）先后出现内核引导横幅与桌面链日志，进入 ash
+  交互 shell——串口即是控制台；图形窗为 1080p 显示面（waycomp 合成器）。
+
+盘面说明
+  与 CI 冒烟同谱：双 IDE 盘 + ich9-ahci 试验盘 + virtio-net/e1000 双网卡
+  （独立 slirp 网段）+ nec-usb-xhci（usb-kbd 挂三级集线器链）。盘面文件
+  首跑自动创建于 runtime/，删除即重置。
+
+验收口径（如实标注）
+  本包为 QEMU 验收面产物——全部验证在 QEMU 真件模拟层完成；物理真机
+  启动与真机窗口批次注入域尚未开验（见仓库 README 挂账区）。
+"#
+    )
+}
+
+/// M59 定版轮（编译可用镜像批次）：`xtask image` 执行体——内核构建（缺位
+/// 时按 S7 同谱补跑）→ objcopy 裸映像 → staging（kernel.bin + initrd 四件
+/// + run-qemu.sh + README.txt）→ SHA256SUMS → tar.gz 归档。
+fn run_image() -> bool {
+    let t0 = Instant::now();
+    println!("Lumina OS xtask image —— 编译可用镜像一键打包");
+    let build = image_build_root();
+    let repo = image_repo_root();
+    let elf = format!("{build}/target/x86_64-unknown-none/release/lumina-kernel");
+    // ① 内核 ELF：缺位则按 S7 同谱构建。
+    if !std::path::Path::new(&elf).is_file() {
+        println!("[image] 内核 ELF 缺位——按 S7 同谱构建：cargo build -p lumina-kernel --features boot --release --target x86_64-unknown-none");
+        let code = run_logged(
+            "image-build",
+            "cargo",
+            &[
+                "build",
+                "-p",
+                "lumina-kernel",
+                "--features",
+                "boot",
+                "--release",
+                "--target",
+                "x86_64-unknown-none",
+            ],
+        );
+        if code != Some(0) {
+            eprintln!("[FAIL] image：内核构建失败，详见 logs/image-build.log");
+            return false;
+        }
+    }
+    // ② 真件介质在位检查（busybox 静态 + musl 双件 + 矢量字体——fail-visible）。
+    let busybox = format!("{build}/runtime/busybox/busybox");
+    let media: [(&str, std::path::PathBuf); 4] = [
+        ("busybox", std::path::PathBuf::from(busybox.as_str())),
+        (
+            "busybox-dynamic",
+            repo.join("artifacts/musl/busybox-dynamic"),
+        ),
+        (
+            "ld-musl-x86_64.so.1",
+            repo.join("artifacts/musl/ld-musl-x86_64.so.1"),
+        ),
+        (
+            "DejaVuSansMono.ttf",
+            repo.join("artifacts/fonts/DejaVuSansMono.ttf"),
+        ),
+    ];
+    for (name, path) in &media {
+        let ok = path.metadata().map(|m| m.len() > 0).unwrap_or(false);
+        if !ok {
+            eprintln!(
+                "[FAIL] image：真件介质缺位：{name}：{}（busybox 一次性获取：sh scripts/busybox-fetch.sh；其余在库 artifacts）",
+                path.display()
+            );
+            return false;
+        }
+        println!("[image] 真件介质在位：{name}");
+    }
+    // ③ objcopy 产出 32 位可装载裸映像（multiboot1 契约，S8 同谱）。
+    let bin = format!("{elf}.bin");
+    let code = run_logged(
+        "image-pack",
+        "objcopy",
+        &["-O", "binary", elf.as_str(), bin.as_str()],
+    );
+    if code != Some(0) {
+        eprintln!("[FAIL] image：objcopy 产出映像失败，详见 logs/image-pack.log");
+        return false;
+    }
+    // ④ staging：kernel.bin + initrd 四件 + run-qemu.sh + README.txt。
+    let ver = workspace_version();
+    let art_dir = format!("{build}/artifacts/image");
+    let out = format!("{art_dir}/lumina-os-image-v{ver}");
+    let _ = std::fs::remove_dir_all(&out);
+    let initrd = format!("{out}/initrd");
+    if std::fs::create_dir_all(&initrd).is_err() {
+        eprintln!("[FAIL] image：staging 目录创建失败：{initrd}");
+        return false;
+    }
+    let copies: [(&std::path::Path, String); 5] = [
+        (
+            std::path::Path::new(bin.as_str()),
+            format!("{out}/lumina-kernel.bin"),
+        ),
+        (
+            std::path::Path::new(busybox.as_str()),
+            format!("{initrd}/busybox"),
+        ),
+        (media[1].1.as_path(), format!("{initrd}/busybox-dynamic")),
+        (
+            media[2].1.as_path(),
+            format!("{initrd}/ld-musl-x86_64.so.1"),
+        ),
+        (media[3].1.as_path(), format!("{initrd}/DejaVuSansMono.ttf")),
+    ];
+    for (src, dst) in &copies {
+        if let Err(e) = std::fs::copy(src, dst) {
+            eprintln!("[FAIL] image：介质复制失败：{} → {dst}：{e}", src.display());
+            return false;
+        }
+    }
+    if std::fs::write(format!("{out}/run-qemu.sh"), run_qemu_script()).is_err() {
+        eprintln!("[FAIL] image：run-qemu.sh 写入失败");
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = std::fs::set_permissions(
+            format!("{out}/run-qemu.sh"),
+            std::fs::Permissions::from_mode(0o755),
+        );
+    }
+    if std::fs::write(format!("{out}/README.txt"), image_readme(&ver)).is_err() {
+        eprintln!("[FAIL] image：README.txt 写入失败");
+        return false;
+    }
+    // ⑤ SHA256SUMS（内核映像 + initrd 四件）。
+    let mut sum_cmd = std::process::Command::new("sha256sum");
+    sum_cmd
+        .arg("lumina-kernel.bin")
+        .arg("initrd/busybox")
+        .arg("initrd/busybox-dynamic")
+        .arg("initrd/ld-musl-x86_64.so.1")
+        .arg("initrd/DejaVuSansMono.ttf")
+        .current_dir(&out);
+    match sum_cmd.output() {
+        Ok(o) if o.status.success() => {
+            if std::fs::write(format!("{out}/SHA256SUMS"), &o.stdout).is_err() {
+                eprintln!("[FAIL] image：SHA256SUMS 写入失败");
+                return false;
+            }
+        }
+        Ok(o) => {
+            eprintln!(
+                "[FAIL] image：sha256sum 失败：{}",
+                String::from_utf8_lossy(&o.stderr).trim()
+            );
+            return false;
+        }
+        Err(e) => {
+            eprintln!("[FAIL] image：sha256sum 调用失败：{e}");
+            return false;
+        }
+    }
+    // ⑥ tar.gz 归档（Release 第五资产位）。
+    let tar_path = format!("{art_dir}/../lumina-os-image-v{ver}.tar.gz");
+    let dir_name = format!("lumina-os-image-v{ver}");
+    let code = run_logged(
+        "image-pack",
+        "tar",
+        &[
+            "-czf",
+            tar_path.as_str(),
+            "-C",
+            art_dir.as_str(),
+            dir_name.as_str(),
+        ],
+    );
+    if code != Some(0) {
+        eprintln!("[FAIL] image：tar.gz 归档失败，详见 logs/image-pack.log");
+        return false;
+    }
+    // ⑦ 产物清单。
+    println!("[image] 镜像包：{tar_path}");
+    println!("[image] 启动：解包后 sh run-qemu.sh（无显示环境 LUMINA_DISPLAY=none）");
+    println!("[PASS] image ({} ms)", t0.elapsed().as_millis());
+    true
+}
+
 fn main() -> ExitCode {
     let cmd = std::env::args().nth(1).unwrap_or_else(|| "ci".into());
     match cmd.as_str() {
@@ -2625,8 +2929,17 @@ fn main() -> ExitCode {
             }
         }
         "doctor" => {
-            println!("Lumina OS xtask doctor —— 开发环境预检（工具链/QEMU/介质六域体检 + 修复提示）");
+            println!(
+                "Lumina OS xtask doctor —— 开发环境预检（工具链/QEMU/介质六域体检 + 修复提示）"
+            );
             if doctor_inner() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }
+        "image" => {
+            if run_image() {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::FAILURE
@@ -2634,7 +2947,7 @@ fn main() -> ExitCode {
         }
         other => {
             eprintln!(
-                "未知子命令：{other}；可用：ci | smoke | check | test | report | lint | idl-gen | idl-check | longrun | doctor"
+                "未知子命令：{other}；可用：ci | smoke | check | test | report | lint | idl-gen | idl-check | longrun | doctor | image"
             );
             ExitCode::FAILURE
         }

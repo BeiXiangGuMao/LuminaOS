@@ -9,6 +9,8 @@
 - **暗账翻账**：声明自检总数对账——census 单事实源实测 report() 调用数 = **193**（基线声明 211 与实测 190 漂移 +21——M59 末态 CI 报告 S8-smoke FAIL 实录随批对账），SELFTEST_TOTAL/EXPECTED 钉回 **193/193** 真值域 + README 指标行同步。
 - 双面板 390→**405**（S8 required 343→**358** + longrun 351→**366**——十五件双面入列）+ ABI v0.26 维持 + QEMU 拓扑面 hub1@1.2 + hub2@1.2.1 随行（嵌套 hub CLI 实证）。
 - 冒烟实录：t191/t192/t193 三件多轮全绿落账（run13/17/22/23 复现）+ 残窗族轮换记档（net/input/hygiene/waycomp/producer 时序域——撞窗不改码纪律既录，最优 191/193）+ 环境 rebuild 链实录（rustup 镜像 504 揭雷换源 + apt 闭包 97 deb + busybox 1,025,960 B）。
+- **定版轮（M59 收尾）**：workspace 升版 0.45.0→**0.46.0**（Cargo.lock 随行）+ tag v0.46.0 + GitHub Release 五资产（src/artifacts/RELEASE_NOTES/SHA256SUMS + 新增编译可用镜像包 lumina-os-image-v0.46.0.tar.gz）。**编译可用镜像批次**：`cargo xtask image` 子命令——内核构建（缺位按 S7 同谱补跑）→ objcopy multiboot1 裸映像 → initrd 四件介质 + run-qemu.sh（系统 QEMU 即起，设备拓扑与 S8 冒烟同谱：双 IDE 盘 + AHCI 试验盘 + 双网卡 + xHCI 三级集线器链）→ SHA256SUMS → tar.gz；路径按仓库根相对推导（任意克隆位置可用，LUMINA_BUILD_DIR 覆盖位）。README 重写（去 AI 腔：短句直述 + 功能状态表 + 编译可用镜像节 + 挂账节 + 事实位 193/193 对齐——214 项漂移旧数清除）。DX 修复随行：env-setup.sh/rebuild-qemu-user.sh 产物区路径相对化（克隆位置同级 lumina-build，LUMINA_BUILD_ROOT 覆盖位保留）+ apt 源引导 Debian 域过滤（第三方源非根闭包缺钥阻断实录翻账）+ .cargo target-dir 相对化 + env-setup 用法勘正（sh→bash——BASH_SOURCE 依赖实录）+ fmt 收编随行（M59 批次 S1 欠账清偿——三文件 84 行纯格式化零语义变更）。定版树冒烟 193/193 收口（run16 串口实录——16 轮冷却复跑全谱在档 + ci 宿主七阶段 S1-S7 三轮全绿）。
+- **挂账随行**：真机窗口批次注入域（真机三实测 R1/R2/R3 + R1′ level+low 口径复评 + GPU ICD 实装——真机窗口批次击发与数值随实测回填）+ TCP 服务化车道续域（多连接并发——连接表 8 槽定容扩容与并发会话调度；零窗探测——ZWP/persist 计时器；被动关闭 CLOSE_WAIT/LAST_ACK 收尾）+ xtask 冒烟/CI 路径常量去硬编码（image 子命令已相对化先行）。
 
 ## v0.45.0（M53——e1000↔pulse ConnTable 连接表驱动纵深 + 状态族 activated/tiled 枚举域扩展轮）
 

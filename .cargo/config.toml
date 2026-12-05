@@ -1,7 +1,7 @@
-# 编译产物与源码分离：target 目录指向源码树之外（用户要求：编译文件和源文件分类）。
-# 源码树 lumina-os/ 内永不出现 target/；产物与日志统一落在 /home/z/my-project/lumina-build/。
+# 编译产物与源码分离：target 目录指向源码树之外（编译文件和源文件分类）。
+# 相对路径 = 克隆位置的同级 lumina-build/（重定根布局随行相对化——任意克隆位置可用）。
 [build]
-target-dir = "/home/z/my-project/lumina-build/target"
+target-dir = "../lumina-build/target"
 
 [term]
 color = "auto"

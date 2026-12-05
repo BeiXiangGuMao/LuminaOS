@@ -7,7 +7,9 @@
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-ROOT="${LUMINA_BUILD_ROOT:-/home/z/my-project/lumina-build}/runtime/qemu-root"
+# 产物区与源码树分离：默认取克隆位置的同级 lumina-build（重定根布局随行
+# 相对化——任意克隆位置可用；LUMINA_BUILD_ROOT 覆盖位保留）。
+ROOT="${LUMINA_BUILD_ROOT:-$(cd "$REPO_ROOT/.." && pwd)/lumina-build}/runtime/qemu-root"
 DEBS="$ROOT/debs"
 EXT="$ROOT/extracted"
 APTDIR="${LUMINA_APT_DIR:-/home/z/.apt}"
@@ -15,10 +17,17 @@ APTDIR="${LUMINA_APT_DIR:-/home/z/.apt}"
 mkdir -p "$DEBS" "$EXT" "$APTDIR/lists/partial" "$APTDIR/cache/archives/partial"
 
 # sources.list 自动引导（legacy 行格式——Dir::Etc::SourceList 解析域）。
+# 揭雷翻账：逐文件过滤仅收 URI 含 debian 域的源（deb.debian.org /
+# security.debian.org / 各镜像站 debian 路径）——第三方源（如 nodesource）
+# 非根 apt 闭包缺钥必 FAIL，混入即全门阻断。
 if [ ! -s "$APTDIR/sources.list" ]; then
-  echo "[0/3] sources.list 缺位——自动引导（deb822 → legacy 行格式）"
+  echo "[0/3] sources.list 缺位——自动引导（deb822 → legacy 行格式，Debian 域过滤）"
   {
-    grep -hE '^URIs:|^Suites:|^Components:' /etc/apt/sources.list.d/*.sources 2>/dev/null \
+    for f in /etc/apt/sources.list.d/*.sources; do
+      [ -f "$f" ] || continue
+      grep -qE '^URIs:.*debian' "$f" || continue
+      grep -hE '^URIs:|^Suites:|^Components:' "$f"
+    done \
       | awk '
         /^URIs:/       {uri=$2}
         /^Suites:/     {split($0, a, ": +"); suites=a[2]}
