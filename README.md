@@ -23,8 +23,8 @@ crate + 内核 + xtask 构建工具）。
 | 网络 | 可用（实验） | virtio-net + e1000 真件驱动；UDP/TCP（握手、重传、SACK、时间戳、连接表）；DNS 解析（CNAME 跟进、缓存） |
 | 物理真机 | 未开始 | 见挂账 |
 
-自检基线 193/193（QEMU 退出码 33 自动验收）；CI 冒烟标记 S8 required 358 +
-longrun 366 双面板；一轮冒烟约 7 分钟。注：少数时序敏感自检在宿主高负载下
+自检基线 196/196（QEMU 退出码 33 自动验收）；CI 冒烟标记 S8 required 373 +
+longrun 381 双面板；一轮冒烟约 7 分钟。注：少数时序敏感自检在宿主高负载下
 会轮换摆动（冷却复跑口径在案，非内核缺陷）。
 
 ## 快速开始
@@ -75,9 +75,10 @@ LUMINA_DISPLAY=none sh run-qemu.sh # 无显示环境
 - 真机窗口批次注入域：物理真机三实测（R1/R2/R3）+ PCI level+low 口径复评
   （R1′）+ GPU ICD 实装。协议档见 docs/REALHW-WINDOW-M48.md；真机窗口批次
   击发与数值随实测回填。
-- TCP 服务化车道续域：pulse::tcp 五面（连接表/零窗探测/多连接）已在
-  vnet 合成拍域交付（M38），续域为 e1k↔pulse 真车道承接——多连接并发、
-  零窗探测（ZWP/persist 击发）、被动关闭 CLOSE_WAIT/LAST_ACK 收尾。
+- TCP 服务化车道续域：多连接并发（t194 三会话 tap 交错）、零窗探测
+  （t195 ZWP/persist 击发活体）、被动关闭 CLOSE_WAIT/LAST_ACK（t196 十态
+  机收尾）已兑现（M60 开工批）；余挂账为 slirp 外部真会话承接与 ConnTable
+  拥塞面纵深（fast rtx/SACK 真车道消费）。
 - xtask 冒烟/CI 路径常量去硬编码（image 子命令已按仓库根相对推导）。
 - 其余：环境 B 绝对门禁、waycomp 布局政策域、状态族 suspended 枚举域等，
   详见 docs/ROADMAP.md。

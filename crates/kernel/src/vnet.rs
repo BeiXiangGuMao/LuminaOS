@@ -2557,6 +2557,17 @@ pub fn tcp_conn_sent(idx: usize, len: u32) -> Option<u32> {
     })
 }
 
+/// 槽位对端 ACK/WindowUpdate 消费（M60-TCPZWP 承接面）：`swnd.on_ack`
+/// 单事实源直驱（陈旧/越域 ACK 零动作语义保持）——返回 Some(推进成功)
+/// = 滑窗推进 + 通告窗更新；Some(false) = 陈旧/越域零动作；None = 槽
+/// 位缺失。窗零宣告（peer_win=0）与窗重开（peer_win>0）同面进出
+/// （ZWP 拍序消费域）。
+pub fn tcp_conn_ack(idx: usize, ack_seq: u32, peer_win: u16) -> Option<bool> {
+    tcp_conns_mut()
+        .and_then(|t| t.slot_mut(idx))
+        .map(|c| c.swnd.on_ack(ack_seq, peer_win))
+}
+
 /// 槽位关闭：连接表释放复用 + 槽模板弃置 + WS 旁账清零（零残留域）。
 pub fn tcp_conn_close(idx: usize) -> Result<pulse::tcp::TcpConn, pulse::tcp::ConnTableError> {
     // SAFETY: 单语境独占；&raw 手法不建立 static 引用。

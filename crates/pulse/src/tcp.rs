@@ -184,6 +184,10 @@ pub enum ConnState {
     FinWait,
     /// 主动关闭：收到对方 FIN，等待 2MSL。
     TimeWait,
+    /// 被动关闭：收到对方 FIN（本端半关闭——对端→本端终结，本端仍可发）。
+    CloseWait,
+    /// 被动关闭：本端 FIN 已发，等待对端终 ACK。
+    LastAck,
     /// 终态。
     ClosedDone,
 }
@@ -263,6 +267,55 @@ pub fn syn_rcvd_recv(
         return Err(TcpError::BadAck);
     }
     Ok(ConnState::Established)
+}
+
+/// 被动关闭主轴（M60-TCPPASS：十态机扩域——CLOSE_WAIT/LAST_ACK 补域）：
+/// RFC 9293 §3.5.5 被动关闭三步（事件驱动单步，与 [`advance`] 主动主轴
+/// 正交——`#[ust_use]` 同款属性随行）：
+/// - ESTABLISHED + 对端 [`FLAG_FIN`] 收讫 → CLOSE_WAIT（本端半关闭——
+///   对端→本端方向已终结，本端→对端方向仍可发数据）
+/// - CLOSE_WAIT + 本端 [`FLAG_FIN`] 发出 → LAST_ACK（双向终结在途）
+/// - LAST_ACK + 对端 [`FLAG_ACK`]（ack 对账本端 snd_nxt——FIN 已消耗
+///   1 序号）→ CLOSED_DONE
+///
+/// 每步独立原语（三拍真车道逐拍消费面；[`advance`] v0 口径零扰）。
+pub fn passive_close_recv(state: ConnState, seg_flags: u16) -> Result<ConnState, TcpError> {
+    if state != ConnState::Established {
+        return Err(TcpError::BadTransition);
+    }
+    if seg_flags & FLAG_FIN == 0 {
+        return Err(TcpError::BadTransition);
+    }
+    Ok(ConnState::CloseWait)
+}
+
+/// 被动关闭第二步：CLOSE_WAIT 本端 FIN 发出 → LAST_ACK（对端 ACK 待域）。
+pub fn passive_close_send(state: ConnState) -> Result<ConnState, TcpError> {
+    if state != ConnState::CloseWait {
+        return Err(TcpError::BadTransition);
+    }
+    Ok(ConnState::LastAck)
+}
+
+/// 被动关闭第三步：LAST_ACK 收对端 ACK（ack == snd_nxt——本端 FIN 已
+/// 消耗 1 序号，snd_nxt 已含 FIN 推进）→ CLOSED_DONE；非 ACK 或对账
+/// 失败 fail-visible。
+pub fn last_ack_recv(
+    state: ConnState,
+    seg_flags: u16,
+    seg_ack: u32,
+    snd_nxt: u32,
+) -> Result<ConnState, TcpError> {
+    if state != ConnState::LastAck {
+        return Err(TcpError::BadTransition);
+    }
+    if seg_flags & FLAG_ACK == 0 {
+        return Err(TcpError::BadTransition);
+    }
+    if seg_ack != snd_nxt {
+        return Err(TcpError::BadAck);
+    }
+    Ok(ConnState::ClosedDone)
 }
 
 /// 主动关闭主轴（ESTABLISHED --FIN--> FIN_WAIT --FIN&ACK--> TIME_WAIT

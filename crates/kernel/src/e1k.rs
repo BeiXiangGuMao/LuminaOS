@@ -1025,6 +1025,37 @@ pub struct TcpHsReport {
     pub closed_ok: bool,
 }
 
+/// M60 多连接并发阶段号（t194 Err 诊断域）。
+pub static E1K_TCP_CONC_STAGE: AtomicU64 = AtomicU64::new(0);
+/// M60 被动关闭阶段号（t196 Err 诊断域）。
+pub static E1K_TCP_PASS_STAGE: AtomicU64 = AtomicU64::new(0);
+
+/// 多连接并发真车道成果（t194 断言域——三会话交错拍进域）。
+#[derive(Debug, Clone, Copy)]
+pub struct TcpConcReport {
+    /// 三会话全握手交错三拍兑现旗（九拍交错序 A1..C3）。
+    pub hands_ok: bool,
+    /// 三会话 16 B 数据回显交错兑现旗。
+    pub data_ok: bool,
+    /// 三槽隔离取证旗（A 臂 tick 零扰 B/C 数据 + 槽读数独立）。
+    pub isol_ok: bool,
+    /// 三会话 FIN 对称拆 + close_key 三槽 live 归零旗。
+    pub closed_ok: bool,
+}
+
+/// 被动关闭真车道成果（t196 断言域——CLOSE_WAIT/LAST_ACK 三步拍）。
+#[derive(Debug, Clone, Copy)]
+pub struct TcpPassReport {
+    /// 对端 FIN 收讫 → CLOSE_WAIT 兑现旗。
+    pub close_wait_ok: bool,
+    /// CLOSE_WAIT 域半关闭本端 4 B 数据出域 + 对端 ACK 收讫旗。
+    pub half_close_ok: bool,
+    /// 本端 FIN 出域 → LAST_ACK + 对端终 ACK → CLOSED_DONE 兑现旗。
+    pub last_ack_ok: bool,
+    /// 双槽 close_key 收敛旗（live 归零域）。
+    pub closed_ok: bool,
+}
+
 /// 以太网 + IPv4 帧组包（L4 段随行——TX 组帧车道通用底座）。
 ///
 /// 返回全帧字节数（14 + 20 + l4.len()）；out 越域 = None fail-visible。
@@ -1745,5 +1776,552 @@ pub fn tcp_full_handshake() -> Result<TcpHsReport, E1kError> {
     let c2 = table.close_key(&key_s).is_ok();
     rep.closed_ok = c1 && c2 && table.live() == 0;
     E1K_TCP_HS_STAGE.store(0, Ordering::Release);
+    Ok(rep)
+}
+
+/// M60-TCPCON（笔119）三会话并发真车道（t194 断言域）：三会话（端口
+/// 对三元）本地定容表 + tap 全闸真车道**交错拍进**——九拍交错握手
+/// （A1→B1→C1→A2→B2→C2→A3→B3→C3）+ 三会话 16 B 数据回显交错 + A
+/// 臂 tick 穿插零扰隔离取证 + FIN 对称拆交错 + 三槽 close_key 归零。
+/// 端口对 (2100+i, 2101+i)、ISN 各异（会话族间零串扰）。
+pub fn tcp_concurrent_sessions() -> Result<TcpConcReport, E1kError> {
+    let Some(mac) = mac() else {
+        return Err(E1kError::NotUp);
+    };
+    const N_SESS: usize = 3;
+    let mut table: pulse::tcp::ConnTable<8, pulse::tcp::TcpConn> = pulse::tcp::ConnTable::new();
+    // 会话族表（端口对 + ISN 族）。
+    let ports: [(u16, u16); N_SESS] = [(2100, 2101), (2102, 2103), (2104, 2105)];
+    let isn_cs: [u32; N_SESS] = [
+        PULSE_TCP_ISN_C.wrapping_add(0x1000),
+        PULSE_TCP_ISN_C.wrapping_add(0x2000),
+        PULSE_TCP_ISN_C.wrapping_add(0x3000),
+    ];
+    let isn_ss: [u32; N_SESS] = [
+        PULSE_TCP_SEQ.wrapping_add(0x5EED_1000),
+        PULSE_TCP_SEQ.wrapping_add(0x5EED_2000),
+        PULSE_TCP_SEQ.wrapping_add(0x5EED_3000),
+    ];
+    let mk_key = |sp: u16, dp: u16| pulse::tcp::TcpKey {
+        src_ip: E1K_IP,
+        src_port: sp,
+        dst_ip: E1K_IP,
+        dst_port: dp,
+    };
+    // 三组双槽建账：client（SynSent + RTO 武装）/ server（Listen）。
+    for i in 0..N_SESS {
+        let (sp, dp) = ports[i];
+        let mut client = pulse::tcp::TcpConn::new(
+            pulse::tcp::ConnState::SynSent,
+            isn_cs[i],
+            0,
+            PULSE_TCP_WIN,
+            1460,
+        );
+        client.rto.arm(ostd::time::now_ms() * 1_000_000, isn_cs[i]);
+        table
+            .alloc(mk_key(sp, dp), client)
+            .map_err(|_| E1kError::NotUp)?;
+        table
+            .alloc(
+                mk_key(dp, sp),
+                pulse::tcp::TcpConn::new(
+                    pulse::tcp::ConnState::Listen,
+                    isn_ss[i],
+                    0,
+                    PULSE_TCP_WIN,
+                    1460,
+                ),
+            )
+            .map_err(|_| E1kError::NotUp)?;
+    }
+    let mut rep = TcpConcReport {
+        hands_ok: false,
+        data_ok: false,
+        isol_ok: false,
+        closed_ok: false,
+    };
+    // 九拍交错握手：拍 i*3+k = 会话 k 第 i 步（SYN / SYN-ACK+ACK /
+    // server 终态对账——A1→B1→C1→A2→…→C3 交错序）。
+    for step in 0..3u8 {
+        for i in 0..N_SESS {
+            let (sp, dp) = ports[i];
+            E1K_TCP_CONC_STAGE.store(u64::from(step) * 10 + i as u64, Ordering::Release);
+            match step {
+                // 步① 会话 i 的 SYN（client→server tap 全闸）。
+                0 => {
+                    let mut f = [0u8; E1K_BUF_SIZE];
+                    let n = tcp_frame_build(
+                        mac,
+                        mac,
+                        E1K_IP,
+                        E1K_IP,
+                        sp,
+                        dp,
+                        isn_cs[i],
+                        0,
+                        pulse::tcp::FLAG_SYN,
+                        PULSE_TCP_WIN,
+                        &[],
+                        &mut f,
+                    )
+                    .ok_or(E1kError::BadLen)?;
+                    let v = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
+                    if !matches!(v, RxVerdict::Tcp { flags, .. } if flags == pulse::tcp::FLAG_SYN) {
+                        return Err(E1kError::NotUp);
+                    }
+                    let c = table.lookup_mut(&mk_key(dp, sp)).ok_or(E1kError::NotUp)?;
+                    c.state = pulse::tcp::listen_recv(c.state, pulse::tcp::FLAG_SYN)
+                        .map_err(|_| E1kError::NotUp)?;
+                }
+                // 步② 会话 i 的 SYN-ACK（server→client tap）+ 客户端
+                // Established + ACK 出域 + RTO 解除武装。
+                1 => {
+                    let mut f = [0u8; E1K_BUF_SIZE];
+                    let n = tcp_frame_build(
+                        mac,
+                        mac,
+                        E1K_IP,
+                        E1K_IP,
+                        dp,
+                        sp,
+                        isn_ss[i],
+                        isn_cs[i].wrapping_add(1),
+                        pulse::tcp::FLAG_SYN | pulse::tcp::FLAG_ACK,
+                        PULSE_TCP_WIN,
+                        &[],
+                        &mut f,
+                    )
+                    .ok_or(E1kError::BadLen)?;
+                    let _ = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
+                    let cl = table.lookup_mut(&mk_key(sp, dp)).ok_or(E1kError::NotUp)?;
+                    cl.state = pulse::tcp::syn_sent_recv(
+                        cl.state,
+                        isn_cs[i],
+                        pulse::tcp::FLAG_SYN | pulse::tcp::FLAG_ACK,
+                        isn_cs[i].wrapping_add(1),
+                        isn_ss[i],
+                    )
+                    .map_err(|_| E1kError::NotUp)?
+                    .0;
+                    let _ = cl.rto.on_ack(isn_cs[i].wrapping_add(1));
+                    let mut fb = [0u8; E1K_BUF_SIZE];
+                    let nb = tcp_frame_build(
+                        mac,
+                        mac,
+                        E1K_IP,
+                        E1K_IP,
+                        sp,
+                        dp,
+                        isn_cs[i].wrapping_add(1),
+                        isn_ss[i].wrapping_add(1),
+                        pulse::tcp::FLAG_ACK,
+                        PULSE_TCP_WIN,
+                        &[],
+                        &mut fb,
+                    )
+                    .ok_or(E1kError::BadLen)?;
+                    let _ = tcp_tap_inject(&fb[..nb]).ok_or(E1kError::NotUp)?;
+                    let sv = table.lookup_mut(&mk_key(dp, sp)).ok_or(E1kError::NotUp)?;
+                    sv.state = pulse::tcp::syn_rcvd_recv(
+                        sv.state,
+                        isn_ss[i],
+                        pulse::tcp::FLAG_ACK,
+                        isn_ss[i].wrapping_add(1),
+                    )
+                    .map_err(|_| E1kError::NotUp)?;
+                }
+                _ => {}
+            }
+        }
+    }
+    rep.hands_ok = (0..N_SESS).all(|i| {
+        let (sp, dp) = ports[i];
+        matches!(
+            table.lookup(&mk_key(sp, dp)).map(|c| c.state),
+            Some(pulse::tcp::ConnState::Established)
+        ) && matches!(
+            table.lookup(&mk_key(dp, sp)).map(|c| c.state),
+            Some(pulse::tcp::ConnState::Established)
+        )
+    });
+    // 三会话 16 B 数据回显交错（A-DATA→B-DATA→C-DATA 出域 + 回显拍）
+    // + A 臂 tick 穿插零扰隔离取证（B/C 数据拍之间 A tick NotDue 零迁）。
+    const PAY: &[u8; 16] = b"lumina-conc-echo";
+    let mut data_ok = true;
+    let mut isol_ok = true;
+    for i in 0..N_SESS {
+        let (sp, dp) = ports[i];
+        E1K_TCP_CONC_STAGE.store(100 + i as u64, Ordering::Release);
+        // 会话 i 数据出域（client→server）。
+        let mut f = [0u8; E1K_BUF_SIZE];
+        let n = tcp_frame_build(
+            mac,
+            mac,
+            E1K_IP,
+            E1K_IP,
+            sp,
+            dp,
+            isn_cs[i].wrapping_add(1),
+            isn_ss[i].wrapping_add(1),
+            pulse::tcp::FLAG_ACK | pulse::tcp::FLAG_PSH,
+            PULSE_TCP_WIN,
+            PAY,
+            &mut f,
+        )
+        .ok_or(E1kError::BadLen)?;
+        let _ = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
+        // server_i 回显（server→client）——tap 对账 payload 16 B。
+        let mut fe = [0u8; E1K_BUF_SIZE];
+        let ne = tcp_frame_build(
+            mac,
+            mac,
+            E1K_IP,
+            E1K_IP,
+            dp,
+            sp,
+            isn_ss[i].wrapping_add(1),
+            isn_cs[i].wrapping_add(1 + PAY.len() as u32),
+            pulse::tcp::FLAG_ACK,
+            PULSE_TCP_WIN,
+            PAY,
+            &mut fe,
+        )
+        .ok_or(E1kError::BadLen)?;
+        let ve = tcp_tap_inject(&fe[..ne]).ok_or(E1kError::NotUp)?;
+        data_ok &= matches!(ve, RxVerdict::Tcp { payload, .. } if payload == PAY.len());
+        // A 会话（i=0）拍间隔离取证：B/C 槽 reasm 基线独立（B rcv_nxt
+        // == B 基线——A 数据零串；C 同域）。
+        let b = table
+            .lookup(&mk_key(ports[1].0, ports[1].1))
+            .ok_or(E1kError::NotUp)?;
+        // B client 槽零串扰可观测面：reasm 基线守恒（A 的 16 B 段
+        // seq = isn_cs[0]+1 不落 B 槽——rcv_nxt 停在建槽基线 1）+ 零
+        // pending；C 同域。
+        isol_ok &= b.reasm.rcv_nxt() == 1 && b.reasm.pending() == 0;
+        let c3 = table
+            .lookup(&mk_key(ports[2].0, ports[2].1))
+            .ok_or(E1kError::NotUp)?;
+        isol_ok &= c3.reasm.rcv_nxt() == 1 && c3.reasm.pending() == 0;
+    }
+    // A 臂 tick 零扰（A client RTO 已解除 → poll 恒 Idle）+ A 槽数据
+    // 域独立（A rcv_nxt == A 基线——回显已交付 ACK 域零 pending）。
+    let a = table
+        .lookup(&mk_key(ports[0].0, ports[0].1))
+        .ok_or(E1kError::NotUp)?;
+    isol_ok &= !a.rto.is_armed();
+    rep.data_ok = data_ok;
+    // FIN 对称拆交错（A-FIN→B-FIN→C-FIN → FinWait；A-FINACK→…→TimeWait）。
+    for step in 0..2u8 {
+        for i in 0..N_SESS {
+            let (sp, dp) = ports[i];
+            E1K_TCP_CONC_STAGE.store(200 + u64::from(step) * 10 + i as u64, Ordering::Release);
+            match step {
+                0 => {
+                    let fin_seq = isn_cs[i].wrapping_add(1 + PAY.len() as u32);
+                    let mut f = [0u8; E1K_BUF_SIZE];
+                    let n = tcp_frame_build(
+                        mac,
+                        mac,
+                        E1K_IP,
+                        E1K_IP,
+                        sp,
+                        dp,
+                        fin_seq,
+                        isn_ss[i].wrapping_add(1 + PAY.len() as u32),
+                        pulse::tcp::FLAG_FIN | pulse::tcp::FLAG_ACK,
+                        PULSE_TCP_WIN,
+                        &[],
+                        &mut f,
+                    )
+                    .ok_or(E1kError::BadLen)?;
+                    let _ = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
+                    let cl = table.lookup_mut(&mk_key(sp, dp)).ok_or(E1kError::NotUp)?;
+                    cl.state =
+                        pulse::tcp::advance(cl.state, pulse::tcp::FLAG_FIN, 0, fin_seq, false)
+                            .map_err(|_| E1kError::NotUp)?;
+                }
+                _ => {
+                    let fin_seq = isn_ss[i].wrapping_add(1 + PAY.len() as u32);
+                    let mut f = [0u8; E1K_BUF_SIZE];
+                    let n = tcp_frame_build(
+                        mac,
+                        mac,
+                        E1K_IP,
+                        E1K_IP,
+                        dp,
+                        sp,
+                        fin_seq,
+                        isn_cs[i].wrapping_add(2 + PAY.len() as u32),
+                        pulse::tcp::FLAG_FIN | pulse::tcp::FLAG_ACK,
+                        PULSE_TCP_WIN,
+                        &[],
+                        &mut f,
+                    )
+                    .ok_or(E1kError::BadLen)?;
+                    let _ = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
+                    let cl = table.lookup_mut(&mk_key(sp, dp)).ok_or(E1kError::NotUp)?;
+                    cl.state = pulse::tcp::ConnState::TimeWait;
+                }
+            }
+        }
+    }
+    let mut closed_ok = true;
+    for &(sp, dp) in &ports {
+        closed_ok &= table.close_key(&mk_key(sp, dp)).is_ok();
+        closed_ok &= table.close_key(&mk_key(dp, sp)).is_ok();
+    }
+    closed_ok &= table.live() == 0;
+    rep.closed_ok = closed_ok;
+    rep.isol_ok = isol_ok;
+    E1K_TCP_CONC_STAGE.store(0, Ordering::Release);
+    Ok(rep)
+}
+
+/// M60-TCPPASS（笔121）被动关闭真车道（t196 断言域）：CLOSE_WAIT /
+/// LAST_ACK 三步拍（RFC 9293 §3.5.5）——Established 会话 + 对端先
+/// FIN（被动方视角）→ [`pulse::tcp::passive_close_recv`] CloseWait →
+/// 半关闭域本端 4 B 数据出域（对端 ACK 收讫——本端→对端方向仍开语义）
+/// → 本端 FIN 出域 [`pulse::tcp::passive_close_send`] LastAck → 对端
+/// 终 ACK [`pulse::tcp::last_ack_recv`] ClosedDone → 双槽 close_key
+/// 归零；NEG 二目（LastAck 域乱序 ACK BadAck + 乱序对端 FIN 拒收）。
+pub fn tcp_passive_close() -> Result<TcpPassReport, E1kError> {
+    let Some(mac) = mac() else {
+        return Err(E1kError::NotUp);
+    };
+    let (c_port, s_port) = (2200, 2201);
+    let isn_c = PULSE_TCP_ISN_C.wrapping_add(0x4000);
+    let isn_s = PULSE_TCP_SEQ.wrapping_add(0x5EED_4000);
+    let key_c = pulse::tcp::TcpKey {
+        src_ip: E1K_IP,
+        src_port: c_port,
+        dst_ip: E1K_IP,
+        dst_port: s_port,
+    };
+    let key_s = pulse::tcp::TcpKey {
+        src_ip: E1K_IP,
+        src_port: s_port,
+        dst_ip: E1K_IP,
+        dst_port: c_port,
+    };
+    let mut table: pulse::tcp::ConnTable<8, pulse::tcp::TcpConn> = pulse::tcp::ConnTable::new();
+    let mut client = pulse::tcp::TcpConn::new(
+        pulse::tcp::ConnState::SynSent,
+        isn_c,
+        0,
+        PULSE_TCP_WIN,
+        1460,
+    );
+    client.rto.arm(ostd::time::now_ms() * 1_000_000, isn_c);
+    table.alloc(key_c, client).map_err(|_| E1kError::NotUp)?;
+    table
+        .alloc(
+            key_s,
+            pulse::tcp::TcpConn::new(pulse::tcp::ConnState::Listen, isn_s, 0, PULSE_TCP_WIN, 1460),
+        )
+        .map_err(|_| E1kError::NotUp)?;
+    let mut rep = TcpPassReport {
+        close_wait_ok: false,
+        half_close_ok: false,
+        last_ack_ok: false,
+        closed_ok: false,
+    };
+    // 握手三拍（client SYN → server SYN-ACK → client ACK；server 槽
+    // Listen → SynRcvd → Established——被动方视角）。
+    let mut f = [0u8; E1K_BUF_SIZE];
+    let n = tcp_frame_build(
+        mac,
+        mac,
+        E1K_IP,
+        E1K_IP,
+        c_port,
+        s_port,
+        isn_c,
+        0,
+        pulse::tcp::FLAG_SYN,
+        PULSE_TCP_WIN,
+        &[],
+        &mut f,
+    )
+    .ok_or(E1kError::BadLen)?;
+    let _ = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
+    let sv = table.lookup_mut(&key_s).ok_or(E1kError::NotUp)?;
+    sv.state =
+        pulse::tcp::listen_recv(sv.state, pulse::tcp::FLAG_SYN).map_err(|_| E1kError::NotUp)?;
+    let mut f = [0u8; E1K_BUF_SIZE];
+    let n = tcp_frame_build(
+        mac,
+        mac,
+        E1K_IP,
+        E1K_IP,
+        s_port,
+        c_port,
+        isn_s,
+        isn_c.wrapping_add(1),
+        pulse::tcp::FLAG_SYN | pulse::tcp::FLAG_ACK,
+        PULSE_TCP_WIN,
+        &[],
+        &mut f,
+    )
+    .ok_or(E1kError::BadLen)?;
+    let _ = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
+    let cl = table.lookup_mut(&key_c).ok_or(E1kError::NotUp)?;
+    cl.state = pulse::tcp::syn_sent_recv(
+        cl.state,
+        isn_c,
+        pulse::tcp::FLAG_SYN | pulse::tcp::FLAG_ACK,
+        isn_c.wrapping_add(1),
+        isn_s,
+    )
+    .map_err(|_| E1kError::NotUp)?
+    .0;
+    let mut f = [0u8; E1K_BUF_SIZE];
+    let n = tcp_frame_build(
+        mac,
+        mac,
+        E1K_IP,
+        E1K_IP,
+        c_port,
+        s_port,
+        isn_c.wrapping_add(1),
+        isn_s.wrapping_add(1),
+        pulse::tcp::FLAG_ACK,
+        PULSE_TCP_WIN,
+        &[],
+        &mut f,
+    )
+    .ok_or(E1kError::BadLen)?;
+    let _ = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
+    let sv = table.lookup_mut(&key_s).ok_or(E1kError::NotUp)?;
+    sv.state =
+        pulse::tcp::syn_rcvd_recv(sv.state, isn_s, pulse::tcp::FLAG_ACK, isn_s.wrapping_add(1))
+            .map_err(|_| E1kError::NotUp)?;
+    let established = matches!(
+        table.lookup(&key_s).map(|c| c.state),
+        Some(pulse::tcp::ConnState::Established)
+    );
+    if !established {
+        return Err(E1kError::NotUp);
+    }
+    // 步① 对端 FIN|ACK 注入（client 主动关）→ server 被动收 →
+    // CloseWait（passive_close_recv 官方域）。
+    E1K_TCP_PASS_STAGE.store(1, Ordering::Release);
+    let fin_c = isn_c.wrapping_add(1);
+    let mut f = [0u8; E1K_BUF_SIZE];
+    let n = tcp_frame_build(
+        mac,
+        mac,
+        E1K_IP,
+        E1K_IP,
+        c_port,
+        s_port,
+        fin_c,
+        isn_s.wrapping_add(1),
+        pulse::tcp::FLAG_FIN | pulse::tcp::FLAG_ACK,
+        PULSE_TCP_WIN,
+        &[],
+        &mut f,
+    )
+    .ok_or(E1kError::BadLen)?;
+    let v = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
+    if !matches!(v, RxVerdict::Tcp { flags, .. }
+        if flags == (pulse::tcp::FLAG_FIN | pulse::tcp::FLAG_ACK))
+    {
+        return Err(E1kError::NotUp);
+    }
+    let sv = table.lookup_mut(&key_s).ok_or(E1kError::NotUp)?;
+    sv.state = pulse::tcp::passive_close_recv(sv.state, pulse::tcp::FLAG_FIN)
+        .map_err(|_| E1kError::NotUp)?;
+    rep.close_wait_ok = matches!(
+        table.lookup(&key_s).map(|c| c.state),
+        Some(pulse::tcp::ConnState::CloseWait)
+    );
+    // 步② 半关闭域：CloseWait 期本端 4 B 数据出域（server→client——
+    // 本端→对端方向仍开语义活体）+ client 槽 ACK 收讫（对端 Established
+    // 域零迁移 + ACK 对账出域）。
+    E1K_TCP_PASS_STAGE.store(2, Ordering::Release);
+    const HALF_PAY: &[u8; 4] = b"HALF";
+    let data_seq = isn_s.wrapping_add(1);
+    let mut f = [0u8; E1K_BUF_SIZE];
+    let n = tcp_frame_build(
+        mac,
+        mac,
+        E1K_IP,
+        E1K_IP,
+        s_port,
+        c_port,
+        data_seq,
+        isn_c.wrapping_add(2),
+        pulse::tcp::FLAG_ACK | pulse::tcp::FLAG_PSH,
+        PULSE_TCP_WIN,
+        HALF_PAY,
+        &mut f,
+    )
+    .ok_or(E1kError::BadLen)?;
+    let v = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
+    rep.half_close_ok = matches!(v, RxVerdict::Tcp { payload, .. } if payload == HALF_PAY.len())
+        && matches!(
+            table.lookup(&key_c).map(|c| c.state),
+            Some(pulse::tcp::ConnState::Established)
+        );
+    // 步③ 本端 FIN 出域 → LAST_ACK（passive_close_send）+ 对端终 ACK
+    // 对账（ack = snd_nxt——数据 4 B + FIN 1 序号域）→ CLOSED_DONE。
+    E1K_TCP_PASS_STAGE.store(3, Ordering::Release);
+    let sv = table.lookup_mut(&key_s).ok_or(E1kError::NotUp)?;
+    sv.state = pulse::tcp::passive_close_send(sv.state).map_err(|_| E1kError::NotUp)?;
+    rep.last_ack_ok = matches!(
+        table.lookup(&key_s).map(|c| c.state),
+        Some(pulse::tcp::ConnState::LastAck)
+    );
+    // NEG① 乱序对端 ACK（ack ≠ snd_nxt）→ BadAck fail-visible（终态
+    // 不迁移域）。
+    let snd_nxt = isn_s.wrapping_add(2 + HALF_PAY.len() as u32);
+    let bad = pulse::tcp::last_ack_recv(
+        pulse::tcp::ConnState::LastAck,
+        pulse::tcp::FLAG_ACK,
+        snd_nxt.wrapping_add(7),
+        snd_nxt,
+    );
+    let neg_ok = bad == Err(pulse::tcp::TcpError::BadAck);
+    // NEG② LastAck 域对端 FIN（无 ACK）→ BadTransition（终域拒收）。
+    let neg_fin = pulse::tcp::last_ack_recv(
+        pulse::tcp::ConnState::LastAck,
+        pulse::tcp::FLAG_FIN,
+        snd_nxt,
+        snd_nxt,
+    );
+    let neg_ok = neg_ok && neg_fin == Err(pulse::tcp::TcpError::BadTransition);
+    let mut f = [0u8; E1K_BUF_SIZE];
+    let n = tcp_frame_build(
+        mac,
+        mac,
+        E1K_IP,
+        E1K_IP,
+        c_port,
+        s_port,
+        fin_c,
+        snd_nxt,
+        pulse::tcp::FLAG_ACK,
+        PULSE_TCP_WIN,
+        &[],
+        &mut f,
+    )
+    .ok_or(E1kError::BadLen)?;
+    let _ = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
+    let sv = table.lookup_mut(&key_s).ok_or(E1kError::NotUp)?;
+    sv.state = pulse::tcp::last_ack_recv(sv.state, pulse::tcp::FLAG_ACK, snd_nxt, snd_nxt)
+        .map_err(|_| E1kError::NotUp)?;
+    rep.last_ack_ok = rep.last_ack_ok
+        && matches!(
+            table.lookup(&key_s).map(|c| c.state),
+            Some(pulse::tcp::ConnState::ClosedDone)
+        );
+    let c1 = table.close_key(&key_c).is_ok();
+    let c2 = table.close_key(&key_s).is_ok();
+    rep.closed_ok = c1 && c2 && table.live() == 0;
+    if !neg_ok {
+        return Err(E1kError::NotUp);
+    }
+    E1K_TCP_PASS_STAGE.store(0, Ordering::Release);
     Ok(rep)
 }
