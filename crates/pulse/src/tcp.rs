@@ -2227,6 +2227,12 @@ impl FastRtx {
         self.dup_acks
     }
 
+    /// 恢复点读数（进入恢复时的 snd.max 定格——槽位取证面；
+    /// M60-CONNFRTX 笔126 ConnTable 槽位纵深域随行扩面）。
+    pub const fn recovery_point(&self) -> u32 {
+        self.recovery_point
+    }
+
     /// 新 ACK 拍：dup 计数清零；恢复中且 ack 越恢复点 → 退出恢复
     /// （返 true——消费面随行收缩拍 [`CcState::on_fast_recovery_exit`]）。
     /// 恢复中未越点的新 ACK（部分确认）不动恢复域。

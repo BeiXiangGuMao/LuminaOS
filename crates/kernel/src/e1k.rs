@@ -3700,3 +3700,492 @@ pub fn tcp_echo_external() -> Result<TcpEchoReport, E1kError> {
     E1K_TCP_EXT_STAGE.store(0, Ordering::Release);
     Ok(rep)
 }
+
+// ---------------------------------------------------------------------------
+// M60 收尾批两笔（笔126 CONNFRTX / 笔127 CONNSACK）——ConnTable 拥塞面纵深
+// ---------------------------------------------------------------------------
+
+/// M60-CONNFRTX（笔126）阶段号（t200 Err 诊断域）。
+pub static E1K_TCP_CONNFR_STAGE: AtomicU64 = AtomicU64::new(0);
+/// M60-CONNSACK（笔127）阶段号（t201 Err 诊断域）。
+pub static E1K_TCP_CONNSK_STAGE: AtomicU64 = AtomicU64::new(0);
+
+/// ConnTable 槽位快速重传纵深成果（t200 断言域——dup 三拍/Inflate/出
+/// 恢复/隔离与取证四目）。
+#[derive(Debug, Clone, Copy)]
+pub struct TcpConnFrtxReport {
+    /// 槽位 dup ACK 三拍：阈值前 None 双目 → EnterRecovery + 槽内
+    /// on_fast_rtx 自动随行（膨胀初域金值 7300/2920）。
+    pub dup_ok: bool,
+    /// 恢复域 dup → Inflate + 槽内 on_fast_inflate 自动随行（8760）。
+    pub inflate_ok: bool,
+    /// 新 ACK 越恢复点 → 出恢复 + 槽内 on_fast_recovery_exit 自动随行
+    /// （收缩域金值 2920）。
+    pub exit_ok: bool,
+    /// frtx_state 五元取证 + 跨槽隔离（邻槽 IW 恒定 + 越界槽 None）。
+    pub state_ok: bool,
+}
+
+/// M60-CONNFRTX（笔126）ConnTable 槽位快速重传纵深活体车道（t200
+/// 断言域）：**vnet 全局连接表驱动域**（[`crate::vnet::tcp_conn_open`]
+/// 建槽 → 槽位 API 拍序全谱 → [`crate::vnet::tcp_conn_close`] 收口）
+/// ——dup ACK 三拍（阈值前 None 双目 → EnterRecovery 槽内 cwnd
+/// on_fast_rtx 自动随行——膨胀初域四元金值）→ 恢复域 Inflate（槽内
+/// on_fast_inflate 自动随行）→ 新 ACK 越恢复点出恢复（槽内
+/// on_fast_recovery_exit 收缩自动随行——deflate 金值）→ frtx_state
+/// 五元取证 + 跨槽隔离（邻槽 IW 恒定零越域）+ 越界槽 None fail-visible
+/// NEG 三目 + close 归零。
+pub fn tcp_conn_frtx_lane() -> Result<TcpConnFrtxReport, E1kError> {
+    let Some(mac) = mac() else {
+        return Err(E1kError::NotUp);
+    };
+    crate::vnet::tcp_conn_reset_all();
+    let (c_port, s_port) = (2600, 2601);
+    let isn_c = PULSE_TCP_ISN_C.wrapping_add(0x7000);
+    let isn_s = PULSE_TCP_SEQ.wrapping_add(0x6EED_7000);
+    let key_c = pulse::tcp::TcpKey {
+        src_ip: E1K_IP,
+        src_port: c_port,
+        dst_ip: E1K_IP,
+        dst_port: s_port,
+    };
+    let key_s = pulse::tcp::TcpKey {
+        src_ip: E1K_IP,
+        src_port: s_port,
+        dst_ip: E1K_IP,
+        dst_port: c_port,
+    };
+    let idx_c = crate::vnet::tcp_conn_open(
+        key_c,
+        pulse::tcp::ConnState::SynSent,
+        isn_c,
+        0,
+        PULSE_TCP_WIN,
+        1460,
+    )
+    .map_err(|_| E1kError::NotUp)?;
+    let idx_s = crate::vnet::tcp_conn_open(
+        key_s,
+        pulse::tcp::ConnState::Listen,
+        isn_s,
+        0,
+        PULSE_TCP_WIN,
+        1460,
+    )
+    .map_err(|_| E1kError::NotUp)?;
+    // 握手记账承接（SYN 序号消耗 sent(1) + SYN-ACK ack 域馈入——槽位
+    // API 拍序，t197 同谱纪律）。
+    crate::vnet::tcp_conn_sent(idx_c, 1).ok_or(E1kError::NotUp)?;
+    if crate::vnet::tcp_conn_ack(idx_c, isn_c.wrapping_add(1), PULSE_TCP_WIN) != Some(true) {
+        return Err(E1kError::NotUp);
+    }
+    let mut rep = TcpConnFrtxReport {
+        dup_ok: false,
+        inflate_ok: false,
+        exit_ok: false,
+        state_ok: false,
+    };
+    // 三段 4 B 出域（tap 对账 payload==4 + 槽位 sent 记账——seg3 对端
+    // 丢失域，lane 不投递 server 槽）。
+    let seg_pay: [&[u8; 4]; 3] = [b"FRXA", b"FRXB", b"FRXC"];
+    for (i, pay) in seg_pay.iter().enumerate() {
+        E1K_TCP_CONNFR_STAGE.store(i as u64 + 1, Ordering::Release);
+        let seq = isn_c.wrapping_add(1 + (i as u32) * 4);
+        let mut f = [0u8; E1K_BUF_SIZE];
+        let n = tcp_frame_build(
+            mac,
+            mac,
+            E1K_IP,
+            E1K_IP,
+            c_port,
+            s_port,
+            seq,
+            isn_s.wrapping_add(1),
+            pulse::tcp::FLAG_ACK | pulse::tcp::FLAG_PSH,
+            PULSE_TCP_WIN,
+            *pay,
+            &mut f,
+        )
+        .ok_or(E1kError::BadLen)?;
+        let v = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
+        if !matches!(v, RxVerdict::Tcp { payload, .. } if payload == 4) {
+            return Err(E1kError::NotUp);
+        }
+        crate::vnet::tcp_conn_sent(idx_c, 4).ok_or(E1kError::NotUp)?;
+    }
+    let snd_max = isn_c.wrapping_add(13);
+    let dup_ack = isn_c.wrapping_add(9);
+    // 累积 ACK（seg1+seg2 收讫——una 推进至 seg3 首序）。
+    {
+        E1K_TCP_CONNFR_STAGE.store(10, Ordering::Release);
+        let mut f = [0u8; E1K_BUF_SIZE];
+        let n = tcp_frame_build(
+            mac,
+            mac,
+            E1K_IP,
+            E1K_IP,
+            s_port,
+            c_port,
+            isn_s.wrapping_add(1),
+            dup_ack,
+            pulse::tcp::FLAG_ACK,
+            PULSE_TCP_WIN,
+            &[],
+            &mut f,
+        )
+        .ok_or(E1kError::BadLen)?;
+        let _ = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
+        if crate::vnet::tcp_conn_ack(idx_c, dup_ack, PULSE_TCP_WIN) != Some(true) {
+            return Err(E1kError::NotUp);
+        }
+    }
+    // dup ACK ×3 槽位拍（阈值前 None 双目 + EnterRecovery 槽内自动随行
+    // ——cwnd 膨胀初域金值，消费方零手工耦合）。
+    let mut infl = false;
+    for k in 0..3u32 {
+        E1K_TCP_CONNFR_STAGE.store(20 + u64::from(k), Ordering::Release);
+        let mut f = [0u8; E1K_BUF_SIZE];
+        let n = tcp_frame_build(
+            mac,
+            mac,
+            E1K_IP,
+            E1K_IP,
+            s_port,
+            c_port,
+            isn_s.wrapping_add(1),
+            dup_ack,
+            pulse::tcp::FLAG_ACK,
+            PULSE_TCP_WIN,
+            &[],
+            &mut f,
+        )
+        .ok_or(E1kError::BadLen)?;
+        let _ = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
+        if crate::vnet::tcp_conn_ack(idx_c, dup_ack, PULSE_TCP_WIN) != Some(false) {
+            return Err(E1kError::NotUp); // dup ACK 零推进
+        }
+        let (action, cwnd, ssthresh) =
+            crate::vnet::tcp_conn_frtx_dup(idx_c).ok_or(E1kError::NotUp)?;
+        match (k, action) {
+            (0 | 1, pulse::tcp::FastRtxAction::None) => {}
+            (2, pulse::tcp::FastRtxAction::EnterRecovery) => {
+                // 膨胀初域金值：ssthresh = max(flight/2, 2·SMSS) = 2920
+                //（flight = nxt − una = 4）/ cwnd = ssthresh + 3·SMSS =
+                // 7300——槽内 on_fast_rtx 自动随行（t197 同谱四元）。
+                infl = cwnd == 7300 && ssthresh == 2920;
+            }
+            _ => return Err(E1kError::NotUp),
+        }
+    }
+    rep.dup_ok = infl
+        && crate::vnet::tcp_conn_frtx_state(idx_c)
+            == Some((true, 3, snd_max, 7300, 2920));
+    // 恢复域 dup → Inflate（槽内 on_fast_inflate 自动随行——cwnd 8760
+    // = 7300 + SMSS 膨胀域显形）。
+    E1K_TCP_CONNFR_STAGE.store(30, Ordering::Release);
+    let (action, cwnd, ssthresh) =
+        crate::vnet::tcp_conn_frtx_dup(idx_c).ok_or(E1kError::NotUp)?;
+    rep.inflate_ok =
+        action == pulse::tcp::FastRtxAction::Inflate && cwnd == 8760 && ssthresh == 2920;
+    // 新 ACK 越恢复点 → 出恢复 + 槽内收缩自动随行（deflate 金值 2920）。
+    E1K_TCP_CONNFR_STAGE.store(40, Ordering::Release);
+    let mut f = [0u8; E1K_BUF_SIZE];
+    let n = tcp_frame_build(
+        mac,
+        mac,
+        E1K_IP,
+        E1K_IP,
+        s_port,
+        c_port,
+        isn_s.wrapping_add(1),
+        snd_max,
+        pulse::tcp::FLAG_ACK,
+        PULSE_TCP_WIN,
+        &[],
+        &mut f,
+    )
+    .ok_or(E1kError::BadLen)?;
+    let _ = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
+    if crate::vnet::tcp_conn_ack(idx_c, snd_max, PULSE_TCP_WIN) != Some(true) {
+        return Err(E1kError::NotUp);
+    }
+    let exited = crate::vnet::tcp_conn_frtx_ack(idx_c, snd_max).ok_or(E1kError::NotUp)?;
+    rep.exit_ok = exited
+        && crate::vnet::tcp_conn_frtx_state(idx_c) == Some((false, 0, snd_max, 2920, 2920));
+    // NEG① 跨槽隔离（邻槽从未收 dup——IW 恒定零越域）+ NEG② 非恢复域
+    // 出恢复零动作 + NEG③ 越界槽 None fail-visible。
+    E1K_TCP_CONNFR_STAGE.store(50, Ordering::Release);
+    let neg_iso = crate::vnet::tcp_conn_frtx_dup(idx_s)
+        == Some((pulse::tcp::FastRtxAction::None, 2920, u32::MAX))
+        && crate::vnet::tcp_conn_frtx_state(idx_s)
+            .is_some_and(|(r, d, _, c, s)| !r && d == 1 && c == 2920 && s == u32::MAX);
+    let neg_nonrec =
+        crate::vnet::tcp_conn_frtx_ack(idx_s, isn_s.wrapping_add(1)) == Some(false);
+    let oob = crate::vnet::TCP_CONN_SLOTS;
+    let neg_oob = crate::vnet::tcp_conn_frtx_dup(oob).is_none()
+        && crate::vnet::tcp_conn_frtx_ack(oob, 0).is_none()
+        && crate::vnet::tcp_conn_frtx_state(oob).is_none();
+    rep.state_ok = neg_iso && neg_nonrec && neg_oob;
+    // 收口：close 双槽 + count 归零（连接表释放复用回收面）。
+    if crate::vnet::tcp_conn_close(idx_c).is_err() || crate::vnet::tcp_conn_close(idx_s).is_err()
+    {
+        return Err(E1kError::NotUp);
+    }
+    if crate::vnet::tcp_conn_count() != 0 {
+        return Err(E1kError::NotUp);
+    }
+    if !(rep.dup_ok && rep.inflate_ok && rep.exit_ok && rep.state_ok) {
+        return Err(E1kError::NotUp);
+    }
+    E1K_TCP_CONNFR_STAGE.store(0, Ordering::Release);
+    Ok(rep)
+}
+
+/// ConnTable 槽位 SACK 记账纵深成果（t201 断言域——记账推进/裸洞判读/
+/// 洞位定点重传/洞闭合收口四目）。
+#[derive(Debug, Clone, Copy)]
+pub struct TcpConnSackReport {
+    /// dup ACK SACK 随行 → 槽位记账推进（sack_hi 右缘 = seg3 尾序）。
+    pub apply_ok: bool,
+    /// 裸洞判读（una < sack_hi → 洞位候选判真）+ 陈旧/越域/空块族 NEG。
+    pub gap_ok: bool,
+    /// 洞位定点重传段出环（seq = una 洞首 + payload 单事实源对账）。
+    pub hole_ok: bool,
+    /// 洞闭合收口（补齐 ACK → una==nxt → gap 归 false + close 归零）。
+    pub close_ok: bool,
+}
+
+/// M60-CONNSACK（笔127）ConnTable 槽位 SACK 记账纵深活体车道（t201
+/// 断言域）：**vnet 全局连接表驱动域**——seg2 单段丢失域（seg1 累积
+/// ACK + seg3 乱序滞留 SACK 块随行）→ 槽位记账拍
+/// [`crate::vnet::tcp_conn_sack_apply`]（sack_hi 右缘推进 + 选项域段出
+/// 环复账）→ 裸洞判读拍 [`crate::vnet::tcp_conn_sack_gap`]（una < sack_hi
+/// 洞位候选判真）→ 洞位定点重传 seg2 出环对账 → 补齐 ACK 洞闭合
+/// （una==nxt → gap 归 false）→ 陈旧/越域/空块族/越界槽/邻槽 NEG 五目
+/// + close 归零。
+pub fn tcp_conn_sack_lane() -> Result<TcpConnSackReport, E1kError> {
+    let Some(mac) = mac() else {
+        return Err(E1kError::NotUp);
+    };
+    crate::vnet::tcp_conn_reset_all();
+    let (c_port, s_port) = (2610, 2611);
+    let isn_c = PULSE_TCP_ISN_C.wrapping_add(0x9000);
+    let isn_s = PULSE_TCP_SEQ.wrapping_add(0x6EED_9000);
+    let key_c = pulse::tcp::TcpKey {
+        src_ip: E1K_IP,
+        src_port: c_port,
+        dst_ip: E1K_IP,
+        dst_port: s_port,
+    };
+    let key_s = pulse::tcp::TcpKey {
+        src_ip: E1K_IP,
+        src_port: s_port,
+        dst_ip: E1K_IP,
+        dst_port: c_port,
+    };
+    let idx_c = crate::vnet::tcp_conn_open(
+        key_c,
+        pulse::tcp::ConnState::SynSent,
+        isn_c,
+        0,
+        PULSE_TCP_WIN,
+        1460,
+    )
+    .map_err(|_| E1kError::NotUp)?;
+    let idx_s = crate::vnet::tcp_conn_open(
+        key_s,
+        pulse::tcp::ConnState::Listen,
+        isn_s,
+        0,
+        PULSE_TCP_WIN,
+        1460,
+    )
+    .map_err(|_| E1kError::NotUp)?;
+    crate::vnet::tcp_conn_sent(idx_c, 1).ok_or(E1kError::NotUp)?;
+    if crate::vnet::tcp_conn_ack(idx_c, isn_c.wrapping_add(1), PULSE_TCP_WIN) != Some(true) {
+        return Err(E1kError::NotUp);
+    }
+    let mut rep = TcpConnSackReport {
+        apply_ok: false,
+        gap_ok: false,
+        hole_ok: false,
+        close_ok: false,
+    };
+    // 三段 4 B 出域（seg2 对端丢失域——seg1 累积收讫 + seg3 乱序滞留）。
+    let seg_pay: [&[u8; 4]; 3] = [b"SCKA", b"SCKB", b"SCKC"];
+    for (i, pay) in seg_pay.iter().enumerate() {
+        E1K_TCP_CONNSK_STAGE.store(i as u64 + 1, Ordering::Release);
+        let seq = isn_c.wrapping_add(1 + (i as u32) * 4);
+        let mut f = [0u8; E1K_BUF_SIZE];
+        let n = tcp_frame_build(
+            mac,
+            mac,
+            E1K_IP,
+            E1K_IP,
+            c_port,
+            s_port,
+            seq,
+            isn_s.wrapping_add(1),
+            pulse::tcp::FLAG_ACK | pulse::tcp::FLAG_PSH,
+            PULSE_TCP_WIN,
+            *pay,
+            &mut f,
+        )
+        .ok_or(E1kError::BadLen)?;
+        let v = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
+        if !matches!(v, RxVerdict::Tcp { payload, .. } if payload == 4) {
+            return Err(E1kError::NotUp);
+        }
+        crate::vnet::tcp_conn_sent(idx_c, 4).ok_or(E1kError::NotUp)?;
+    }
+    let una_2 = isn_c.wrapping_add(5); // seg2 首序（洞位）
+    let seg3_seq = isn_c.wrapping_add(9);
+    let snd_max = isn_c.wrapping_add(13);
+    // 累积 ACK（seg1 收讫——una = seg2 首序 = 洞位）。
+    {
+        E1K_TCP_CONNSK_STAGE.store(10, Ordering::Release);
+        let mut f = [0u8; E1K_BUF_SIZE];
+        let n = tcp_frame_build(
+            mac,
+            mac,
+            E1K_IP,
+            E1K_IP,
+            s_port,
+            c_port,
+            isn_s.wrapping_add(1),
+            una_2,
+            pulse::tcp::FLAG_ACK,
+            PULSE_TCP_WIN,
+            &[],
+            &mut f,
+        )
+        .ok_or(E1kError::BadLen)?;
+        let _ = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
+        if crate::vnet::tcp_conn_ack(idx_c, una_2, PULSE_TCP_WIN) != Some(true) {
+            return Err(E1kError::NotUp);
+        }
+    }
+    // dup ACK + SACK 块随行（seg3 乱序滞留通告——选项域段出环复账）。
+    let blocks = [pulse::tcp::SackBlock {
+        left: seg3_seq,
+        right: snd_max,
+    }];
+    E1K_TCP_CONNSK_STAGE.store(20, Ordering::Release);
+    let mut opt = [0u8; 40];
+    let on = pulse::tcp::sack_encode(&blocks, &mut opt).ok_or(E1kError::NotUp)?;
+    let mut f = [0u8; E1K_BUF_SIZE];
+    let n = tcp_frame_build_opts(
+        mac,
+        mac,
+        E1K_IP,
+        E1K_IP,
+        s_port,
+        c_port,
+        isn_s.wrapping_add(1),
+        una_2,
+        pulse::tcp::FLAG_ACK,
+        PULSE_TCP_WIN,
+        &opt[..on],
+        &[],
+        &mut f,
+    )
+    .ok_or(E1kError::BadLen)?;
+    let _ = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
+    // 出环复账：parse_with_opts → sack_decode → 块族逐值对账（t198
+    // 同谱——返回序 (hdr, opts, payload)，opts 居第二位）。
+    let seg = &f[34..n];
+    let (h, opts, _) = pulse::tcp::TcpHdr::parse_with_opts(seg).ok_or(E1kError::NotUp)?;
+    let decoded = pulse::tcp::sack_decode(opts);
+    let echo_ok = h.ack_seq == una_2
+        && decoded.is_some_and(|d| d.len() == 1 && d[0] == blocks[0])
+        && pulse::tcp::verify(E1K_IP, E1K_IP, seg);
+    // 槽位记账拍：sack_hi 右缘推进（串行域 (isn, nxt] 闸）。
+    let advanced = crate::vnet::tcp_conn_sack_apply(idx_c, &blocks).ok_or(E1kError::NotUp)?;
+    let triple = crate::vnet::tcp_conn_sack_state(idx_c).ok_or(E1kError::NotUp)?;
+    rep.apply_ok = advanced && triple == (snd_max, una_2, snd_max) && echo_ok;
+    // 裸洞判读拍：una(=seg2 首) < sack_hi(=seg3 尾) → 洞位候选判真。
+    let gap = crate::vnet::tcp_conn_sack_gap(idx_c).ok_or(E1kError::NotUp)?;
+    // 洞位定点重传 seg2（洞首 = una 定点——payload 单事实源出环对账）。
+    E1K_TCP_CONNSK_STAGE.store(30, Ordering::Release);
+    let mut f = [0u8; E1K_BUF_SIZE];
+    let n = tcp_frame_build(
+        mac,
+        mac,
+        E1K_IP,
+        E1K_IP,
+        c_port,
+        s_port,
+        una_2,
+        isn_s.wrapping_add(1),
+        pulse::tcp::FLAG_ACK | pulse::tcp::FLAG_PSH,
+        PULSE_TCP_WIN,
+        b"SCKB",
+        &mut f,
+    )
+    .ok_or(E1kError::BadLen)?;
+    let seg = &f[34..n];
+    let (h, pl) = pulse::tcp::TcpHdr::parse(seg).ok_or(E1kError::NotUp)?;
+    rep.hole_ok = gap && h.seq == una_2 && pl == b"SCKB" && pulse::tcp::verify(E1K_IP, E1K_IP, seg);
+    let _ = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
+    // NEG① 陈旧块零推进 + NEG② 越域块（right > nxt）零推进 + NEG③ 空块
+    // 族零推进 + NEG④ 越界槽 None + NEG⑤ 邻槽无洞域 gap false。
+    E1K_TCP_CONNSK_STAGE.store(40, Ordering::Release);
+    let neg_stale = crate::vnet::tcp_conn_sack_apply(idx_c, &blocks) == Some(false);
+    let neg_oob_block = crate::vnet::tcp_conn_sack_apply(
+        idx_c,
+        &[pulse::tcp::SackBlock {
+            left: snd_max,
+            right: snd_max.wrapping_add(4),
+        }],
+    ) == Some(false);
+    let neg_empty = crate::vnet::tcp_conn_sack_apply(idx_c, &[]) == Some(false);
+    let oob = crate::vnet::TCP_CONN_SLOTS;
+    let neg_oob_slot = crate::vnet::tcp_conn_sack_apply(oob, &blocks).is_none()
+        && crate::vnet::tcp_conn_sack_gap(oob).is_none()
+        && crate::vnet::tcp_conn_sack_state(oob).is_none();
+    let neg_neighbor = crate::vnet::tcp_conn_sack_gap(idx_s) == Some(false);
+    rep.gap_ok = gap
+        && neg_stale
+        && neg_oob_block
+        && neg_empty
+        && neg_oob_slot
+        && neg_neighbor;
+    // 补齐 ACK（seg2 补齐收讫 + seg3 已滞留 → 全确认）→ 洞闭合收口。
+    E1K_TCP_CONNSK_STAGE.store(50, Ordering::Release);
+    let mut f = [0u8; E1K_BUF_SIZE];
+    let n = tcp_frame_build(
+        mac,
+        mac,
+        E1K_IP,
+        E1K_IP,
+        s_port,
+        c_port,
+        isn_s.wrapping_add(1),
+        snd_max,
+        pulse::tcp::FLAG_ACK,
+        PULSE_TCP_WIN,
+        &[],
+        &mut f,
+    )
+    .ok_or(E1kError::BadLen)?;
+    let _ = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
+    if crate::vnet::tcp_conn_ack(idx_c, snd_max, PULSE_TCP_WIN) != Some(true) {
+        return Err(E1kError::NotUp);
+    }
+    let triple_after = crate::vnet::tcp_conn_sack_state(idx_c).ok_or(E1kError::NotUp)?;
+    let gap_closed = crate::vnet::tcp_conn_sack_gap(idx_c).ok_or(E1kError::NotUp)?;
+    rep.close_ok = triple_after == (snd_max, snd_max, snd_max) && !gap_closed;
+    // 收口：close 双槽 + count 归零。
+    if crate::vnet::tcp_conn_close(idx_c).is_err() || crate::vnet::tcp_conn_close(idx_s).is_err()
+    {
+        return Err(E1kError::NotUp);
+    }
+    if crate::vnet::tcp_conn_count() != 0 {
+        return Err(E1kError::NotUp);
+    }
+    if !(rep.apply_ok && rep.gap_ok && rep.hole_ok && rep.close_ok) {
+        return Err(E1kError::NotUp);
+    }
+    E1K_TCP_CONNSK_STAGE.store(0, Ordering::Release);
+    Ok(rep)
+}

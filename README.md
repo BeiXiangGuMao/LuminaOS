@@ -20,11 +20,11 @@ crate + 内核 + xtask 构建工具）。
 | USB（xHCI） | 可用 | TRB/TD 数据车道、链式 TRB、中断化；集线器三级级联（RouteString）；HID 键盘真件车道 |
 | 显示与字体 | 可用 | 1080p LFB 显示面；矢量字体栅格化（抗锯齿）；GPU 加速车道（Fill/Blit/Blend 命令面） |
 | 桌面链（Wayland 语义） | 可用（实验） | 用户态合成器 waycomp；xdg_shell/xdg_popup/窗口状态族；键鼠输入链（布局政策域挂账） |
-| 网络 | 可用（实验） | virtio-net + e1000 真件驱动；UDP/TCP（握手、重传、零窗探测、被动关闭、快速重传、SACK、时间戳、连接表）；内核 TCP 回显服务（e1000 4242 端口——slirp 外部域真会话承接：`-append netecho` 武装）；DNS 解析（CNAME 跟进、缓存） |
+| 网络 | 可用（实验） | virtio-net + e1000 真件驱动；UDP/TCP（握手、重传、零窗探测、被动关闭、快速重传、SACK、时间戳、连接表 + 拥塞面纵深——快速恢复槽位拍序/SACK 记账与裸洞判读随槽驻留）；内核 TCP 回显服务（e1000 4242 端口——slirp 外部域真会话承接：`-append netecho` 武装）；DNS 解析（CNAME 跟进、缓存） |
 | 物理真机 | 未开始 | 见挂账 |
 
-自检基线 199/199（QEMU 退出码 33 自动验收）；CI 冒烟标记 S8 required 388 +
-longrun 396 双面板；一轮冒烟约 7 分钟。注：少数时序敏感自检在宿主高负载下
+自检基线 201/201（QEMU 退出码 33 自动验收）；CI 冒烟标记 S8 required 398 +
+longrun 406 双面板；一轮冒烟约 7 分钟。注：少数时序敏感自检在宿主高负载下
 会轮换摆动（冷却复跑口径在案，非内核缺陷）。
 
 ## 快速开始
@@ -51,7 +51,7 @@ cargo run -p xtask -- image
 
 产物在 lumina-build/artifacts/：
 
-- lumina-os-image-v0.46.0.tar.gz，解包后含：
+- lumina-os-image-v0.47.0.tar.gz，解包后含：
   - lumina-kernel.bin——multiboot1 裸映像（objcopy 产出，32 位可装载）
   - initrd/——multiboot module 四件（busybox 静态、busybox-dynamic、
     musl loader、DejaVu 字体）
@@ -62,7 +62,7 @@ cargo run -p xtask -- image
 启动：
 
 ```bash
-tar xzf lumina-os-image-v0.46.0.tar.gz && cd lumina-os-image-v0.46.0
+tar xzf lumina-os-image-v0.47.0.tar.gz && cd lumina-os-image-v0.47.0
 sh run-qemu.sh                     # 图形窗 + 串口控制台（前台）
 LUMINA_DISPLAY=none sh run-qemu.sh # 无显示环境
 ```

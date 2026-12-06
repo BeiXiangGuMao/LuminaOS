@@ -2506,6 +2506,85 @@ pub fn tcp_conn_send_credit(idx: usize, avail_window: u32) -> Option<u32> {
         .map(|c| c.cwnd.send_credit(avail_window))
 }
 
+/// 槽位快速重传 dup ACK 拍（M60-CONNFRTX 笔126 ConnTable 拥塞面纵深域
+/// ——[`pulse::tcp::FastRtx::on_dup_ack`] 态机消费 + CcState 快速恢复
+/// 拍**槽内自动随行**）：EnterRecovery → [`pulse::tcp::CcState::on_fast_rtx`]
+/// （flight = nxt − una 在飞记账，膨胀初域）；Inflate →
+/// [`pulse::tcp::CcState::on_fast_inflate`]（恢复域每 dup 膨胀）；None
+/// 零动作（阈值前计数域）。返回 Some((action, cwnd, ssthresh))（拍后
+/// 读数——金值取证面）；None = 槽位缺失 fail-visible。
+pub fn tcp_conn_frtx_dup(idx: usize) -> Option<(pulse::tcp::FastRtxAction, u32, u32)> {
+    tcp_conns_mut().and_then(|t| t.slot_mut(idx)).map(|c| {
+        let action = c.frtx.on_dup_ack(c.swnd.nxt());
+        match action {
+            pulse::tcp::FastRtxAction::EnterRecovery => {
+                let flight = c.swnd.nxt().wrapping_sub(c.swnd.una());
+                c.cwnd.on_fast_rtx(flight);
+            }
+            pulse::tcp::FastRtxAction::Inflate => {
+                c.cwnd.on_fast_inflate();
+            }
+            pulse::tcp::FastRtxAction::None => {}
+        }
+        (action, c.cwnd.cwnd(), c.cwnd.ssthresh())
+    })
+}
+
+/// 槽位快速恢复出恢复拍（新 ACK 消费——[`pulse::tcp::FastRtx::on_ack`]
+/// 态机消费 + 出恢复时槽内自动随行
+/// [`pulse::tcp::CcState::on_fast_recovery_exit`] 收缩拍）：Some(true) =
+/// ack 越恢复点出恢复 + cwnd deflate 已随行；Some(false) = 未越点
+/// （部分确认域——恢复保持）/ 非恢复域零动作；None = 槽位缺失。
+pub fn tcp_conn_frtx_ack(idx: usize, ack: u32) -> Option<bool> {
+    tcp_conns_mut().and_then(|t| t.slot_mut(idx)).map(|c| {
+        let exited = c.frtx.on_ack(ack);
+        if exited {
+            c.cwnd.on_fast_recovery_exit();
+        }
+        exited
+    })
+}
+
+/// 槽位快速重传态取证读出：Some((in_recovery, dup_acks, recovery_point,
+/// cwnd, ssthresh))——五元金值断言面（恢复域记账全谱随槽驻留显形）。
+pub fn tcp_conn_frtx_state(idx: usize) -> Option<(bool, u32, u32, u32, u32)> {
+    tcp_conns_mut()?.slot(idx).map(|c| {
+        (
+            c.frtx.in_recovery(),
+            c.frtx.dup_acks(),
+            c.frtx.recovery_point(),
+            c.cwnd.cwnd(),
+            c.cwnd.ssthresh(),
+        )
+    })
+}
+
+/// 槽位 SACK 记账拍（M60-CONNSACK 笔127 ConnTable 拥塞面纵深域
+/// ——[`pulse::tcp::TcpConn::on_sack_blocks`] 槽内记账推进）：块族右缘
+/// 串行域推进 `sack_hi`；Some(true) = 至少一块推进；Some(false) = 全块
+/// 陈旧/越域零推进（fail-visible 记账域）；None = 槽位缺失。
+pub fn tcp_conn_sack_apply(idx: usize, blocks: &[pulse::tcp::SackBlock]) -> Option<bool> {
+    tcp_conns_mut()
+        .and_then(|t| t.slot_mut(idx))
+        .map(|c| c.on_sack_blocks(blocks))
+}
+
+/// 槽位 SACK 裸洞判读拍（洞位定点重传候选域）：`una < sack_hi`（已选认
+/// 区右缘越过未确认首序——una..sack_hi 存在裸洞候选）返 true；洞闭合
+/// （una 追平 sack_hi）返 false；None = 槽位缺失。发送侧消费序：dup
+/// ACK SACK 随行 → 记账推进 → 裸洞判真 → 洞位定点重传。
+pub fn tcp_conn_sack_gap(idx: usize) -> Option<bool> {
+    tcp_conns_mut()?.slot(idx).map(|c| pulse::tcp::seq_lt(c.swnd.una(), c.sack_hi))
+}
+
+/// 槽位 SACK 记账取证读出：Some((sack_hi, una, nxt))——洞位判读三元
+/// 对账面（记账推进 / 洞闭合双域金值锚）。
+pub fn tcp_conn_sack_state(idx: usize) -> Option<(u32, u32, u32)> {
+    tcp_conns_mut()?
+        .slot(idx)
+        .map(|c| (c.sack_hi, c.swnd.una(), c.swnd.nxt()))
+}
+
 /// 槽位 WS 协商落账：生效移位（双方 SYN 域）写 WS 旁账并回读。
 pub fn tcp_conn_ws_negotiate(
     idx: usize,
