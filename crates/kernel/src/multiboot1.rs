@@ -115,6 +115,35 @@ pub fn usable_regions(info: u32, out: &mut Vec<Region>) {
     }
 }
 
+/// 内核引导命令行读出（multiboot1 flags bit 2——cmdline 物理地址域；
+/// NUL 终结逐字节拷入 `out`，返回拷入字节数；旗缺/零址/越上界即停）。
+///
+/// 口径（M60-SLIRPEXT）：外部真会话承接引导旗标消费面——`-append`
+/// 命令行域首次消费（v0 单介质契约扩面：模块 cmdline 不动，内核
+/// cmdline 只读判定）。
+pub fn cmdline_bytes(info: u32, out: &mut [u8]) -> usize {
+    const FLAG_CMDLINE: u32 = 0x4;
+    const CMDLINE_MAX: u64 = 256;
+    let base = info as u64;
+    if phys::read_u32(base) & FLAG_CMDLINE == 0 {
+        return 0;
+    }
+    let addr = phys::read_u32(base + 16) as u64;
+    if addr == 0 {
+        return 0;
+    }
+    let mut n = 0usize;
+    while n < out.len() && (n as u64) < CMDLINE_MAX {
+        let b = phys::read_u8(addr + n as u64);
+        if b == 0 {
+            break;
+        }
+        out[n] = b;
+        n += 1;
+    }
+    n
+}
+
 /// 第 `index` 个 module 的物理区间 `(start, end)`（mod_start/mod_end；
 /// 越界/零长/超 [`MODULE_MAX_BYTES`] 防御环值 → None）。
 ///

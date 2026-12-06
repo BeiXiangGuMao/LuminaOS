@@ -137,6 +137,57 @@ impl TcpHdr {
         out[HDR_LEN..total].copy_from_slice(payload);
         Some(total)
     }
+
+    /// 编码带选项域段（SACK 真车道消费面——[`TcpHdr::encode`] 扩域）。
+    ///
+    /// 闸序：选项域 ≤ 40 B → 4 字节对齐补齐（NOP 0x01 填充——RFC 9293
+    /// §3.3.1 选项域对齐口径）→ 总长容量闸 fail-visible。data_offset
+    /// = 5 + 选项字数；校验和域基线 0（调用方重铸——encode 同谱）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_opts(
+        src_port: u16,
+        dst_port: u16,
+        seq: u32,
+        ack_seq: u32,
+        flags: u16,
+        window: u16,
+        opts: &[u8],
+        payload: &[u8],
+        out: &mut [u8],
+    ) -> Option<usize> {
+        if opts.len() > 40 {
+            return None;
+        }
+        let pad = (4 - opts.len() % 4) % 4;
+        let opt_words = (opts.len() + pad) / 4;
+        let total = HDR_LEN + opt_words * 4 + payload.len();
+        if out.len() < total {
+            return None;
+        }
+        out[0..2].copy_from_slice(&src_port.to_be_bytes());
+        out[2..4].copy_from_slice(&dst_port.to_be_bytes());
+        out[4..8].copy_from_slice(&seq.to_be_bytes());
+        out[8..12].copy_from_slice(&ack_seq.to_be_bytes());
+        out[12] = ((5 + opt_words) as u8) << 4;
+        out[13] = (flags & 0xFF) as u8;
+        out[14..16].copy_from_slice(&window.to_be_bytes());
+        out[16..18].copy_from_slice(&0u16.to_be_bytes()); // 校验和域基线 0
+        out[18..20].copy_from_slice(&0u16.to_be_bytes()); // urgent v0 恒 0
+        out[HDR_LEN..HDR_LEN + opts.len()].copy_from_slice(opts);
+        for b in out[HDR_LEN + opts.len()..HDR_LEN + opt_words * 4].iter_mut() {
+            *b = 0x01; // NOP 填充（4 字节对齐——对齐域全 NOP 口径）
+        }
+        out[HDR_LEN + opt_words * 4..total].copy_from_slice(payload);
+        Some(total)
+    }
+
+    /// 解析带选项域段（返回头 + 选项域切片 + 载荷切片——SACK 消费面
+    /// [`TcpHdr::parse`] 扩域；闸序全同 parse）。
+    pub fn parse_with_opts(seg: &[u8]) -> Option<(TcpHdr, &[u8], &[u8])> {
+        let (hdr, payload) = TcpHdr::parse(seg)?;
+        let hdr_len = usize::from(hdr.data_offset) * 4;
+        Some((hdr, &seg[HDR_LEN..hdr_len], payload))
+    }
 }
 
 /// TCP 校验和（RFC 9293，伪头 proto 6——与 UDP 共用折叠核心）。
@@ -1114,6 +1165,13 @@ pub struct TcpConn {
     pub swnd: SendWindow,
     /// 接收乱序重组窗（定容 [`TCP_CONN_REASM_CAP`]）。
     pub reasm: ReasmBuf<TCP_CONN_REASM_CAP>,
+    /// 快速重传/快速恢复态机（RFC 5681 §3.2——dup ACK 计数 + 恢复点
+    /// 记账；M60 续批真车道消费域接入——dup ACK 拍 → EnterRecovery →
+    /// 出恢复判读全谱随槽驻留）。
+    pub frtx: FastRtx,
+    /// SACK 记账面（对端已选认最高右缘——u32 串行域；v0 消费域：
+    /// 记账显形 + 洞位判读直驱定点重传 [`sack_una_covered`]）。
+    pub sack_hi: u32,
 }
 
 impl TcpConn {
@@ -1129,7 +1187,23 @@ impl TcpConn {
             persist: PersistTimer::new(),
             swnd: SendWindow::new(isn, peer_win),
             reasm: ReasmBuf::new(peer_isn.wrapping_add(1)),
+            frtx: FastRtx::new(),
+            sack_hi: isn,
         }
+    }
+
+    /// SACK 消费拍（记账面——块族最高右缘推进 [`TcpConn::sack_hi`]；
+    /// 返回是否推进）。域闸：右缘仅收 `(sack_hi, nxt]` 串行域——陈旧
+    /// / 越域块零动作 fail-visible（M60-SACKBIDIR t198 真车道消费域）。
+    pub fn on_sack_blocks(&mut self, blocks: &[SackBlock]) -> bool {
+        let mut advanced = false;
+        for b in blocks {
+            if seq_lt(self.sack_hi, b.right) && seq_le(b.right, self.swnd.nxt) {
+                self.sack_hi = b.right;
+                advanced = true;
+            }
+        }
+        advanced
     }
 }
 
@@ -2117,8 +2191,9 @@ pub enum FastRtxAction {
 }
 
 /// 快速恢复态机（RFC 5681 补全域——dup ACK 计数 + 恢复点记账 + 出
-/// 恢复判读；零 unsafe 零 panic）。
-#[derive(Debug)]
+/// 恢复判读；零 unsafe 零 panic；Copy 语义面——[`TcpConn`] 聚合账面
+/// 槽体嵌入定式，M60 续批真车道消费域接入）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FastRtx {
     dup_acks: u32,
     in_recovery: bool,
@@ -2269,6 +2344,17 @@ pub fn sack_blocks_from_reasm<const N: usize>(buf: &ReasmBuf<N>) -> Vec<SackBloc
         .take(SACK_MAX_BLOCKS)
         .map(|(left, right)| SackBlock { left, right })
         .collect()
+}
+
+/// SACK 覆盖判读（发送侧消费面——`una` 是否已被某块覆盖：`b.left ≤
+/// una < b.right` 串行域判读）。true = 已覆盖（重传押后——洞不在
+/// una 前沿）；false = una 裸洞（快速重传定点候选——M60-SACKBIDIR
+/// t198 洞位判读直驱域）。
+#[must_use]
+pub fn sack_una_covered(una: u32, blocks: &[SackBlock]) -> bool {
+    blocks
+        .iter()
+        .any(|b| seq_le(b.left, una) && seq_lt(una, b.right))
 }
 
 /// 时间戳选项编码（RFC 7323 TSopt——kind 8 len 10 TSval/TSecr u32 LE 对）。
@@ -2548,5 +2634,130 @@ mod m49_tcp63_tests {
             "旧段 tsecr 不采样（Karn 域）"
         );
         assert_eq!(t.on_ack_tsecr(300, 30_000), Some(5_000), "新槽命中采样");
+    }
+
+    // ---- M60 续批三笔语义面单测（笔123 FASTRTX / 笔124 SACKBIDIR）----
+
+    #[test]
+    fn encode_opts_sack_roundtrip() {
+        use super::{sack_decode, sack_encode, SackBlock};
+        let blocks = [SackBlock {
+            left: 100,
+            right: 104,
+        }];
+        let mut opt = [0u8; 16];
+        let n = sack_encode(&blocks, &mut opt).expect("sack_encode 单块 10 B");
+        assert_eq!(n, 10);
+        let mut seg = [0u8; HDR_LEN + 12 + 7];
+        let total = TcpHdr::encode_opts(
+            1000,
+            2000,
+            42,
+            43,
+            FLAG_ACK,
+            8192,
+            &opt[..n],
+            b"payload",
+            &mut seg,
+        )
+        .expect("encode_opts");
+        // 10 B SACK + 2 B NOP 对齐 → 选项域 12 B = 3 字
+        assert_eq!(total, HDR_LEN + 12 + 7);
+        let (h, opts, pl) = TcpHdr::parse_with_opts(&seg).expect("parse_with_opts");
+        assert_eq!(h.data_offset, 8, "data_offset = 5 + 3 选项字");
+        assert_eq!(pl, b"payload");
+        let dec = sack_decode(opts).expect("sack_decode");
+        assert_eq!(dec.len(), 1);
+        assert_eq!(dec[0], blocks[0]);
+    }
+
+    #[test]
+    fn encode_opts_gates() {
+        let mut seg = [0u8; 128];
+        // 超 40 B 选项域拒收（fail-visible）
+        let big = [0u8; 41];
+        assert!(TcpHdr::encode_opts(1, 2, 3, 4, 0, 10, &big, b"", &mut seg).is_none());
+        // 零选项域 = encode 同谱（offset 5 / 选项空）
+        let n = TcpHdr::encode_opts(1, 2, 3, 4, FLAG_SYN, 10, &[], b"", &mut seg).expect("ok");
+        assert_eq!(n, HDR_LEN);
+        let (h, opts, _) = TcpHdr::parse_with_opts(&seg).expect("parse");
+        assert_eq!(h.data_offset, 5);
+        assert!(opts.is_empty());
+        // 容量不足拒收
+        let mut tiny = [0u8; HDR_LEN + 3];
+        assert!(TcpHdr::encode_opts(1, 2, 3, 4, 0, 10, &[5, 10, 0, 8], b"", &mut tiny).is_none());
+    }
+
+    #[test]
+    fn sack_una_covered_golds() {
+        use super::{sack_una_covered, SackBlock};
+        let blocks = [
+            SackBlock {
+                left: 100,
+                right: 108,
+            },
+            SackBlock {
+                left: 120,
+                right: 128,
+            },
+        ];
+        assert!(sack_una_covered(100, &blocks), "una 恰块首——覆盖域");
+        assert!(sack_una_covered(107, &blocks), "una 块内——覆盖域");
+        assert!(!sack_una_covered(108, &blocks), "una 恰块尾右开——裸洞域");
+        assert!(!sack_una_covered(99, &blocks), "una 块前——裸洞域");
+        assert!(sack_una_covered(120, &blocks), "第二块首覆盖");
+        assert!(!sack_una_covered(200, &blocks), "窗外——裸洞域");
+    }
+
+    #[test]
+    fn conn_sack_consume_golds() {
+        use super::{ConnState, SackBlock};
+        let mut c = TcpConn::new(ConnState::Established, 1000, 2000, 8192, 1460);
+        // 发送窗记账：12 B 出域（nxt = 1012）
+        c.swnd.sent(12);
+        // 块 [1004,1008)（seg2 选认——seg1 洞位域）
+        assert!(
+            c.on_sack_blocks(&[SackBlock {
+                left: 1004,
+                right: 1008,
+            }]),
+            "首块记账推进"
+        );
+        assert_eq!(c.sack_hi, 1008, "sack_hi = 块右缘");
+        // 越域块（right > nxt）零动作
+        assert!(
+            !c.on_sack_blocks(&[SackBlock {
+                left: 1012,
+                right: 1024,
+            }]),
+            "越域记账零推进"
+        );
+        // 陈旧块（right ≤ sack_hi）零动作
+        assert!(
+            !c.on_sack_blocks(&[SackBlock {
+                left: 1004,
+                right: 1006,
+            }]),
+            "陈旧记账零推进"
+        );
+        assert_eq!(c.sack_hi, 1008);
+    }
+
+    #[test]
+    fn conn_frtx_recover_golds() {
+        use super::{ConnState, FastRtxAction};
+        let mut c = TcpConn::new(ConnState::Established, 100, 200, 8192, 1460);
+        c.swnd.sent(12);
+        // dup ACK ×1/×2：None（阈值前域）
+        assert_eq!(c.frtx.on_dup_ack(112), FastRtxAction::None);
+        assert_eq!(c.frtx.on_dup_ack(112), FastRtxAction::None);
+        // dup ACK ×3：EnterRecovery（恢复点 = snd_max）
+        assert_eq!(c.frtx.on_dup_ack(112), FastRtxAction::EnterRecovery);
+        assert!(c.frtx.in_recovery());
+        // 部分确认（未越恢复点）——恢复域保持
+        assert!(!c.frtx.on_ack(110), "ack < recovery_point——恢复域保持");
+        // 等点确认（UNA 覆盖域）——出恢复
+        assert!(c.frtx.on_ack(112), "等点即出恢复（UNA 覆盖域）");
+        assert!(!c.frtx.in_recovery());
     }
 }
