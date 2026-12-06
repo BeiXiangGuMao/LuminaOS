@@ -16,15 +16,15 @@ crate + 内核 + xtask 构建工具）。
 | 内核基座（内存/进程/SMP/IPC/syscall） | 可用 | swap 换页、进程组/会话、权限与 exec 记账；ABI v0.26 |
 | shell 与用户程序 | 可用 | ash 交互 shell；busybox 静态运行；musl 动态程序真执行（自研 ld-lumina.so：dlopen/dlsym/TLS/PLT-GOT） |
 | 文件系统 | 可用 | crystal 格式 v1：WAL、快照、校验和 |
-| 块设备（AHCI） | 可用 | 读写扇区、multi-PRDT 分段、FLUSH；NCQ/FPDMA 深度队列与错误恢复（SERR/SDB Error 域、TFES 双恢复臂） |
-| USB（xHCI） | 可用 | TRB/TD 数据车道、链式 TRB、中断化；集线器三级级联（RouteString）；HID 键盘真件车道 |
+| 块设备（AHCI） | 可用 | 读写扇区、multi-PRDT 分段、FLUSH；NCQ/FPDMA 深度队列与错误恢复；双盘并行车道（端口 0/1 独立 DMA） |
+| USB（xHCI） | 可用 | TRB/TD 数据车道、链式 TRB、中断化；集线器三级级联（RouteString）；HID 键盘真件车道；HID mouse 报告消费面（真件车道随拓扑批） |
 | 显示与字体 | 可用 | 1080p LFB 显示面；矢量字体栅格化（抗锯齿）；GPU 加速车道（Fill/Blit/Blend 命令面） |
 | 桌面链（Wayland 语义） | 可用（实验） | 用户态合成器 waycomp；xdg_shell/xdg_popup/窗口状态族；键鼠输入链（布局政策域挂账） |
-| 网络 | 可用（实验） | virtio-net + e1000 真件驱动；UDP/TCP（握手、重传、零窗探测、被动关闭、快速重传、SACK、时间戳、连接表 + 拥塞面纵深——快速恢复槽位拍序/SACK 记账与裸洞判读随槽驻留）；内核 TCP 回显服务（e1000 4242 端口——slirp 外部域真会话承接：`-append netecho` 武装）；DNS 解析（CNAME 跟进、缓存） |
+| 网络 | 可用（实验） | virtio-net + e1000 真件驱动；UDP/TCP（握手、重传、零窗探测、被动关闭、快速重传、SACK、时间戳、连接表 + 拥塞面纵深——快速恢复槽位拍序/SACK 记账与裸洞判读随槽驻留）；内核 TCP 回显服务（e1000 4242 端口——slirp 外部域真会话承接：`-append netecho` 武装 + 大载荷承接〔重组窗 2 KiB〕+ 回显段 RTO 重传臂）；DNS 解析（CNAME 跟进、缓存） |
 | 物理真机 | 未开始 | 见挂账 |
 
-自检基线 201/201（QEMU 退出码 33 自动验收）；CI 冒烟标记 S8 required 398 +
-longrun 406 双面板；一轮冒烟约 7 分钟。注：少数时序敏感自检在宿主高负载下
+自检基线 206/206（QEMU 退出码 33 自动验收）；CI 冒烟标记 S8 required 423 +
+longrun 431 双面板；一轮冒烟约 7 分钟。注：少数时序敏感自检在宿主高负载下
 会轮换摆动（冷却复跑口径在案，非内核缺陷）。
 
 ## 快速开始
@@ -75,13 +75,12 @@ LUMINA_DISPLAY=none sh run-qemu.sh # 无显示环境
 - 真机窗口批次注入域：物理真机三实测（R1/R2/R3）+ PCI level+low 口径复评
   （R1′）+ GPU ICD 实装。协议档见 docs/REALHW-WINDOW-M48.md；真机窗口批次
   击发与数值随实测回填。
-- TCP 服务化车道续域：多连接并发（t194 三会话 tap 交错）、零窗探测
-  （t195 ZWP/persist 击发活体）、被动关闭 CLOSE_WAIT/LAST_ACK（t196 十态
-  机收尾）、快速重传/SACK 真车道消费（t197/t198）、slirp 外部真会话承接
-  （t199 内核回显服务 + bootrun 外部实测轮）均已兑现（M60 开工批 +
-  续批）；余挂账为回显服务大载荷重传面（v0 零损域口径——512 B 重组窗
-  外段 Overflow fail-visible）与回显段零重传面（回显段丢失域依赖对端
-  重驱，无本端 RTO 重发）。
+- TCP 服务化车道续域：多连接并发（t194）、零窗探测（t195）、被动关闭
+  收尾（t196）、快速重传/SACK（t197/t198）、slirp 外部真会话（t199）、
+  大载荷承接（t202 重组窗 2 KiB）、回显段 RTO 重传臂（t203）均已兑现
+  （M60 + M61）；余挂账为 ECHO_CONNS 幽灵 SYN 污染域（外部 SYN 源追查
+  ——q_len/qbytes 值域静默实录在案）与 usb-mouse 真件车道（拓扑批裁决
+  ——MaxSlotsEn 扩容连锁域）。
 - xtask 冒烟/CI 路径常量去硬编码（image 子命令已按仓库根相对推导）。
 - 其余：环境 B 绝对门禁、waycomp 布局政策域、状态族 suspended 枚举域等，
   详见 docs/ROADMAP.md。

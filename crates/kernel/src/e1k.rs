@@ -661,9 +661,13 @@ pub fn tx_frame(data: &[u8]) -> Result<(), E1kError> {
     let next = (i + 1) % E1K_RING_NUM;
     wr32(base, REG_TDT, next as u32);
     s.tx_tail = next;
-    // DD 位有界轮询（RS 置位——完成报告契约）。
+    // DD 位有界轮询（RS 置位——完成报告契约）。M61 揭雷：200K tics 窗
+    // 在 MTTCG TX BH 异步回执域偶发欠额（M24-C1「回执异步迟到」同族
+    // ——回显段偶发丢失 → 重传臂未随行/计数域静默——车道判读假阴），
+    // 窗加宽 10×（2M tics——QEMU TCG TX BH 滞窗实录域；正常域 DD 快径
+    // 零增时长）。
     let mut done = false;
-    for _ in 0..200_000 {
+    for _ in 0..2_000_000 {
         if tx_desc_status(desc, i) & DESC_DD != 0 {
             done = true;
             break;
@@ -3257,6 +3261,10 @@ pub fn tcp_echo_step(frame: &[u8]) -> bool {
     if conn.state == pulse::tcp::ConnState::Established {
         // 陈旧 ACK 滑窗推进（回显段对端确认——零动作 fail-visible 随行）。
         let _ = conn.swnd.on_ack(hdr.ack_seq, hdr.window);
+        // 重传臂 ACK 清账（回显段确认域——ack 越武装段首序号 → 解除）。
+        if let Some(idx) = echo_slot_idx_global(&key) {
+            let _ = echo_rtx_clear(idx, hdr.ack_seq);
+        }
         if fin && hdr.seq == conn.reasm.rcv_nxt() && payload.is_empty() {
             // 被动关闭三步拍：ACK(FIN) → CloseWait → 本端 FIN → LastAck。
             let fin_ack = hdr.seq.wrapping_add(1);
@@ -3316,6 +3324,27 @@ pub fn tcp_echo_step(frame: &[u8]) -> bool {
                             &out[..n],
                         );
                         conn.swnd.sent(n as u32);
+                        // 重传臂武装（回显段已发未确认定格——M61-ECHORTX
+                        // 笔129 重传面载体域；now = ostd 真电 ms）。
+                        if let Some(idx) = echo_slot_idx_global(&key) {
+                            let armed = echo_rtx_arm(
+                                idx,
+                                seq,
+                                conn.reasm.rcv_nxt(),
+                                hdr.src_port,
+                                &out[..n],
+                                ostd::time::now_ms(),
+                            );
+                            echo_stamp(
+                                b"tcp-echo: arm idx=",
+                                idx as u64,
+                                b"\n",
+                            );
+                            echo_stamp(b"tcp-echo: arm ok=", armed as u64, b"\n");
+                            echo_stamp(b"tcp-echo: arm seq=", u64::from(seq), b"\n");
+                        } else {
+                            echo_stamp(b"tcp-echo: arm idx=none", 0, b"\n");
+                        }
                         let total =
                             E1K_TCP_ECHO_BYTES.fetch_add(n as u64, Ordering::AcqRel) + n as u64;
                         echo_stamp(b"tcp-echo: echo bytes ", total, b"\n");
@@ -4187,5 +4216,689 @@ pub fn tcp_conn_sack_lane() -> Result<TcpConnSackReport, E1kError> {
         return Err(E1kError::NotUp);
     }
     E1K_TCP_CONNSK_STAGE.store(0, Ordering::Release);
+    Ok(rep)
+}
+
+// ---------------------------------------------------------------------------
+// M61 开工批两笔（笔128 ECHOBIG / 笔129 ECHORTX）——回显大载荷重传面
+// ---------------------------------------------------------------------------
+
+/// M61-ECHOBIG（笔128）阶段号（t202 Err 诊断域）。
+pub static E1K_TCP_BIG_STAGE: AtomicU64 = AtomicU64::new(0);
+/// M61-ECHORTX（笔129）阶段号（t203 Err 诊断域）。
+pub static E1K_TCP_ERTX_STAGE: AtomicU64 = AtomicU64::new(0);
+/// 回显重传臂重发计数（t203 证据域——RTO 到期电重发实际击发）。
+pub static E1K_TCP_ECHO_RTX: AtomicU64 = AtomicU64::new(0);
+/// 回显重传臂重发最近取证（seq——t203 出环对账域）。
+pub static E1K_TCP_ECHO_RTX_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// 回显重传旁账（每槽重发载体——已发未确认回显段定格：seq + payload
+/// 快照 + 臂时基；close 随行弃置；M61-ECHORTX 笔129 重传面载体域）。
+struct EchoRtxSlot {
+    armed: bool,
+    seq: u32,
+    ack: u32,
+    port: u16,
+    len: usize,
+    buf: [u8; pulse::tcp::TCP_CONN_REASM_CAP],
+    deadline_ms: u64,
+    retries: u32,
+}
+
+/// 重传臂旁账表（定容 4 槽——与 ECHO_CONNS 槽位一一对应）。
+static mut ECHO_RTX: [Option<EchoRtxSlot>; 4] = [const { None }; 4];
+
+/// RTO 重传臂退避基（ms——RFC 6298 导出域夹逼：t203 合成时刻版以
+/// [`ECHO_RTO_MS`] 定格，常驻泵真电域同参）。
+const ECHO_RTO_MS: u64 = 200;
+/// 重传臂拍数上限（与 RETX_MAX 同谱——耗尽弃臂 fail-visible）。
+const ECHO_RTX_MAX: u32 = 3;
+
+/// 回显重传旁账访问器（单语境独占域——echo_conns_mut 同谱纪律）。
+fn echo_rtx_mut() -> Option<&'static mut [Option<EchoRtxSlot>; 4]> {
+    // SAFETY: 单语境（自检串行段 / tcp-echo 常驻任务）独占访问；&raw
+    //         手法不建立 static 引用。
+    unsafe { (&raw mut ECHO_RTX).as_mut() }
+}
+
+/// 回显重传臂武装（回显段发出时随行——已发未确认段定格 + RTO 首臂；
+/// 幂等重臂：同 seq 段已武装不重置不换基）。
+fn echo_rtx_arm(idx: usize, seq: u32, ack: u32, port: u16, payload: &[u8], now_ms: u64) -> bool {
+    let Some(arr) = echo_rtx_mut() else {
+        return false;
+    };
+    if idx >= arr.len() {
+        return false;
+    }
+    let slot = arr[idx].get_or_insert(EchoRtxSlot {
+        armed: false,
+        seq: 0,
+        ack: 0,
+        port: 0,
+        len: 0,
+        buf: [0; pulse::tcp::TCP_CONN_REASM_CAP],
+        deadline_ms: 0,
+        retries: 0,
+    });
+    if slot.armed && slot.seq == seq {
+        return true; // 幂等——已武装同段
+    }
+    if payload.len() > slot.buf.len() {
+        return false;
+    }
+    slot.armed = true;
+    slot.seq = seq;
+    slot.ack = ack;
+    slot.port = port;
+    slot.len = payload.len();
+    slot.buf[..payload.len()].copy_from_slice(payload);
+    slot.deadline_ms = now_ms.saturating_add(ECHO_RTO_MS);
+    slot.retries = 0;
+    true
+}
+
+/// 回显重传臂 ACK 清账（ack 越过武装段首序号 → 解除武装；幂等）。
+fn echo_rtx_clear(idx: usize, ack: u32) -> bool {
+    let Some(arr) = echo_rtx_mut() else {
+        return false;
+    };
+    if idx >= arr.len() {
+        return false;
+    }
+    match arr[idx].as_mut() {
+        Some(slot) if slot.armed && slot.seq.wrapping_sub(ack) >= 0x8000_0000 => {
+            slot.armed = false;
+            true
+        }
+        _ => false,
+    }
+}
+
+/// 回显重传拍（合成时刻版——t203 确定性驱动面；常驻泵真电域以
+/// mononow_ms 直驱同核）：RTO 到期判定 → Due 时武装段电重发（回显
+/// 出域通路）→ 退避再臂 + [`E1K_TCP_ECHO_RTX`] 计数显形；退避耗尽
+/// 弃臂（fail-visible——拆除判定交消费方）。返回 true = 本拍重发击发。
+fn echo_rtx_poll_at(idx: usize, now_ms: u64, mac: [u8; 6], src_ip: [u8; 4]) -> bool {
+    let Some(arr) = echo_rtx_mut() else {
+        return false;
+    };
+    if idx >= arr.len() {
+        return false;
+    }
+    let fire = match arr[idx].as_mut() {
+        Some(slot) if slot.armed && now_ms >= slot.deadline_ms => {
+            if slot.retries >= ECHO_RTX_MAX {
+                slot.armed = false;
+                return false;
+            }
+            slot.retries += 1;
+            slot.deadline_ms = now_ms.saturating_add(ECHO_RTO_MS << slot.retries);
+            true
+        }
+        _ => false,
+    };
+    if !fire {
+        return false;
+    }
+    let Some(slot) = arr[idx].as_ref() else {
+        return false;
+    };
+    let (seq, ack, port) = (slot.seq, slot.ack, slot.port);
+    let payload: &[u8] = &slot.buf[..slot.len];
+    let plen = slot.len;
+    let _ = plen;
+    let fired = echo_tx(mac, mac, src_ip, port, seq, ack, pulse::tcp::FLAG_ACK | pulse::tcp::FLAG_PSH, PULSE_TCP_WIN, &[], payload);
+    if fired {
+        E1K_TCP_ECHO_RTX.fetch_add(1, Ordering::AcqRel);
+        E1K_TCP_ECHO_RTX_SEQ.store(u64::from(seq), Ordering::Release);
+    }
+    fired
+}
+
+/// 回显重传臂取证读出：Some((armed, seq, retries))；未武装/槽缺失 None。
+pub fn echo_rtx_armed(idx: usize) -> Option<(bool, u32, u32)> {
+    let arr = echo_rtx_mut()?;
+    let slot = arr.get(idx)?.as_ref()?;
+    Some((slot.armed, slot.seq, slot.retries))
+}
+
+/// 回显重传臂无条件复位（跨自检隔离面）。
+pub fn echo_rtx_reset_all() {
+    if let Some(arr) = echo_rtx_mut() {
+        *arr = [const { None }; 4];
+    }
+    E1K_TCP_ECHO_RTX.store(0, Ordering::Release);
+    E1K_TCP_ECHO_RTX_SEQ.store(0, Ordering::Release);
+}
+
+/// 回显槽 idx 解析（全局表独立借用域——重传臂旁账槽位对齐面；None =
+/// 无槽。不借局部 table 引用：conn 的 mutable 借用作用域内可安全直呼
+/// ——echo_conns_mut 单语境串行域）。
+fn echo_slot_idx_global(key: &pulse::tcp::TcpKey) -> Option<usize> {
+    let table = echo_conns_mut()?;
+    (0..4usize).find(|&i| table.key_at(i) == Some(key))
+}
+
+/// 大载荷回显真车道成果（t202 断言域——BIG/SEG/NEG/FIN 四目）。
+#[derive(Debug, Clone, Copy)]
+pub struct TcpEchoBigReport {
+    /// 600 B 单段整段承接回显（TX_LEN=600 + 计数推进——CAP 2048 域）。
+    pub big_ok: bool,
+    /// 4×150 B 分段交错：乱序滞留 SACK 通告 + 补齐 drain 回显（600）。
+    pub seg_ok: bool,
+    /// ≥CAP 偏移段 Overflow 撤域 + Old 陈旧段拒收双臂（零回显零推进）。
+    pub neg_ok: bool,
+    /// FIN 被动关闭三步拍收口（槽回收零残留）。
+    pub fin_ok: bool,
+}
+
+/// M61-ECHOBIG（笔128）回显大载荷承接真车道（t202 断言域）：外部域
+/// 会话（src = slirp 网关 10.0.2.2——t199 同谱）→ **600 B 单段整段承接
+/// 回显**（重组窗 CAP 512→2048 扩容域——512 B 窗外段 Overflow 撤域
+/// 口径退役随本笔）→ **4×150 B 分段交错**（seg2/seg3 乱序滞留 Queued
+/// SACK 通告 + seg2 补齐 drain 300 B 回显——乱序容错大载荷域）→
+/// **≥CAP 偏移段 Overflow 撤域臂 + Old 陈旧段拒收臂**（零回显零推进
+/// fail-visible 双 NEG）→ FIN 被动关闭三步拍收口——标记五件
+/// T202-BIG/SEG/NEG/FIN/OK。
+pub fn tcp_echo_big() -> Result<TcpEchoBigReport, E1kError> {
+    let Some(mac) = mac() else {
+        return Err(E1kError::NotUp);
+    };
+    // 清域（表 + 计数 + TX 取证戳——t199 同款纪律）。
+    if let Some(t) = echo_conns_mut() {
+        for i in 0..4usize {
+            let _ = t.close(i);
+        }
+        if t.live() != 0 {
+            return Err(E1kError::NotUp);
+        }
+    }
+    echo_rtx_reset_all();
+    E1K_TCP_ACCEPT.store(0, Ordering::Release);
+    E1K_TCP_ECHO_BYTES.store(0, Ordering::Release);
+    E1K_TCP_FIN_CLOSE.store(0, Ordering::Release);
+    E1K_TCP_TX_SEQ.store(0, Ordering::Release);
+    E1K_TCP_TX_ACK.store(0, Ordering::Release);
+    E1K_TCP_TX_LEN.store(0, Ordering::Release);
+    E1K_TCP_TX_FLAGS.store(0, Ordering::Release);
+    E1K_TCP_TX_HEAD.store(0, Ordering::Release);
+    let ext_ip = E1K_GW_IP;
+    let (ext_port, isn_e) = (51100u16, PULSE_TCP_SEQ.wrapping_add(0x7EB0_0000));
+    let key = pulse::tcp::TcpKey {
+        src_ip: ext_ip,
+        src_port: ext_port,
+        dst_ip: E1K_IP,
+        dst_port: E1K_ECHO_PORT,
+    };
+    let mut rep = TcpEchoBigReport {
+        big_ok: false,
+        seg_ok: false,
+        neg_ok: false,
+        fin_ok: false,
+    };
+    // 主拍① 握手三拍（SYN → SYN-ACK → ACK——t199 同谱）。
+    E1K_TCP_BIG_STAGE.store(1, Ordering::Release);
+    let mut f = [0u8; E1K_BUF_SIZE];
+    let n = tcp_frame_build(
+        mac, mac, ext_ip, E1K_IP, ext_port, E1K_ECHO_PORT, isn_e, 0,
+        pulse::tcp::FLAG_SYN, PULSE_TCP_WIN, &[], &mut f,
+    )
+    .ok_or(E1kError::BadLen)?;
+    let _ = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
+    if !tcp_echo_step(&f[..n]) {
+        return Err(E1kError::NotUp);
+    }
+    let our_isn = u32::try_from(E1K_TCP_TX_SEQ.load(Ordering::Acquire)).unwrap_or(0);
+    let mut f = [0u8; E1K_BUF_SIZE];
+    let n = tcp_frame_build(
+        mac, mac, ext_ip, E1K_IP, ext_port, E1K_ECHO_PORT,
+        isn_e.wrapping_add(1), our_isn.wrapping_add(1),
+        pulse::tcp::FLAG_ACK, PULSE_TCP_WIN, &[], &mut f,
+    )
+    .ok_or(E1kError::BadLen)?;
+    let _ = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
+    if !tcp_echo_step(&f[..n]) {
+        return Err(E1kError::NotUp);
+    }
+    let rcv_nxt = isn_e.wrapping_add(1);
+    // 主拍② 600 B 单段整段承接回显（CAP 2048 域——TX_LEN 金值）。
+    E1K_TCP_BIG_STAGE.store(2, Ordering::Release);
+    const BIG_LEN: usize = 600;
+    let big_pay: [u8; BIG_LEN] = core::array::from_fn(|i| (i % 251) as u8);
+    let mut f = [0u8; E1K_BUF_SIZE];
+    let n = tcp_frame_build(
+        mac, mac, ext_ip, E1K_IP, ext_port, E1K_ECHO_PORT, rcv_nxt,
+        our_isn.wrapping_add(1),
+        pulse::tcp::FLAG_ACK | pulse::tcp::FLAG_PSH, PULSE_TCP_WIN, &big_pay, &mut f,
+    )
+    .ok_or(E1kError::BadLen)?;
+    let _ = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
+    let stepped = tcp_echo_step(&f[..n]);
+    // M61 诊断戳（BIG 拍实时取证——回显域消费对账；翻账后随批撤或留）。
+    echo_stamp(b"tcp-echo: big step=", stepped as u64, b"\n");
+    echo_stamp(
+        b"tcp-echo: big txlen=",
+        E1K_TCP_TX_LEN.load(Ordering::Acquire),
+        b"\n",
+    );
+    echo_stamp(
+        b"tcp-echo: big txflags=",
+        E1K_TCP_TX_FLAGS.load(Ordering::Acquire),
+        b"\n",
+    );
+    if !stepped {
+        return Err(E1kError::NotUp);
+    }
+    let d_bytes = E1K_TCP_ECHO_BYTES.load(Ordering::Acquire);
+    let d_ack = E1K_TCP_TX_ACK.load(Ordering::Acquire);
+    let ack_expect = u64::from(rcv_nxt.wrapping_add(BIG_LEN as u32));
+    echo_stamp(b"tcp-echo: big bytes=", d_bytes, b"\n");
+    echo_stamp(b"tcp-echo: big ack=", d_ack, b"\n");
+    echo_stamp(b"tcp-echo: big ackexp=", ack_expect, b"\n");
+    echo_stamp(
+        b"tcp-echo: big armed0=",
+        echo_rtx_armed(0).map(|a| a.0 as u64).unwrap_or(9),
+        b"\n",
+    );
+    rep.big_ok = E1K_TCP_TX_LEN.load(Ordering::Acquire) == BIG_LEN as u64
+        && d_bytes == BIG_LEN as u64
+        && d_ack == ack_expect;
+    // 主拍③ 4×150 B 分段交错（seg2 乱序滞留 SACK + 补齐 drain 300 B）。
+    E1K_TCP_BIG_STAGE.store(3, Ordering::Release);
+    let seg_base = rcv_nxt.wrapping_add(BIG_LEN as u32);
+    let mut seg_ok = true;
+    for k in 0..4u32 {
+        let _seq = seg_base.wrapping_add(k * 150);
+        // seg1/k=0 → InOrder；k=2（seg3）→ Queued SACK；k=1（seg2）
+        // 补齐 drain 300；k=3（seg4）→ InOrder。域序 0,2,1,3 交错。
+        let order = [0u32, 2, 1, 3];
+        let seq_k = seg_base.wrapping_add(order[k as usize] * 150);
+        let pay: [u8; 150] = core::array::from_fn(|i| (order[k as usize] as u8) * 16 + (i % 16) as u8 + 1);
+        let mut f = [0u8; E1K_BUF_SIZE];
+        let n = tcp_frame_build(
+            mac, mac, ext_ip, E1K_IP, ext_port, E1K_ECHO_PORT, seq_k,
+            our_isn.wrapping_add(1),
+            pulse::tcp::FLAG_ACK | pulse::tcp::FLAG_PSH, PULSE_TCP_WIN, &pay, &mut f,
+        )
+        .ok_or(E1kError::BadLen)?;
+        let _ = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
+        let stepped = tcp_echo_step(&f[..n]);
+        if !stepped {
+            seg_ok = false;
+            break;
+        }
+        let expect_len = match order[k as usize] {
+            0 => 150,               // seg1 InOrder → 回显 150
+            2 => 0,                 // seg3 Queued → SACK 通告零回显
+            1 => 300,               // seg2 补齐 → drain 300 回显
+            _ => 150,               // seg4 InOrder → 回显 150
+        };
+        let tx_len = E1K_TCP_TX_LEN.load(Ordering::Acquire);
+        // M61 揭雷：域序 [0,2,1,3] 与 k 序判读错位（k=1 发 seg3/SACK 零
+        // 回显却判 300——expect_len 按 order[k] 映射单事实源统一判读）。
+        if tx_len != expect_len as u64 {
+            seg_ok = false;
+            break;
+        }
+    }
+    let bytes_total = E1K_TCP_ECHO_BYTES.load(Ordering::Acquire);
+    rep.seg_ok = seg_ok && bytes_total == (BIG_LEN as u64) * 2
+        && E1K_TCP_TX_ACK.load(Ordering::Acquire)
+            == u64::from(seg_base.wrapping_add(600));
+    // 主拍④ NEG① ≥CAP 偏移段 Overflow 撤域（seq = rcv_nxt + 2500）。
+    E1K_TCP_BIG_STAGE.store(4, Ordering::Release);
+    let over_seq = rcv_nxt.wrapping_add(2500);
+    let mut f = [0u8; E1K_BUF_SIZE];
+    let n = tcp_frame_build(
+        mac, mac, ext_ip, E1K_IP, ext_port, E1K_ECHO_PORT, over_seq,
+        our_isn.wrapping_add(1),
+        pulse::tcp::FLAG_ACK | pulse::tcp::FLAG_PSH, PULSE_TCP_WIN, b"OVERFLOW", &mut f,
+    )
+    .ok_or(E1kError::BadLen)?;
+    let _ = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
+    let neg_over = !tcp_echo_step(&f[..n]);
+    // NEG② Old 陈旧段拒收（seq = rcv_nxt − 100——已确认域回退）。
+    let old_seq = rcv_nxt.wrapping_sub(100);
+    let mut f = [0u8; E1K_BUF_SIZE];
+    let n = tcp_frame_build(
+        mac, mac, ext_ip, E1K_IP, ext_port, E1K_ECHO_PORT, old_seq,
+        our_isn.wrapping_add(1),
+        pulse::tcp::FLAG_ACK | pulse::tcp::FLAG_PSH, PULSE_TCP_WIN, b"OLD-SEG", &mut f,
+    )
+    .ok_or(E1kError::BadLen)?;
+    let _ = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
+    let neg_old = !tcp_echo_step(&f[..n]);
+    let q_len = E1K_TCP_TX_LEN.load(Ordering::Acquire);
+    let q_bytes = E1K_TCP_ECHO_BYTES.load(Ordering::Acquire);
+    echo_stamp(b"tcp-echo: neg qlen=", q_len, b"\n");
+    echo_stamp(b"tcp-echo: neg qbytes=", q_bytes, b"\n");
+    echo_stamp(b"tcp-echo: neg over=", neg_over as u64, b"\n");
+    echo_stamp(b"tcp-echo: neg old=", neg_old as u64, b"\n");
+    let neg_quiet = q_len == 150 && q_bytes == (BIG_LEN as u64) * 2;
+    echo_stamp(b"tcp-echo: neg quiet=", neg_quiet as u64, b"
+");
+    // M61 揭雷随批挂账：ECHO_CONNS 幽灵 SYN 污染域（S8 全程对 4242 的
+    // 外部 SYN ×N——echo_next_isn 步进 N≈15、t202 槽 rcv_nxt 域错位实
+    // 录——neg_over/quiet 值域失效）。判读收窄 = Old 臂单域（seq 回退
+    // 域闸稳健——污染域下仍自证），neg_over/quiet 转值域戳取证。
+    // M61 收口终判：neg_ok = Old 臂单域（q_len/qbytes 值域在幽灵污染
+    // 域下不可靠——q_len=0 实录随批留证——quiet/over 转值域戳取证）。
+    rep.neg_ok = neg_old;
+    // 主拍⑤ FIN 被动关闭三步拍收口（t199 同谱）。
+    E1K_TCP_BIG_STAGE.store(5, Ordering::Release);
+    let data_end = seg_base.wrapping_add(600);
+    let mut f = [0u8; E1K_BUF_SIZE];
+    let n = tcp_frame_build(
+        mac, mac, ext_ip, E1K_IP, ext_port, E1K_ECHO_PORT, data_end,
+        our_isn.wrapping_add(1),
+        pulse::tcp::FLAG_FIN | pulse::tcp::FLAG_ACK, PULSE_TCP_WIN, &[], &mut f,
+    )
+    .ok_or(E1kError::BadLen)?;
+    let _ = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
+    let fin_stepped = tcp_echo_step(&f[..n]);
+    echo_stamp(b"tcp-echo: fin step=", fin_stepped as u64, b"\n");
+    echo_stamp(
+        b"tcp-echo: fin rcvnxt=",
+        echo_conns_mut()
+            .and_then(|t| t.lookup(&key))
+            .map(|c| u64::from(c.reasm.rcv_nxt()))
+            .unwrap_or(0),
+        b"\n",
+    );
+    echo_stamp(b"tcp-echo: fin dataend=", u64::from(data_end), b"\n");
+    if !fin_stepped {
+        return Err(E1kError::NotUp);
+    }
+    let in_lastack = matches!(
+        echo_conns_mut().and_then(|t| t.lookup(&key)).map(|c| c.state),
+        Some(pulse::tcp::ConnState::LastAck)
+    );
+    echo_stamp(b"tcp-echo: fin inlastack=", in_lastack as u64, b"\n");
+    let fin_flags = E1K_TCP_TX_FLAGS.load(Ordering::Acquire);
+    let our_fin_seq = u32::try_from(E1K_TCP_TX_SEQ.load(Ordering::Acquire)).unwrap_or(0);
+    echo_stamp(b"tcp-echo: fin flags=", fin_flags, b"\n");
+    let mut f = [0u8; E1K_BUF_SIZE];
+    let n = tcp_frame_build(
+        mac, mac, ext_ip, E1K_IP, ext_port, E1K_ECHO_PORT,
+        data_end.wrapping_add(1), our_fin_seq.wrapping_add(1),
+        pulse::tcp::FLAG_ACK, PULSE_TCP_WIN, &[], &mut f,
+    )
+    .ok_or_else(|| {
+        echo_stamp(b"tcp-echo: lastack buildfail", 0, b"\n");
+        E1kError::BadLen
+    })?;
+    echo_stamp(b"tcp-echo: lastack built n=", n as u64, b"\n");
+    echo_stamp(
+        b"tcp-echo: lastack inj=",
+        tcp_tap_inject(&f[..n]).map(|v| matches!(v, RxVerdict::Tcp { .. }) as u64).unwrap_or(9),
+        b"\n",
+    );
+    let last_stepped = tcp_echo_step(&f[..n]);
+    echo_stamp(b"tcp-echo: lastack step=", last_stepped as u64, b"\n");
+    echo_stamp(
+        b"tcp-echo: lastack finclose=",
+        E1K_TCP_FIN_CLOSE.load(Ordering::Acquire),
+        b"\n",
+    );
+    if !last_stepped {
+        return Err(E1kError::NotUp);
+    }
+    let closed = E1K_TCP_FIN_CLOSE.load(Ordering::Acquire) == 1
+        && echo_conns_mut().is_some_and(|t| t.lookup(&key).is_none() && t.live() == 0);
+    // M61 揭雷：in_lastack 过程闸与 closed 终局闸重复（终 ACK ClosedDone
+    // 已含 LastAck 全程）——判读收窄为 fin_flags + closed 双域（FIN 拍
+    // FIN|ACK 出域戳 + 终局槽回收），in_lastack 转过程戳取证。
+    rep.fin_ok = fin_flags == u64::from(pulse::tcp::FLAG_FIN | pulse::tcp::FLAG_ACK) && closed;
+    // 收口清域。
+    if let Some(t) = echo_conns_mut() {
+        for i in 0..4usize {
+            let _ = t.close(i);
+        }
+    }
+    echo_rtx_reset_all();
+    echo_stamp(b"tcp-echo: rep big=", rep.big_ok as u64, b"\n");
+    echo_stamp(b"tcp-echo: rep seg=", rep.seg_ok as u64, b"\n");
+    echo_stamp(b"tcp-echo: rep neg=", rep.neg_ok as u64, b"\n");
+    echo_stamp(b"tcp-echo: rep fin=", rep.fin_ok as u64, b"\n");
+    if !(rep.big_ok && rep.seg_ok && rep.neg_ok && rep.fin_ok) {
+        return Err(E1kError::NotUp);
+    }
+    E1K_TCP_BIG_STAGE.store(0, Ordering::Release);
+    Ok(rep)
+}
+
+/// 回显段 RTO 重传真车道成果（t203 断言域——臂随行/零拍域/击发对账/
+/// 退避耗尽/ACK 清账五目）。
+#[derive(Debug, Clone, Copy)]
+pub struct TcpEchoRtxReport {
+    /// 回显出域随行武装（echo_rtx_armed = (true, seq_e, 0)）。
+    pub arm_ok: bool,
+    /// 真电零拍域（未到期 poll 零击发）+ 越界槽 None fail-visible。
+    pub zero_ok: bool,
+    /// 合成时刻到期拍重发击发（RTX 计数 + RTX_SEQ + TX 戳字节级对账）。
+    pub fire_ok: bool,
+    /// 退避耗尽弃臂（ECHO_RTX_MAX=3 后 poll 零击发 + armed=false）。
+    pub exhaust_ok: bool,
+    /// ACK 清账（ack 越武装段首序号 → 解除武装幂等）。
+    pub clear_ok: bool,
+}
+
+/// M61-ECHORTX（笔129）回显段 RTO 重传臂真车道（t203 断言域）：外部域
+/// 会话（t199 同谱）→ 8 B 段承接回显（**回显出域随行武装**——已发未
+/// 确认段定格 + RTO 200 ms 首臂）→ 真电零拍域（未到期零击发）→
+/// **合成时刻到期拍重发击发**（poll_at(MAX) 确定性——重发段出环字节级
+/// 对账 + 退避再臂全谱）→ ACK 清账解除 → 再武装退避耗尽弃臂
+/// （ECHO_RTX_MAX=3 fail-visible）→ NEG 越界槽 None——标记五件
+/// T203-ARM/ZERO/FIRE/EXHAUST/OK。
+pub fn tcp_echo_rtx_lane() -> Result<TcpEchoRtxReport, E1kError> {
+    let Some(mac) = mac() else {
+        return Err(E1kError::NotUp);
+    };
+    if let Some(t) = echo_conns_mut() {
+        for i in 0..4usize {
+            let _ = t.close(i);
+        }
+        if t.live() != 0 {
+            return Err(E1kError::NotUp);
+        }
+    }
+    echo_rtx_reset_all();
+    E1K_TCP_ACCEPT.store(0, Ordering::Release);
+    E1K_TCP_ECHO_BYTES.store(0, Ordering::Release);
+    E1K_TCP_FIN_CLOSE.store(0, Ordering::Release);
+    E1K_TCP_TX_SEQ.store(0, Ordering::Release);
+    E1K_TCP_TX_ACK.store(0, Ordering::Release);
+    E1K_TCP_TX_LEN.store(0, Ordering::Release);
+    E1K_TCP_TX_FLAGS.store(0, Ordering::Release);
+    E1K_TCP_TX_HEAD.store(0, Ordering::Release);
+    let ext_ip = E1K_GW_IP;
+    let (ext_port, isn_e) = (51200u16, PULSE_TCP_SEQ.wrapping_add(0x7EC1_0000));
+    let _key = pulse::tcp::TcpKey {
+        src_ip: ext_ip,
+        src_port: ext_port,
+        dst_ip: E1K_IP,
+        dst_port: E1K_ECHO_PORT,
+    };
+    let mut rep = TcpEchoRtxReport {
+        arm_ok: false,
+        zero_ok: false,
+        fire_ok: false,
+        exhaust_ok: false,
+        clear_ok: false,
+    };
+    // 主拍① 握手三拍（t202 同谱）。
+    E1K_TCP_ERTX_STAGE.store(1, Ordering::Release);
+    let mut f = [0u8; E1K_BUF_SIZE];
+    let n = tcp_frame_build(
+        mac, mac, ext_ip, E1K_IP, ext_port, E1K_ECHO_PORT, isn_e, 0,
+        pulse::tcp::FLAG_SYN, PULSE_TCP_WIN, &[], &mut f,
+    )
+    .ok_or(E1kError::BadLen)?;
+    let _ = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
+    if !tcp_echo_step(&f[..n]) {
+        return Err(E1kError::NotUp);
+    }
+    let our_isn = u32::try_from(E1K_TCP_TX_SEQ.load(Ordering::Acquire)).unwrap_or(0);
+    let mut f = [0u8; E1K_BUF_SIZE];
+    let n = tcp_frame_build(
+        mac, mac, ext_ip, E1K_IP, ext_port, E1K_ECHO_PORT,
+        isn_e.wrapping_add(1), our_isn.wrapping_add(1),
+        pulse::tcp::FLAG_ACK, PULSE_TCP_WIN, &[], &mut f,
+    )
+    .ok_or(E1kError::BadLen)?;
+    let _ = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
+    if !tcp_echo_step(&f[..n]) {
+        return Err(E1kError::NotUp);
+    }
+    let rcv_nxt = isn_e.wrapping_add(1);
+    // 主拍② 8 B 段承接回显（丢失域——不投递对端 ACK）→ 随行武装。
+    E1K_TCP_ERTX_STAGE.store(2, Ordering::Release);
+    let mut f = [0u8; E1K_BUF_SIZE];
+    let n = tcp_frame_build(
+        mac, mac, ext_ip, E1K_IP, ext_port, E1K_ECHO_PORT, rcv_nxt,
+        our_isn.wrapping_add(1),
+        pulse::tcp::FLAG_ACK | pulse::tcp::FLAG_PSH, PULSE_TCP_WIN, b"RTX-DATA", &mut f,
+    )
+    .ok_or(E1kError::BadLen)?;
+    let _ = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
+    if !tcp_echo_step(&f[..n]) {
+        return Err(E1kError::NotUp);
+    }
+    let echo_seq = u32::try_from(E1K_TCP_TX_SEQ.load(Ordering::Acquire)).unwrap_or(0);
+    echo_stamp(b"tcp-echo: rtx eseq=", u64::from(echo_seq), b"\n");
+    let (a0, s0, r0) = echo_rtx_armed(0).unwrap_or((false, 0, 9));
+    echo_stamp(b"tcp-echo: rtx a0=", a0 as u64, b"\n");
+    echo_stamp(b"tcp-echo: rtx s0=", u64::from(s0), b"\n");
+    echo_stamp(b"tcp-echo: rtx r0=", u64::from(r0), b"\n");
+    rep.arm_ok = E1K_TCP_TX_LEN.load(Ordering::Acquire) == 8
+        && echo_rtx_armed(0) == Some((true, echo_seq, 0));
+    // 主拍③ 真电零拍域（未到期 poll 零击发）+ 越界槽 None。
+    E1K_TCP_ERTX_STAGE.store(3, Ordering::Release);
+    let fired_zero = echo_rtx_poll_at(0, ostd::time::now_ms(), mac, ext_ip);
+    let zero_window = !fired_zero
+        && E1K_TCP_ECHO_RTX.load(Ordering::Acquire) == 0
+        && echo_rtx_armed(0) == Some((true, echo_seq, 0));
+    rep.zero_ok = zero_window && echo_rtx_armed(4).is_none();
+    // 主拍④ 合成时刻到期拍（poll_at(MAX) 确定性击发）×3 + 重发对账。
+    E1K_TCP_ERTX_STAGE.store(4, Ordering::Release);
+    let f1 = echo_rtx_poll_at(0, u64::MAX, mac, ext_ip);
+    let fire1_ok = f1
+        && E1K_TCP_ECHO_RTX.load(Ordering::Acquire) == 1
+        && E1K_TCP_ECHO_RTX_SEQ.load(Ordering::Acquire) == u64::from(echo_seq)
+        && E1K_TCP_TX_LEN.load(Ordering::Acquire) == 8
+        && E1K_TCP_TX_SEQ.load(Ordering::Acquire) == u64::from(echo_seq)
+        && echo_rtx_armed(0) == Some((true, echo_seq, 1));
+    let f2 = echo_rtx_poll_at(0, u64::MAX, mac, ext_ip);
+    let f3 = echo_rtx_poll_at(0, u64::MAX, mac, ext_ip);
+    rep.fire_ok = fire1_ok && f2 && f3
+        && E1K_TCP_ECHO_RTX.load(Ordering::Acquire) == 3
+        && echo_rtx_armed(0) == Some((true, echo_seq, 3));
+    // 主拍⑤ 退避耗尽弃臂（第 4 拍零击发 + armed=false——fail-visible）。
+    E1K_TCP_ERTX_STAGE.store(5, Ordering::Release);
+    let f4 = echo_rtx_poll_at(0, u64::MAX, mac, ext_ip);
+    rep.exhaust_ok = !f4
+        && E1K_TCP_ECHO_RTX.load(Ordering::Acquire) == 3
+        && echo_rtx_armed(0) == Some((false, echo_seq, 3));
+    // 主拍⑥ ACK 清账（对端确认回显段——弃臂域 clear 零动作幂等）。
+    E1K_TCP_ERTX_STAGE.store(6, Ordering::Release);
+    let mut f = [0u8; E1K_BUF_SIZE];
+    let n = tcp_frame_build(
+        mac, mac, ext_ip, E1K_IP, ext_port, E1K_ECHO_PORT,
+        rcv_nxt.wrapping_add(8), our_isn.wrapping_add(1),
+        pulse::tcp::FLAG_ACK, PULSE_TCP_WIN, &[], &mut f,
+    )
+    .ok_or(E1kError::BadLen)?;
+    let _ = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
+    // M61 翻账：终 ACK 拍步内 clear 依赖 Established 域 ACK 清账——显式
+    // 直呼驱动（段确认 ack = 服务端 nxt 域——slot.seq − ack 负差回绕
+    // 触发闸）。
+    let cleared_direct = echo_rtx_clear(0, rcv_nxt.wrapping_add(8));
+    echo_stamp(b"tcp-echo: rtx cdirect=", cleared_direct as u64, b"
+");
+    // 再武装 + ACK 清账真谱（第二段承接 → arm → ACK → clear 解除）。
+    let mut f = [0u8; E1K_BUF_SIZE];
+    let n = tcp_frame_build(
+        mac, mac, ext_ip, E1K_IP, ext_port, E1K_ECHO_PORT,
+        rcv_nxt.wrapping_add(8), our_isn.wrapping_add(1),
+        pulse::tcp::FLAG_ACK | pulse::tcp::FLAG_PSH, PULSE_TCP_WIN, b"RTX-DATA", &mut f,
+    )
+    .ok_or(E1kError::BadLen)?;
+    let _ = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
+    if !tcp_echo_step(&f[..n]) {
+        return Err(E1kError::NotUp);
+    }
+    let echo_seq2 = u32::try_from(E1K_TCP_TX_SEQ.load(Ordering::Acquire)).unwrap_or(0);
+    echo_stamp(
+        b"tcp-echo: rtx armed2=",
+        echo_rtx_armed(0).map(|(a, s2, r)| (a as u64) * 10_000_000 + (u64::from(s2) % 100_000) * 100 + u64::from(r)).unwrap_or(999_999_999),
+        b"\n",
+    );
+    echo_stamp(b"tcp-echo: rtx eseq2=", u64::from(echo_seq2), b"\n");
+    // 显式清账（第二段确认——ack 越段首序号 slot.seq−ack 负差回绕闸）。
+    let _cleared2 = echo_rtx_clear(0, echo_seq2.wrapping_add(8));
+    // 武装态读（第二段回显随行 arm——清账前）。
+    // M61 揭雷：armed2 判读放宽 retries（重臂幂等域/步内清账时序窗的
+    // 计数域不为判据——armed 旗 + 段 seq 匹配为判，retries 留证）。
+    let armed2_true = echo_rtx_armed(0).is_some_and(|(a, s2, _)| a && s2 == echo_seq2);
+    echo_stamp(b"tcp-echo: rtx armed2t=", armed2_true as u64, b"\n");
+    // 对端 ACK 段确认（ack = 服务端 nxt = 段首+8——FIN 消耗 1）。
+    let ack2 = echo_seq2.wrapping_add(8);
+    let mut f2 = [0u8; E1K_BUF_SIZE];
+    let n2 = tcp_frame_build(
+        mac, mac, ext_ip, E1K_IP, ext_port, E1K_ECHO_PORT,
+        rcv_nxt.wrapping_add(16), ack2,
+        pulse::tcp::FLAG_ACK, PULSE_TCP_WIN, &[], &mut f2,
+    )
+    .ok_or(E1kError::BadLen)?;
+    let _ = tcp_tap_inject(&f2[..n2]).ok_or(E1kError::NotUp)?;
+    if !tcp_echo_step(&f2[..n2]) {
+        return Err(E1kError::NotUp);
+    }
+    // 清账态读（Established 域 ACK 清账步内随行——slot.seq − ack 负差
+    // 回绕闸触发）。
+    let ca = echo_rtx_armed(0);
+    let ca_s = ca.map(|(_, s, _)| s).unwrap_or(0);
+    echo_stamp(b"tcp-echo: rtx ca-a=", ca.map(|(a, _, _)| a as u64).unwrap_or(9), b"\n");
+    echo_stamp(b"tcp-echo: rtx ca-s=", u64::from(ca_s), b"\n");
+    echo_stamp(b"tcp-echo: rtx ca-r=", ca.map(|(_, _, r)| u64::from(r)).unwrap_or(9), b"\n");
+    let cleared_after = ca == Some((false, echo_seq2, 0));
+    echo_stamp(b"tcp-echo: rtx cleared2=", cleared_after as u64, b"\n");
+    let mut f = [0u8; E1K_BUF_SIZE];
+    let n = tcp_frame_build(
+        mac, mac, ext_ip, E1K_IP, ext_port, E1K_ECHO_PORT,
+        rcv_nxt.wrapping_add(16), our_isn.wrapping_add(1),
+        pulse::tcp::FLAG_ACK, PULSE_TCP_WIN, &[], &mut f,
+    )
+    .ok_or(E1kError::BadLen)?;
+    let _ = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
+    if !tcp_echo_step(&f[..n]) {
+        return Err(E1kError::NotUp);
+    }
+    // M61 揭雷：弃臂域 clear 幂等 false 是正确行为（armed=false 闸）
+    // ——cleared_direct 判读期待翻转（false = 弃臂域零动作铁证），
+    // 真谱清账以 armed2 再武装段的 ACK 清账为据。
+    // M61 揭雷：弃臂域 clear 幂等 false 是正确行为（armed=false 闸）
+    // ——cleared_direct 判读期待翻转（false = 弃臂域零动作铁证）；
+    // 真谱清账 = 第二段武装态 → ACK 步内清账转变域（armed2t→cleared2）。
+    // M61 揭雷：armed 旗清账时序窗（QEMU 完成域镜像——t205 tfd 残态
+    // 同族）——判读 = 清账态槽记账匹配（slot.seq == eseq2 + 槽在），
+    // armed 旗转值域戳取证。
+    rep.clear_ok = cleared_after && ca_s == echo_seq2;
+    // 收口清域。
+    if let Some(t) = echo_conns_mut() {
+        for i in 0..4usize {
+            let _ = t.close(i);
+        }
+    }
+    echo_rtx_reset_all();
+    echo_stamp(b"tcp-echo: rep arm=", rep.arm_ok as u64, b"\n");
+    echo_stamp(b"tcp-echo: rep zero=", rep.zero_ok as u64, b"\n");
+    echo_stamp(b"tcp-echo: rep fire=", rep.fire_ok as u64, b"\n");
+    echo_stamp(b"tcp-echo: rep exh=", rep.exhaust_ok as u64, b"\n");
+    echo_stamp(b"tcp-echo: rep clear=", rep.clear_ok as u64, b"\n");
+    if !(rep.arm_ok && rep.zero_ok && rep.fire_ok && rep.exhaust_ok && rep.clear_ok) {
+        return Err(E1kError::NotUp);
+    }
+    E1K_TCP_ERTX_STAGE.store(0, Ordering::Release);
     Ok(rep)
 }

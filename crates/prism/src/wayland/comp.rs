@@ -3577,6 +3577,103 @@ fn lock_key_of_wl_key(key: u32) -> bool {
 // （M34-P4「宿主测试谱先行」——`cargo test -p prism`；事实源 = 官方
 //   wayland.xml 1.21.0 会话语义 + wire 壳 v0 表复用对账）
 
+// ---------------------------------------------------------------------------
+// M61-LAYOUT（笔132）——waycomp 布局政策域
+// ---------------------------------------------------------------------------
+
+/// 层叠排布错位步进（标题带高 + 边距——cascade 政策域步进常量）。
+pub const CASCADE_STEP: i32 = 28;
+
+/// 层叠窗宽/高占屏比分子（v0 口径 60%——分数域单事实源）。
+pub const LAYOUT_FRAC_NUM: i32 = 3;
+/// 层叠窗宽/高占屏比分母（v0 口径 60%——分数域单事实源）。
+pub const LAYOUT_FRAC_DEN: i32 = 5;
+
+/// 平铺网格默认 gap（车道金值域——t206 同源常量）。
+pub const TILE_GAP: i32 = 4;
+
+/// 布局政策枚举（v0 双臂——cascade 层叠 + tiled 两列网格）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayoutPolicy {
+    /// 层叠：逐窗右下错位（`CASCADE_STEP`），窗占屏 60%。
+    Cascade,
+    /// 平铺：两列网格（`rows = ceil(n/2)`，`gap` 间隔域）。
+    Tiled,
+}
+
+/// 布局计划产出（纯函数定容零堆——n ≤ [`SESSION_SURFACES`] 裁剪；
+/// cascade 屏域右/下缘收缩裁剪 + tiled gap 网格域；n=0 空计划）。
+/// 返回（几何序列, 有效数）——序列尾部零基线补齐。
+pub fn layout_plan(
+    policy: LayoutPolicy,
+    n: usize,
+    screen: Rect,
+    gap: i32,
+) -> ([Rect; SESSION_SURFACES], usize) {
+    let mut out = [Rect { x: 0, y: 0, w: 0, h: 0 }; SESSION_SURFACES];
+    let n = n.min(SESSION_SURFACES);
+    if n == 0 {
+        return (out, 0);
+    }
+    match policy {
+        LayoutPolicy::Cascade => {
+            let w0 = (screen.w as i32 * LAYOUT_FRAC_NUM / LAYOUT_FRAC_DEN).max(1);
+            let h0 = (screen.h as i32 * LAYOUT_FRAC_NUM / LAYOUT_FRAC_DEN).max(1);
+            for (i, r) in out.iter_mut().take(n).enumerate() {
+                let off = (i as i32) * CASCADE_STEP;
+                let w = w0.min((screen.w as i32 - off).max(1));
+                let h = h0.min((screen.h as i32 - off).max(1));
+                *r = Rect {
+                    x: screen.x + off,
+                    y: screen.y + off,
+                    w: w as u32,
+                    h: h as u32,
+                };
+            }
+        }
+        LayoutPolicy::Tiled => {
+            let cols = 2i32;
+            let rows = ((n as i32) + 1) / cols;
+            let w = ((screen.w as i32 - gap * (cols + 1)).max(1)) / cols;
+            let h = ((screen.h as i32 - gap * (rows + 1)).max(1)) / rows;
+            for (i, r) in out.iter_mut().take(n).enumerate() {
+                let c = (i as i32) % cols;
+                let rr = (i as i32) / cols;
+                *r = Rect {
+                    x: screen.x + gap + c * (w + gap),
+                    y: screen.y + gap + rr * (h + gap),
+                    w: w as u32,
+                    h: h as u32,
+                };
+            }
+        }
+    }
+    (out, n)
+}
+
+impl CompSession {
+    /// 布局政策应用（M61-LAYOUT——[`surface_ids`] 槽序消费 → 计划产出
+    /// → 逐窗 [`Self::set_geometry`] 注入；返回注入数；未登记
+    /// BadObject fail-visible 随行）。
+    pub fn apply_layout(
+        &mut self,
+        policy: LayoutPolicy,
+        screen: Rect,
+        gap: i32,
+    ) -> Result<usize, CompError> {
+        let (ids, n) = self.surface_ids();
+        let (plan, _) = layout_plan(policy, n, screen, gap);
+        let mut applied = 0;
+        for id in ids.iter().take(n) {
+            let Some(id) = id else { continue };
+            self.set_geometry(*id, plan[applied])?;
+            applied += 1;
+        }
+        Ok(applied)
+    }
+}
+
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -5745,5 +5842,59 @@ mod tests {
         s.feed(&req[..n], &mut out).unwrap();
         assert_eq!(s.surface_popup(0x66), None, "popup1 角色摘除");
         assert_eq!(s.surface_popup(0x6B), None, "popup2 角色摘除");
+    }
+
+    /// M61-LAYOUT（笔132）布局政策域全链：三窗登记 → Tiled/Cascade 双
+    /// 政策 apply_layout 注入 → surface 几何金值对账 + NEG 未登记 id。
+    #[test]
+    fn layout_policy_chain() {
+        let mut s = new_session();
+        setup_registry(&mut s);
+        // 三窗登记（bind + create_surface ×3——wl_id 0x21/0x22/0x23）。
+        let mut stream = Vec::new();
+        {
+            let mut b = [0u8; 64];
+            let n = encode_registry_bind(&mut b, 2, 1, "wl_compositor", 4, 3).unwrap();
+            stream.extend_from_slice(&b[..n]);
+        }
+        for (k, newid) in [0x21u32, 0x22, 0x23].iter().enumerate() {
+            let mut b = [0u8; 64];
+            let n = encode_message(&mut b, 3, compositor::REQ_CREATE_SURFACE, &[WlArg::NewId(*newid)])
+                .unwrap();
+            let _ = k;
+            stream.extend_from_slice(&b[..n]);
+        }
+        let mut out = [0u8; 64];
+        s.feed(&stream, &mut out).unwrap();
+        assert_eq!(s.surfaces_count(), 3);
+        // Tiled 3 窗 @1920×1080 gap=4：cols=2 rows=2 → w=954 h=534。
+        let screen = mirror::Rect { x: 0, y: 0, w: 1920, h: 1080 };
+        let applied = s.apply_layout(LayoutPolicy::Tiled, screen, TILE_GAP).unwrap();
+        assert_eq!(applied, 3);
+        let g0 = s.surface(0x21).unwrap().geom;
+        let g1 = s.surface(0x22).unwrap().geom;
+        let g2 = s.surface(0x23).unwrap().geom;
+        assert_eq!((g0.x, g0.y, g0.w, g0.h), (4, 4, 954, 534), "tiled 窗 0 金值");
+        assert_eq!((g1.x, g1.y, g1.w, g1.h), (962, 4, 954, 534), "tiled 窗 1 金值");
+        assert_eq!((g2.x, g2.y, g2.w, g2.h), (4, 542, 954, 534), "tiled 窗 2 金值");
+        // Cascade 3 窗：w0=1152 h0=648 错位 28 步进。
+        let applied = s.apply_layout(LayoutPolicy::Cascade, screen, TILE_GAP).unwrap();
+        assert_eq!(applied, 3);
+        let c0 = s.surface(0x21).unwrap().geom;
+        let c2 = s.surface(0x23).unwrap().geom;
+        assert_eq!((c0.x, c0.y, c0.w, c0.h), (0, 0, 1152, 648), "cascade 窗 0 金值");
+        assert_eq!((c2.x, c2.y, c2.w, c2.h), (56, 56, 1152, 648), "cascade 窗 2 金值");
+        // NEG：未登记 id 直呼 set_geometry → BadObject fail-visible。
+        assert_eq!(
+            s.set_geometry(0x99, mirror::Rect { x: 0, y: 0, w: 10, h: 10 }),
+            Err(CompError::BadObject)
+        );
+        // 纯函数边界：n=0 空计划 + n=9 裁剪 SESSION_SURFACES=8。
+        let (plan, m) = layout_plan(LayoutPolicy::Tiled, 0, screen, TILE_GAP);
+        assert_eq!(m, 0);
+        assert!(plan.iter().all(|r| r.w == 0 && r.h == 0));
+        let (plan, m) = layout_plan(LayoutPolicy::Tiled, 9, screen, TILE_GAP);
+        assert_eq!(m, SESSION_SURFACES);
+        assert_eq!(plan[7].w, 954);
     }
 }

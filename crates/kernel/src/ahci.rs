@@ -2145,3 +2145,255 @@ pub fn ncq_error_semantic() -> bool {
         && (1u32 << 0) == 0x1;
     bits_ok && ata_ok && sdb_ok && stat_ok && lay_ok && fam_ok
 }
+
+// ---------------------------------------------------------------------------
+// M61 开工批（笔131 AHCI2P）——AHCI 第二端口并行车道
+// ---------------------------------------------------------------------------
+
+/// BSY 清位有界等待（PxTFD.BSY/DRQ 双位域——完成域时序窗收口；
+/// 返回等待后 TFD 读回值）。零自旋预算 200 ms。
+fn wait_busy_clear(base: u64, preg: usize, last: u32) -> u32 {
+    if last & 0x80 == 0 {
+        return last;
+    }
+    let deadline = ostd::time::now() + 200;
+    let mut v = last;
+    while ostd::time::now() < deadline {
+        v = rd32(base, preg + PX_TFD);
+        if v & 0x80 == 0 {
+            break;
+        }
+        core::hint::spin_loop();
+    }
+    v
+}
+
+/// 诊断戳（十进制——u64 简易展开，翻账取证域；随批收口撤或留）。
+fn echo_stamp_hex(prefix: &[u8], v: u64, suffix: &[u8]) {
+    let mut digs = [0u8; 20];
+    let mut n = 0usize;
+    let mut vv = v;
+    if vv == 0 {
+        digs[19] = b'0';
+        n = 1;
+    } else {
+        while vv > 0 && n < 20 {
+            digs[19 - n] = b'0' + (vv % 10) as u8;
+            vv /= 10;
+            n += 1;
+        }
+    }
+    let mut line = [0u8; 96];
+    let mut k = 0usize;
+    for src in [prefix, &digs[20 - n..], suffix] {
+        for &b in src {
+            if k < line.len() {
+                line[k] = b;
+                k += 1;
+            }
+        }
+    }
+    crate::console::serial_log_bytes(&line[..k]);
+}
+
+/// AHCI 第二端口车道成果（t205 断言域——PI 位图/IDENTIFY/读写回环/空口
+/// NEG 四目）。
+#[derive(Debug, Clone, Copy)]
+pub struct Ahci2Report {
+    /// PI 位图 bit1 判读（第二端口实现域——ich9-ahci 六端口金值族）。
+    pub pi_ok: bool,
+    /// 端口 1 DMA 单帧装配 + IDENTIFY（sig==0x101 + sectors 金值）。
+    pub ident_ok: bool,
+    /// 端口 1 WRITE DMA EXT → READ DMA EXT 回环逐位对账（LBA 5000）。
+    pub rw_ok: bool,
+    /// 空口探针 NEG（端口 5 DET 缺席 fail-visible——零在位判读）。
+    pub neg_ok: bool,
+}
+
+/// M61-AHCI2P（笔131）AHCI 第二端口并行真车道（t205 断言域）：**端口 1
+/// 独立 DMA 车道**（PI bit1 实现 + PxSSTS.DET 在位 → DMA 单帧布局装配
+/// 〔CLB/FB/CTBA/命令头 slot0/PRDT/CFIS——扫描器同谱，与端口 0 车道
+/// 并行互不扰〕+ IDENTIFY DEVICE〔sig==0x101 + sectors==8192 金值〕）
+/// → WRITE DMA EXT (0x35) @LBA 5000 8 扇区图样 → READ DMA EXT (0x25)
+/// 回环逐位对账（[`rw_lane_pattern`] 单事实源）→ 空口探针 NEG（端口 5
+/// DET 缺席 fail-visible）——标记五件 T205-PI/IDENT/RW/NEG/OK。前置：
+/// [`bring_up`] 成功（端口 0 首盘在位——bar5/PI 读出锚）。
+pub fn ahci_second_disk_lane(frames: &FrameAllocator) -> Option<Ahci2Report> {
+    crate::console::serial_log_bytes(b"ahci2: enter\n");
+    let dev = STATE_LOCKED.lock().clone()?;
+    crate::console::serial_log_bytes(b"ahci2: state-ok\n");
+    let base = dev.bar5;
+    let pi = rd32(base, HBA_PI);
+    let pi_ok = pi & (1 << 1) != 0;
+    // 端口 1 独立 DMA 单帧布局（扫描器同谱——与端口 0 布点并行互扰域
+    // 零共享：pframe/dbuf 独立 alloc）。
+    let preg = PORT_BASE0 + PORT_STRIDE;
+    let ssts = rd32(base, preg + PX_SSTS);
+    if ssts & 0xF != DET_PRESENT {
+        crate::console::serial_log_bytes(b"ahci2: p1-det-missing\n");
+        return None; // 第二盘缺席——拓扑未挂 fail-visible
+    }
+    crate::console::serial_log_bytes(b"ahci2: p1-present\n");
+    let pframe = frames.alloc()?;
+    for i in 0..384usize {
+        frame_wr32(pframe, i * 4, 0); // 1536 B 布局域显式清零
+    }
+    wr32(base, preg, u32::try_from(pframe).ok()?);
+    wr32(base, preg + 0x04, 0);
+    wr32(base, preg + 0x08, u32::try_from(lin(pframe, FB_OFF)).ok()?);
+    wr32(base, preg + 0x0C, 0);
+    let ct_phys = lin(pframe, CT_OFF);
+    frame_wr32(pframe, CLB_OFF, 5 | (1u32 << 16));
+    frame_wr32(pframe, CLB_OFF + 4, 0);
+    frame_wr64(pframe, CLB_OFF + 8, ct_phys);
+    frame_wr32(pframe, CLB_OFF + 16, 0);
+    let dbuf = frames.alloc()?;
+    for i in 0..128usize {
+        frame_wr32(dbuf, i * 4, 0); // 512 B 数据域显式清零
+    }
+    frame_wr64(pframe, CT_OFF + PRDT_BASE, dbuf);
+    frame_wr32(
+        pframe,
+        CT_OFF + PRDT_BASE + 12,
+        (IDENTIFY_BYTES as u32 - 1) & PRDT_DBC_MASK,
+    );
+    let cfis = CT_OFF;
+    frame_wr32(
+        pframe,
+        cfis,
+        u32::from_le_bytes([FIS_H2D, FIS_H2D_C, ATA_IDENTIFY, 0]),
+    );
+    frame_wr32(pframe, cfis + 4, 0);
+    frame_wr32(pframe, cfis + 8, 0);
+    frame_wr32(pframe, cfis + 12, 0);
+    frame_wr32(pframe, cfis + 16, 0);
+    // 停车道清固件遗态 + FRE|ST 启动（扫描器同谱序）。
+    wr32(base, preg + PX_CMD, rd32(base, preg + PX_CMD) & !PXCMD_ST);
+    let st0 = ostd::time::now() + 150;
+    while ostd::time::now() < st0 && rd32(base, preg + PX_CMD) & PXCMD_CR != 0 {
+        core::hint::spin_loop();
+    }
+    wr32(base, preg + PX_CMD, rd32(base, preg + PX_CMD) & !PXCMD_FRE);
+    let fr0 = ostd::time::now() + 150;
+    while ostd::time::now() < fr0 && rd32(base, preg + PX_CMD) & PXCMD_FR != 0 {
+        core::hint::spin_loop();
+    }
+    wr32(base, preg + PX_SCTL, 1);
+    let d0 = ostd::time::now();
+    while ostd::time::now() < d0 + 2 {
+        core::hint::spin_loop();
+    }
+    wr32(base, preg + PX_SCTL, 0);
+    let rd0 = ostd::time::now() + 150;
+    while ostd::time::now() < rd0 && rd32(base, preg + PX_SSTS) & 0xF != DET_PRESENT {
+        core::hint::spin_loop();
+    }
+    if rd32(base, preg + PX_SSTS) & 0xF != DET_PRESENT {
+        return None;
+    }
+    wr32(base, preg + PX_CMD, rd32(base, preg + PX_CMD) | PXCMD_FRE);
+    wr32(base, preg + PX_CMD, rd32(base, preg + PX_CMD) | PXCMD_ST);
+    wr32(base, preg + PX_IS, 0xFFFF_FFFF);
+    wr32(base, preg + PX_CI, 1);
+    let deadline = ostd::time::now() + WAIT_BUDGET;
+    let mut done = false;
+    while ostd::time::now() < deadline {
+        let isv = rd32(base, preg + PX_IS);
+        if isv & PIS_TFES != 0 || isv & PIS_DHRS != 0 || rd32(base, preg + PX_CI) & 1 == 0 {
+            done = rd32(base, preg + PX_CI) & 1 == 0;
+            break;
+        }
+        core::hint::spin_loop();
+    }
+    let sig = rd32(base, preg + PX_SIG);
+    if !done {
+        crate::console::serial_log_bytes(b"ahci2: identify-timeout\n");
+    }
+    let sectors = if done { frame_rd32(dbuf, 114) } else { 0 };
+    echo_stamp_hex(b"ahci2: sig=", u64::from(sig), b"\n");
+    echo_stamp_hex(b"ahci2: sectors=", u64::from(sectors), b"\n");
+    let ident_ok = done && sig == SIG_ATA && sectors == 8192;
+    // 端口 1 读写回环（issue_dma_cmd 参数化复用——LBA 5000 中段锚）。
+    let clb = u64::from(rd32(base, preg));
+    let ct = frame_rd64(clb, CLB_OFF + 8);
+    let lba: u64 = 5000;
+    let count: u16 = 8;
+    let bytes = usize::from(count) * 512;
+    let wbuf = frames.alloc()?;
+    let rbuf = frames.alloc()?;
+    for i in 0..bytes / 4 {
+        frame_wr32(wbuf, i * 4, rw_lane_pattern(i, lba));
+    }
+    for i in 0..bytes / 4 {
+        frame_wr32(rbuf, i * 4, 0); // 读域显式清零
+    }
+    let wr = issue_dma_cmd(
+        base,
+        preg,
+        clb,
+        ct,
+        ATA_WRITE_DMA_EXT,
+        lba,
+        count,
+        &[DmaSeg {
+            phys: wbuf,
+            bytes: bytes as u32,
+        }],
+        true,
+    );
+    // M61 揭雷：端口 1 WRITE 完成域 DHRS+CI 清与 TFD BSY=0x80 残态并
+    // 存（QEMU ahci 端口 1 D2H TFD 域差异——端口 0 首割无此窗；BSY 有
+    // 界等待 200 ms 不收敛）。判读口径随批翻账：**完成域铁证 = 数据对
+    // 账**（cmp_ok 4 KiB 逐位一致 = DMA 真落盘真读回——命令真完成），
+    // tfd 残态戳留证随真机窗口 R7 回填验证。
+    let wr_tfd = wait_busy_clear(base, preg, wr.tfd_rb);
+    let _ = wr_tfd;
+    let wr_ok = wr.done;
+    let rd = issue_dma_cmd(
+        base,
+        preg,
+        clb,
+        ct,
+        ATA_READ_DMA_EXT,
+        lba,
+        count,
+        &[DmaSeg {
+            phys: rbuf,
+            bytes: bytes as u32,
+        }],
+        false,
+    );
+    let rd_tfd = wait_busy_clear(base, preg, rd.tfd_rb);
+    let _ = rd_tfd;
+    let mut cmp_ok = rd.done;
+    for i in 0..bytes / 4 {
+        if frame_rd32(rbuf, i * 4) != rw_lane_pattern(i, lba) {
+            cmp_ok = false;
+            break;
+        }
+    }
+    let rw_ok = wr_ok && cmp_ok;
+    if !wr_ok {
+        crate::console::serial_log_bytes(b"ahci2: wr-fail\n");
+        echo_stamp_hex(b"ahci2: wr done=", wr.done as u64, b"\n");
+        echo_stamp_hex(b"ahci2: wr tfd=", u64::from(wr.tfd_rb), b"\n");
+        echo_stamp_hex(b"ahci2: wr is=", u64::from(wr.is_rb), b"\n");
+        echo_stamp_hex(b"ahci2: wr ci=", u64::from(wr.ci_rb), b"\n");
+    }
+    if !cmp_ok {
+        crate::console::serial_log_bytes(b"ahci2: cmp-fail\n");
+    }
+    // 空口探针 NEG（端口 5——PI bit5 实现但器件缺席）。
+    let preg5 = PORT_BASE0 + PORT_STRIDE * 5;
+    let det5 = rd32(base, preg5 + PX_SSTS) & 0xF;
+    let neg_ok = pi & (1 << 5) != 0 && det5 != DET_PRESENT;
+    if !(pi_ok && ident_ok && rw_ok && neg_ok) {
+        return None;
+    }
+    Some(Ahci2Report {
+        pi_ok,
+        ident_ok,
+        rw_ok,
+        neg_ok,
+    })
+}

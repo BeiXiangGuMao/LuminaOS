@@ -1130,9 +1130,12 @@ impl Default for PersistTimer {
 
 // ---- 面 5：ConnTable<N, C>（定容四元组连接表） ------------------------------
 
-/// 连接槽重组窗容量（同 kernel vnet [`TCP_SEG_MAX`] 口径——PU-P06 预算
-/// 内固定布局：单槽 ≈ 1.1 KiB，8 槽表 ≈ 9 KiB 量级）。
-pub const TCP_CONN_REASM_CAP: usize = 512;
+/// 连接槽重组窗容量（M61-ECHOBIG 笔128 扩容 512→**2048**——回显服务
+/// 大载荷承接域：单窗可容 2 KiB 乱序滞留，512 B 窗外段 Overflow 撤域
+/// 口径随扩容退役为 ≥2048 偏移臂；PU-P06 预算内固定布局：单槽 ≈
+/// 4.2 KiB〔buf 2048 + have 2048〕，8 槽表 ≈ 34 KiB + ECHO_CONNS 4 槽
+/// ≈ 17 KiB .bss 定容——增量 ~38 KiB 预算内核账）。
+pub const TCP_CONN_REASM_CAP: usize = 2048;
 
 /// TCP 四元组键（查表域——(源 IP, 源端口, 目的 IP, 目的端口)）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
