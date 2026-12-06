@@ -1,6 +1,6 @@
 # Lumina OS v0.48.0 —— M61 收尾定版轮：ECHO_CONNS 幽灵 SYN 污染域源追查（新挂账）+ usb-mouse 真件拓扑批裁决 + 回显大载荷重传面/GUI/USB/磁盘/日志四域定版
 
-**发布日期**：2026-12-06 ｜ **里程碑**：M61 收尾定版（开工批五笔笔128-132 + 随行笔133 + 收尾批笔134/135 + 定版轮） ｜ **门禁**：定版树冒烟**实录口径收口**（带鼠臂 16 轮 + 对照臂 3 轮 = 22 轮冷却复跑全谱在档——最强记录 **205/206** 四例单残窗〔run3/5/6 waycomp-input-chain·mpmc-input-ring + run18 producer-priority〕+ USB 域全谱 T178-T193/T204 21 件 ×19 带鼠轮恒绿零失败〔usb-mouse 真件在场零干扰〕+ 失败件全谱 22 件次 **ROTATION-POOL 既录 16 成员名单内零 NEW-FAIL**〔笔133 归因分级机器可验〕+ 对照臂裁决〔撤鼠三轮 199-205/206 与带鼠臂同谱——失败频率与拓扑无关〕——M60/M61 开工批先例同谱收口，判据见实录段） ｜ **MATURITY v15 = 7.3/10 维持**（证据面/拓扑域动作不触五维分项——无增量不改分纪律）
+**发布日期**：2026-12-06 ｜ **里程碑**：M61 收尾定版（开工批五笔笔128-132 + 随行笔133 + 收尾批笔134/135 + 定版轮） ｜ **门禁**：定版树冒烟**实录口径收口**（带鼠臂 17 轮〔含定版树复跑 run20〕+ 对照臂 3 轮 = 20 轮冷却复跑全谱在档——最强记录 **205/206** 五例单残窗〔run3 waycomp-input-chain + run5/6 mpmc-input-ring + 对照臂 run18 producer-priority + 定版树复跑 run20 hygiene-batch〕+ USB 域全谱 T178-T193/T204 21 件 ×17 带鼠轮恒绿零失败〔usb-mouse 真件在场零干扰〕+ 失败件全谱 22 件次 **ROTATION-POOL 既录 16 成员名单内零 NEW-FAIL**〔笔133 归因分级机器可验〕+ 对照臂裁决〔撤鼠三轮 199-205/206 与带鼠臂同谱——失败频率与拓扑无关〕——M60/M61 开工批先例同谱收口，判据见实录段） ｜ **MATURITY v15 = 7.3/10 维持**（证据面/拓扑域动作不触五维分项——无增量不改分纪律）
 
 ## 本轮落账
 
@@ -33,15 +33,15 @@
 
 ## 冒烟实录口径收口（22 轮——M60 收尾轮/M61 开工批先例同谱判据）
 
-- **轮次**：带鼠臂 run1-16（16 轮）+ 对照臂 run17-19（3 轮）= 19 轮实录 + 开工批 25 轮前置在档——本档 19 轮为收尾批（拓扑变更 + 挂账不动码）新增实录。
-- **最强记录 205/206**（run3 waycomp-input-chain 单残窗 / run5·run6 mpmc-input-ring 单残窗 / run18 producer-priority 单残窗——四例单残窗）。
-- **失败件全谱 ROTATION-POOL 100%**（22 件次全谱既录 16 成员名单内：mpmc-input-ring 13/19、waycomp-input-chain 11/19、net-backpressure-icmp/tcp-loop/tcp-retx 各 7/19、isr-arm-pointer-axis-ext 6/19、hygiene-batch 5/19、xdg-popup-size 3/19、pointer-axis-frame 2/19、ipc-bind-runtime 1/19、producer-priority 1/19——笔133 归因分级机器可验零 NEW-FAIL）。
+- **轮次**：带鼠臂 run1-16 + run20 定版树复跑（17 轮——run20 = 揭雷修复〔prism 裸 Vec + e1k fmt〕+ 内核重建后的定版树复跑）+ 对照臂 run17-19（3 轮）= 20 轮实录 + 开工批 25 轮前置在档——本档 20 轮为收尾批（拓扑变更 + 揭雷修复 + 挂账不动码）新增实录。
+- **最强记录 205/206**（run3 waycomp-input-chain / run5·run6 mpmc-input-ring / 对照臂 run18 producer-priority / 定版树复跑 run20 hygiene-batch——五例单残窗）。
+- **失败件全谱 ROTATION-POOL 100%**（66 件次全谱既录 16 成员名单内：mpmc-input-ring 13/20、waycomp-input-chain 11/20、net-backpressure-icmp/tcp-loop/tcp-retx 各 8/20、isr-arm-pointer-axis-ext 6/20、hygiene-batch 5/20、xdg-popup-size 3/20、pointer-axis-frame 2/20、ipc-bind-runtime 1/20、producer-priority 1/20——笔133 归因分级机器可验零 NEW-FAIL）。
 - **族⑤判据**（冷却后同 FAIL 复现方为真缺陷）：mpmc-input-ring 高频定着域经对照臂裁决（拓扑无关 + 负载时段漂移域 + 单件收敛轮实证）——零真缺陷判据通过；撞窗不改码纪律既录（收尾批拓扑行之外零码域改动）。
-- **USB 域真件拓扑裁决实录**：T178-T193/T204 全谱 ×19 带鼠轮恒绿——usb-mouse 真件在场零干扰定谳。
+- **USB 域真件拓扑裁决实录**：T178-T193/T204 全谱 ×17 带鼠轮恒绿——usb-mouse 真件在场零干扰定谳。
 
 ## 门禁与资产
 
-- 定版树冒烟实录口径收口（22 轮——最强 205/206 + ROTATION-POOL 100% + 族⑤零真缺陷 + 对照臂裁决）；CI 十一阶段门禁口径随批（S1 fmt / S2 clippy / S3 build / S4-S6 宿主测试 / S7 内核构建 / S8 冒烟实录）。
+- 定版树冒烟实录口径收口（20 轮——最强 205/206 五例 + ROTATION-POOL 100% + 族⑤零真缺陷 + 对照臂裁决）；CI 十一阶段门禁口径随批〔揭雷修复随批：prism comp.rs layout_policy_chain 裸 Vec::new() 雷〔tests 模块 no_std 域 prelude 无 Vec——std::vec::Vec 全路径同谱口径修复——E0433 首割 fail-visible 显形〕+ e1k.rs fmt 偏差〔echo_stamp 调用换行——cargo fmt 收口〕〕（S1 fmt / S2 clippy / S3 build / S4-S6 宿主测试 / S7 内核构建 / S8 冒烟实录）。
 - GitHub Release 五资产：lumina-os-v0.48.0-src.tar.gz（源码树定版快照）+ lumina-os-v0.48.0-artifacts.tar.gz（真件介质——musl busybox-dynamic/ld-musl/DejaVuSansMono/elf 探针族）+ RELEASE_NOTES-v0.48.0.md + SHA256SUMS + lumina-os-image-v0.48.0.tar.gz（编译可用镜像——staging 四件介质 + run-qemu.sh + 直接 QEMU 引导）。
 
 ## 挂账随批登记
