@@ -12317,18 +12317,29 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
         st.feed_mouse(&[0x02, 0, 0, 1]); // 右键 + wheel=+1
         ok_a &= st.wheel_acc == 1;
         let p2 = st.ptr_last;
-        let feed_ok = ok_a
-            && matches!(
+        let feed_ok =
+            ok_a && matches!(
                 p0,
-                Some(morse::hid::HidEvent::Pointer { dx: 10, buttons: 1, .. })
-            )
-            && matches!(
+                Some(morse::hid::HidEvent::Pointer {
+                    dx: 10,
+                    buttons: 1,
+                    ..
+                })
+            ) && matches!(
                 p1,
-                Some(morse::hid::HidEvent::Pointer { dx: -30, dy: 20, buttons: 0, .. })
-            )
-            && matches!(
+                Some(morse::hid::HidEvent::Pointer {
+                    dx: -30,
+                    dy: 20,
+                    buttons: 0,
+                    ..
+                })
+            ) && matches!(
                 p2,
-                Some(morse::hid::HidEvent::Pointer { wheel: 1, buttons: 2, .. })
+                Some(morse::hid::HidEvent::Pointer {
+                    wheel: 1,
+                    buttons: 2,
+                    ..
+                })
             );
         ok &= feed_ok;
         // (b) GOLD：语义核矩阵自证（t177 金值链内核侧复跑）。
@@ -12417,7 +12428,12 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
         let mut ok_clip = true;
         let mut ok_neg = true;
         // (a) PLAN：Cascade 3 窗 @1920×1080（w0=1152 h0=648 错位 28）。
-        let screen = mirror::Rect { x: 0, y: 0, w: 1920, h: 1080 };
+        let screen = mirror::Rect {
+            x: 0,
+            y: 0,
+            w: 1920,
+            h: 1080,
+        };
         let (plan, m) = prism::wayland::comp::layout_plan(
             prism::wayland::comp::LayoutPolicy::Cascade,
             3,
@@ -12442,7 +12458,12 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
         ok_gold &= (plan[2].x, plan[2].y, plan[2].w, plan[2].h) == (4, 542, 954, 534);
         ok &= ok_gold;
         // (c) CLIP：Cascade 屏域右/下缘收缩裁剪（小屏域——off 越界收缩）。
-        let small = mirror::Rect { x: 0, y: 0, w: 100, h: 100 };
+        let small = mirror::Rect {
+            x: 0,
+            y: 0,
+            w: 100,
+            h: 100,
+        };
         let (plan, m) = prism::wayland::comp::layout_plan(
             prism::wayland::comp::LayoutPolicy::Cascade,
             3,

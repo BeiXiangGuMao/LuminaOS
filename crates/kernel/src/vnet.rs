@@ -2574,7 +2574,9 @@ pub fn tcp_conn_sack_apply(idx: usize, blocks: &[pulse::tcp::SackBlock]) -> Opti
 /// （una 追平 sack_hi）返 false；None = 槽位缺失。发送侧消费序：dup
 /// ACK SACK 随行 → 记账推进 → 裸洞判真 → 洞位定点重传。
 pub fn tcp_conn_sack_gap(idx: usize) -> Option<bool> {
-    tcp_conns_mut()?.slot(idx).map(|c| pulse::tcp::seq_lt(c.swnd.una(), c.sack_hi))
+    tcp_conns_mut()?
+        .slot(idx)
+        .map(|c| pulse::tcp::seq_lt(c.swnd.una(), c.sack_hi))
 }
 
 /// 槽位 SACK 记账取证读出：Some((sack_hi, una, nxt))——洞位判读三元

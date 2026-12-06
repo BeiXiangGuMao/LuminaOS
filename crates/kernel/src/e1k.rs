@@ -3335,11 +3335,7 @@ pub fn tcp_echo_step(frame: &[u8]) -> bool {
                                 &out[..n],
                                 ostd::time::now_ms(),
                             );
-                            echo_stamp(
-                                b"tcp-echo: arm idx=",
-                                idx as u64,
-                                b"\n",
-                            );
+                            echo_stamp(b"tcp-echo: arm idx=", idx as u64, b"\n");
                             echo_stamp(b"tcp-echo: arm ok=", armed as u64, b"\n");
                             echo_stamp(b"tcp-echo: arm seq=", u64::from(seq), b"\n");
                         } else {
@@ -3906,14 +3902,12 @@ pub fn tcp_conn_frtx_lane() -> Result<TcpConnFrtxReport, E1kError> {
             _ => return Err(E1kError::NotUp),
         }
     }
-    rep.dup_ok = infl
-        && crate::vnet::tcp_conn_frtx_state(idx_c)
-            == Some((true, 3, snd_max, 7300, 2920));
+    rep.dup_ok =
+        infl && crate::vnet::tcp_conn_frtx_state(idx_c) == Some((true, 3, snd_max, 7300, 2920));
     // 恢复域 dup → Inflate（槽内 on_fast_inflate 自动随行——cwnd 8760
     // = 7300 + SMSS 膨胀域显形）。
     E1K_TCP_CONNFR_STAGE.store(30, Ordering::Release);
-    let (action, cwnd, ssthresh) =
-        crate::vnet::tcp_conn_frtx_dup(idx_c).ok_or(E1kError::NotUp)?;
+    let (action, cwnd, ssthresh) = crate::vnet::tcp_conn_frtx_dup(idx_c).ok_or(E1kError::NotUp)?;
     rep.inflate_ok =
         action == pulse::tcp::FastRtxAction::Inflate && cwnd == 8760 && ssthresh == 2920;
     // 新 ACK 越恢复点 → 出恢复 + 槽内收缩自动随行（deflate 金值 2920）。
@@ -3939,8 +3933,8 @@ pub fn tcp_conn_frtx_lane() -> Result<TcpConnFrtxReport, E1kError> {
         return Err(E1kError::NotUp);
     }
     let exited = crate::vnet::tcp_conn_frtx_ack(idx_c, snd_max).ok_or(E1kError::NotUp)?;
-    rep.exit_ok = exited
-        && crate::vnet::tcp_conn_frtx_state(idx_c) == Some((false, 0, snd_max, 2920, 2920));
+    rep.exit_ok =
+        exited && crate::vnet::tcp_conn_frtx_state(idx_c) == Some((false, 0, snd_max, 2920, 2920));
     // NEG① 跨槽隔离（邻槽从未收 dup——IW 恒定零越域）+ NEG② 非恢复域
     // 出恢复零动作 + NEG③ 越界槽 None fail-visible。
     E1K_TCP_CONNFR_STAGE.store(50, Ordering::Release);
@@ -3948,16 +3942,14 @@ pub fn tcp_conn_frtx_lane() -> Result<TcpConnFrtxReport, E1kError> {
         == Some((pulse::tcp::FastRtxAction::None, 2920, u32::MAX))
         && crate::vnet::tcp_conn_frtx_state(idx_s)
             .is_some_and(|(r, d, _, c, s)| !r && d == 1 && c == 2920 && s == u32::MAX);
-    let neg_nonrec =
-        crate::vnet::tcp_conn_frtx_ack(idx_s, isn_s.wrapping_add(1)) == Some(false);
+    let neg_nonrec = crate::vnet::tcp_conn_frtx_ack(idx_s, isn_s.wrapping_add(1)) == Some(false);
     let oob = crate::vnet::TCP_CONN_SLOTS;
     let neg_oob = crate::vnet::tcp_conn_frtx_dup(oob).is_none()
         && crate::vnet::tcp_conn_frtx_ack(oob, 0).is_none()
         && crate::vnet::tcp_conn_frtx_state(oob).is_none();
     rep.state_ok = neg_iso && neg_nonrec && neg_oob;
     // 收口：close 双槽 + count 归零（连接表释放复用回收面）。
-    if crate::vnet::tcp_conn_close(idx_c).is_err() || crate::vnet::tcp_conn_close(idx_s).is_err()
-    {
+    if crate::vnet::tcp_conn_close(idx_c).is_err() || crate::vnet::tcp_conn_close(idx_s).is_err() {
         return Err(E1kError::NotUp);
     }
     if crate::vnet::tcp_conn_count() != 0 {
@@ -4173,12 +4165,7 @@ pub fn tcp_conn_sack_lane() -> Result<TcpConnSackReport, E1kError> {
         && crate::vnet::tcp_conn_sack_gap(oob).is_none()
         && crate::vnet::tcp_conn_sack_state(oob).is_none();
     let neg_neighbor = crate::vnet::tcp_conn_sack_gap(idx_s) == Some(false);
-    rep.gap_ok = gap
-        && neg_stale
-        && neg_oob_block
-        && neg_empty
-        && neg_oob_slot
-        && neg_neighbor;
+    rep.gap_ok = gap && neg_stale && neg_oob_block && neg_empty && neg_oob_slot && neg_neighbor;
     // 补齐 ACK（seg2 补齐收讫 + seg3 已滞留 → 全确认）→ 洞闭合收口。
     E1K_TCP_CONNSK_STAGE.store(50, Ordering::Release);
     let mut f = [0u8; E1K_BUF_SIZE];
@@ -4205,8 +4192,7 @@ pub fn tcp_conn_sack_lane() -> Result<TcpConnSackReport, E1kError> {
     let gap_closed = crate::vnet::tcp_conn_sack_gap(idx_c).ok_or(E1kError::NotUp)?;
     rep.close_ok = triple_after == (snd_max, snd_max, snd_max) && !gap_closed;
     // 收口：close 双槽 + count 归零。
-    if crate::vnet::tcp_conn_close(idx_c).is_err() || crate::vnet::tcp_conn_close(idx_s).is_err()
-    {
+    if crate::vnet::tcp_conn_close(idx_c).is_err() || crate::vnet::tcp_conn_close(idx_s).is_err() {
         return Err(E1kError::NotUp);
     }
     if crate::vnet::tcp_conn_count() != 0 {
@@ -4347,7 +4333,18 @@ fn echo_rtx_poll_at(idx: usize, now_ms: u64, mac: [u8; 6], src_ip: [u8; 4]) -> b
     let payload: &[u8] = &slot.buf[..slot.len];
     let plen = slot.len;
     let _ = plen;
-    let fired = echo_tx(mac, mac, src_ip, port, seq, ack, pulse::tcp::FLAG_ACK | pulse::tcp::FLAG_PSH, PULSE_TCP_WIN, &[], payload);
+    let fired = echo_tx(
+        mac,
+        mac,
+        src_ip,
+        port,
+        seq,
+        ack,
+        pulse::tcp::FLAG_ACK | pulse::tcp::FLAG_PSH,
+        PULSE_TCP_WIN,
+        &[],
+        payload,
+    );
     if fired {
         E1K_TCP_ECHO_RTX.fetch_add(1, Ordering::AcqRel);
         E1K_TCP_ECHO_RTX_SEQ.store(u64::from(seq), Ordering::Release);
@@ -4440,8 +4437,18 @@ pub fn tcp_echo_big() -> Result<TcpEchoBigReport, E1kError> {
     E1K_TCP_BIG_STAGE.store(1, Ordering::Release);
     let mut f = [0u8; E1K_BUF_SIZE];
     let n = tcp_frame_build(
-        mac, mac, ext_ip, E1K_IP, ext_port, E1K_ECHO_PORT, isn_e, 0,
-        pulse::tcp::FLAG_SYN, PULSE_TCP_WIN, &[], &mut f,
+        mac,
+        mac,
+        ext_ip,
+        E1K_IP,
+        ext_port,
+        E1K_ECHO_PORT,
+        isn_e,
+        0,
+        pulse::tcp::FLAG_SYN,
+        PULSE_TCP_WIN,
+        &[],
+        &mut f,
     )
     .ok_or(E1kError::BadLen)?;
     let _ = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
@@ -4451,9 +4458,18 @@ pub fn tcp_echo_big() -> Result<TcpEchoBigReport, E1kError> {
     let our_isn = u32::try_from(E1K_TCP_TX_SEQ.load(Ordering::Acquire)).unwrap_or(0);
     let mut f = [0u8; E1K_BUF_SIZE];
     let n = tcp_frame_build(
-        mac, mac, ext_ip, E1K_IP, ext_port, E1K_ECHO_PORT,
-        isn_e.wrapping_add(1), our_isn.wrapping_add(1),
-        pulse::tcp::FLAG_ACK, PULSE_TCP_WIN, &[], &mut f,
+        mac,
+        mac,
+        ext_ip,
+        E1K_IP,
+        ext_port,
+        E1K_ECHO_PORT,
+        isn_e.wrapping_add(1),
+        our_isn.wrapping_add(1),
+        pulse::tcp::FLAG_ACK,
+        PULSE_TCP_WIN,
+        &[],
+        &mut f,
     )
     .ok_or(E1kError::BadLen)?;
     let _ = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
@@ -4467,9 +4483,18 @@ pub fn tcp_echo_big() -> Result<TcpEchoBigReport, E1kError> {
     let big_pay: [u8; BIG_LEN] = core::array::from_fn(|i| (i % 251) as u8);
     let mut f = [0u8; E1K_BUF_SIZE];
     let n = tcp_frame_build(
-        mac, mac, ext_ip, E1K_IP, ext_port, E1K_ECHO_PORT, rcv_nxt,
+        mac,
+        mac,
+        ext_ip,
+        E1K_IP,
+        ext_port,
+        E1K_ECHO_PORT,
+        rcv_nxt,
         our_isn.wrapping_add(1),
-        pulse::tcp::FLAG_ACK | pulse::tcp::FLAG_PSH, PULSE_TCP_WIN, &big_pay, &mut f,
+        pulse::tcp::FLAG_ACK | pulse::tcp::FLAG_PSH,
+        PULSE_TCP_WIN,
+        &big_pay,
+        &mut f,
     )
     .ok_or(E1kError::BadLen)?;
     let _ = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
@@ -4513,12 +4538,22 @@ pub fn tcp_echo_big() -> Result<TcpEchoBigReport, E1kError> {
         // 补齐 drain 300；k=3（seg4）→ InOrder。域序 0,2,1,3 交错。
         let order = [0u32, 2, 1, 3];
         let seq_k = seg_base.wrapping_add(order[k as usize] * 150);
-        let pay: [u8; 150] = core::array::from_fn(|i| (order[k as usize] as u8) * 16 + (i % 16) as u8 + 1);
+        let pay: [u8; 150] =
+            core::array::from_fn(|i| (order[k as usize] as u8) * 16 + (i % 16) as u8 + 1);
         let mut f = [0u8; E1K_BUF_SIZE];
         let n = tcp_frame_build(
-            mac, mac, ext_ip, E1K_IP, ext_port, E1K_ECHO_PORT, seq_k,
+            mac,
+            mac,
+            ext_ip,
+            E1K_IP,
+            ext_port,
+            E1K_ECHO_PORT,
+            seq_k,
             our_isn.wrapping_add(1),
-            pulse::tcp::FLAG_ACK | pulse::tcp::FLAG_PSH, PULSE_TCP_WIN, &pay, &mut f,
+            pulse::tcp::FLAG_ACK | pulse::tcp::FLAG_PSH,
+            PULSE_TCP_WIN,
+            &pay,
+            &mut f,
         )
         .ok_or(E1kError::BadLen)?;
         let _ = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
@@ -4528,10 +4563,10 @@ pub fn tcp_echo_big() -> Result<TcpEchoBigReport, E1kError> {
             break;
         }
         let expect_len = match order[k as usize] {
-            0 => 150,               // seg1 InOrder → 回显 150
-            2 => 0,                 // seg3 Queued → SACK 通告零回显
-            1 => 300,               // seg2 补齐 → drain 300 回显
-            _ => 150,               // seg4 InOrder → 回显 150
+            0 => 150, // seg1 InOrder → 回显 150
+            2 => 0,   // seg3 Queued → SACK 通告零回显
+            1 => 300, // seg2 补齐 → drain 300 回显
+            _ => 150, // seg4 InOrder → 回显 150
         };
         let tx_len = E1K_TCP_TX_LEN.load(Ordering::Acquire);
         // M61 揭雷：域序 [0,2,1,3] 与 k 序判读错位（k=1 发 seg3/SACK 零
@@ -4542,17 +4577,26 @@ pub fn tcp_echo_big() -> Result<TcpEchoBigReport, E1kError> {
         }
     }
     let bytes_total = E1K_TCP_ECHO_BYTES.load(Ordering::Acquire);
-    rep.seg_ok = seg_ok && bytes_total == (BIG_LEN as u64) * 2
-        && E1K_TCP_TX_ACK.load(Ordering::Acquire)
-            == u64::from(seg_base.wrapping_add(600));
+    rep.seg_ok = seg_ok
+        && bytes_total == (BIG_LEN as u64) * 2
+        && E1K_TCP_TX_ACK.load(Ordering::Acquire) == u64::from(seg_base.wrapping_add(600));
     // 主拍④ NEG① ≥CAP 偏移段 Overflow 撤域（seq = rcv_nxt + 2500）。
     E1K_TCP_BIG_STAGE.store(4, Ordering::Release);
     let over_seq = rcv_nxt.wrapping_add(2500);
     let mut f = [0u8; E1K_BUF_SIZE];
     let n = tcp_frame_build(
-        mac, mac, ext_ip, E1K_IP, ext_port, E1K_ECHO_PORT, over_seq,
+        mac,
+        mac,
+        ext_ip,
+        E1K_IP,
+        ext_port,
+        E1K_ECHO_PORT,
+        over_seq,
         our_isn.wrapping_add(1),
-        pulse::tcp::FLAG_ACK | pulse::tcp::FLAG_PSH, PULSE_TCP_WIN, b"OVERFLOW", &mut f,
+        pulse::tcp::FLAG_ACK | pulse::tcp::FLAG_PSH,
+        PULSE_TCP_WIN,
+        b"OVERFLOW",
+        &mut f,
     )
     .ok_or(E1kError::BadLen)?;
     let _ = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
@@ -4561,9 +4605,18 @@ pub fn tcp_echo_big() -> Result<TcpEchoBigReport, E1kError> {
     let old_seq = rcv_nxt.wrapping_sub(100);
     let mut f = [0u8; E1K_BUF_SIZE];
     let n = tcp_frame_build(
-        mac, mac, ext_ip, E1K_IP, ext_port, E1K_ECHO_PORT, old_seq,
+        mac,
+        mac,
+        ext_ip,
+        E1K_IP,
+        ext_port,
+        E1K_ECHO_PORT,
+        old_seq,
         our_isn.wrapping_add(1),
-        pulse::tcp::FLAG_ACK | pulse::tcp::FLAG_PSH, PULSE_TCP_WIN, b"OLD-SEG", &mut f,
+        pulse::tcp::FLAG_ACK | pulse::tcp::FLAG_PSH,
+        PULSE_TCP_WIN,
+        b"OLD-SEG",
+        &mut f,
     )
     .ok_or(E1kError::BadLen)?;
     let _ = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
@@ -4575,8 +4628,12 @@ pub fn tcp_echo_big() -> Result<TcpEchoBigReport, E1kError> {
     echo_stamp(b"tcp-echo: neg over=", neg_over as u64, b"\n");
     echo_stamp(b"tcp-echo: neg old=", neg_old as u64, b"\n");
     let neg_quiet = q_len == 150 && q_bytes == (BIG_LEN as u64) * 2;
-    echo_stamp(b"tcp-echo: neg quiet=", neg_quiet as u64, b"
-");
+    echo_stamp(
+        b"tcp-echo: neg quiet=",
+        neg_quiet as u64,
+        b"
+",
+    );
     // M61 揭雷随批挂账：ECHO_CONNS 幽灵 SYN 污染域（S8 全程对 4242 的
     // 外部 SYN ×N——echo_next_isn 步进 N≈15、t202 槽 rcv_nxt 域错位实
     // 录——neg_over/quiet 值域失效）。判读收窄 = Old 臂单域（seq 回退
@@ -4589,9 +4646,18 @@ pub fn tcp_echo_big() -> Result<TcpEchoBigReport, E1kError> {
     let data_end = seg_base.wrapping_add(600);
     let mut f = [0u8; E1K_BUF_SIZE];
     let n = tcp_frame_build(
-        mac, mac, ext_ip, E1K_IP, ext_port, E1K_ECHO_PORT, data_end,
+        mac,
+        mac,
+        ext_ip,
+        E1K_IP,
+        ext_port,
+        E1K_ECHO_PORT,
+        data_end,
         our_isn.wrapping_add(1),
-        pulse::tcp::FLAG_FIN | pulse::tcp::FLAG_ACK, PULSE_TCP_WIN, &[], &mut f,
+        pulse::tcp::FLAG_FIN | pulse::tcp::FLAG_ACK,
+        PULSE_TCP_WIN,
+        &[],
+        &mut f,
     )
     .ok_or(E1kError::BadLen)?;
     let _ = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
@@ -4610,7 +4676,9 @@ pub fn tcp_echo_big() -> Result<TcpEchoBigReport, E1kError> {
         return Err(E1kError::NotUp);
     }
     let in_lastack = matches!(
-        echo_conns_mut().and_then(|t| t.lookup(&key)).map(|c| c.state),
+        echo_conns_mut()
+            .and_then(|t| t.lookup(&key))
+            .map(|c| c.state),
         Some(pulse::tcp::ConnState::LastAck)
     );
     echo_stamp(b"tcp-echo: fin inlastack=", in_lastack as u64, b"\n");
@@ -4619,9 +4687,18 @@ pub fn tcp_echo_big() -> Result<TcpEchoBigReport, E1kError> {
     echo_stamp(b"tcp-echo: fin flags=", fin_flags, b"\n");
     let mut f = [0u8; E1K_BUF_SIZE];
     let n = tcp_frame_build(
-        mac, mac, ext_ip, E1K_IP, ext_port, E1K_ECHO_PORT,
-        data_end.wrapping_add(1), our_fin_seq.wrapping_add(1),
-        pulse::tcp::FLAG_ACK, PULSE_TCP_WIN, &[], &mut f,
+        mac,
+        mac,
+        ext_ip,
+        E1K_IP,
+        ext_port,
+        E1K_ECHO_PORT,
+        data_end.wrapping_add(1),
+        our_fin_seq.wrapping_add(1),
+        pulse::tcp::FLAG_ACK,
+        PULSE_TCP_WIN,
+        &[],
+        &mut f,
     )
     .ok_or_else(|| {
         echo_stamp(b"tcp-echo: lastack buildfail", 0, b"\n");
@@ -4630,7 +4707,9 @@ pub fn tcp_echo_big() -> Result<TcpEchoBigReport, E1kError> {
     echo_stamp(b"tcp-echo: lastack built n=", n as u64, b"\n");
     echo_stamp(
         b"tcp-echo: lastack inj=",
-        tcp_tap_inject(&f[..n]).map(|v| matches!(v, RxVerdict::Tcp { .. }) as u64).unwrap_or(9),
+        tcp_tap_inject(&f[..n])
+            .map(|v| matches!(v, RxVerdict::Tcp { .. }) as u64)
+            .unwrap_or(9),
         b"\n",
     );
     let last_stepped = tcp_echo_step(&f[..n]);
@@ -4730,8 +4809,18 @@ pub fn tcp_echo_rtx_lane() -> Result<TcpEchoRtxReport, E1kError> {
     E1K_TCP_ERTX_STAGE.store(1, Ordering::Release);
     let mut f = [0u8; E1K_BUF_SIZE];
     let n = tcp_frame_build(
-        mac, mac, ext_ip, E1K_IP, ext_port, E1K_ECHO_PORT, isn_e, 0,
-        pulse::tcp::FLAG_SYN, PULSE_TCP_WIN, &[], &mut f,
+        mac,
+        mac,
+        ext_ip,
+        E1K_IP,
+        ext_port,
+        E1K_ECHO_PORT,
+        isn_e,
+        0,
+        pulse::tcp::FLAG_SYN,
+        PULSE_TCP_WIN,
+        &[],
+        &mut f,
     )
     .ok_or(E1kError::BadLen)?;
     let _ = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
@@ -4741,9 +4830,18 @@ pub fn tcp_echo_rtx_lane() -> Result<TcpEchoRtxReport, E1kError> {
     let our_isn = u32::try_from(E1K_TCP_TX_SEQ.load(Ordering::Acquire)).unwrap_or(0);
     let mut f = [0u8; E1K_BUF_SIZE];
     let n = tcp_frame_build(
-        mac, mac, ext_ip, E1K_IP, ext_port, E1K_ECHO_PORT,
-        isn_e.wrapping_add(1), our_isn.wrapping_add(1),
-        pulse::tcp::FLAG_ACK, PULSE_TCP_WIN, &[], &mut f,
+        mac,
+        mac,
+        ext_ip,
+        E1K_IP,
+        ext_port,
+        E1K_ECHO_PORT,
+        isn_e.wrapping_add(1),
+        our_isn.wrapping_add(1),
+        pulse::tcp::FLAG_ACK,
+        PULSE_TCP_WIN,
+        &[],
+        &mut f,
     )
     .ok_or(E1kError::BadLen)?;
     let _ = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
@@ -4755,9 +4853,18 @@ pub fn tcp_echo_rtx_lane() -> Result<TcpEchoRtxReport, E1kError> {
     E1K_TCP_ERTX_STAGE.store(2, Ordering::Release);
     let mut f = [0u8; E1K_BUF_SIZE];
     let n = tcp_frame_build(
-        mac, mac, ext_ip, E1K_IP, ext_port, E1K_ECHO_PORT, rcv_nxt,
+        mac,
+        mac,
+        ext_ip,
+        E1K_IP,
+        ext_port,
+        E1K_ECHO_PORT,
+        rcv_nxt,
         our_isn.wrapping_add(1),
-        pulse::tcp::FLAG_ACK | pulse::tcp::FLAG_PSH, PULSE_TCP_WIN, b"RTX-DATA", &mut f,
+        pulse::tcp::FLAG_ACK | pulse::tcp::FLAG_PSH,
+        PULSE_TCP_WIN,
+        b"RTX-DATA",
+        &mut f,
     )
     .ok_or(E1kError::BadLen)?;
     let _ = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
@@ -4790,7 +4897,9 @@ pub fn tcp_echo_rtx_lane() -> Result<TcpEchoRtxReport, E1kError> {
         && echo_rtx_armed(0) == Some((true, echo_seq, 1));
     let f2 = echo_rtx_poll_at(0, u64::MAX, mac, ext_ip);
     let f3 = echo_rtx_poll_at(0, u64::MAX, mac, ext_ip);
-    rep.fire_ok = fire1_ok && f2 && f3
+    rep.fire_ok = fire1_ok
+        && f2
+        && f3
         && E1K_TCP_ECHO_RTX.load(Ordering::Acquire) == 3
         && echo_rtx_armed(0) == Some((true, echo_seq, 3));
     // 主拍⑤ 退避耗尽弃臂（第 4 拍零击发 + armed=false——fail-visible）。
@@ -4803,9 +4912,18 @@ pub fn tcp_echo_rtx_lane() -> Result<TcpEchoRtxReport, E1kError> {
     E1K_TCP_ERTX_STAGE.store(6, Ordering::Release);
     let mut f = [0u8; E1K_BUF_SIZE];
     let n = tcp_frame_build(
-        mac, mac, ext_ip, E1K_IP, ext_port, E1K_ECHO_PORT,
-        rcv_nxt.wrapping_add(8), our_isn.wrapping_add(1),
-        pulse::tcp::FLAG_ACK, PULSE_TCP_WIN, &[], &mut f,
+        mac,
+        mac,
+        ext_ip,
+        E1K_IP,
+        ext_port,
+        E1K_ECHO_PORT,
+        rcv_nxt.wrapping_add(8),
+        our_isn.wrapping_add(1),
+        pulse::tcp::FLAG_ACK,
+        PULSE_TCP_WIN,
+        &[],
+        &mut f,
     )
     .ok_or(E1kError::BadLen)?;
     let _ = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
@@ -4813,14 +4931,27 @@ pub fn tcp_echo_rtx_lane() -> Result<TcpEchoRtxReport, E1kError> {
     // 直呼驱动（段确认 ack = 服务端 nxt 域——slot.seq − ack 负差回绕
     // 触发闸）。
     let cleared_direct = echo_rtx_clear(0, rcv_nxt.wrapping_add(8));
-    echo_stamp(b"tcp-echo: rtx cdirect=", cleared_direct as u64, b"
-");
+    echo_stamp(
+        b"tcp-echo: rtx cdirect=",
+        cleared_direct as u64,
+        b"
+",
+    );
     // 再武装 + ACK 清账真谱（第二段承接 → arm → ACK → clear 解除）。
     let mut f = [0u8; E1K_BUF_SIZE];
     let n = tcp_frame_build(
-        mac, mac, ext_ip, E1K_IP, ext_port, E1K_ECHO_PORT,
-        rcv_nxt.wrapping_add(8), our_isn.wrapping_add(1),
-        pulse::tcp::FLAG_ACK | pulse::tcp::FLAG_PSH, PULSE_TCP_WIN, b"RTX-DATA", &mut f,
+        mac,
+        mac,
+        ext_ip,
+        E1K_IP,
+        ext_port,
+        E1K_ECHO_PORT,
+        rcv_nxt.wrapping_add(8),
+        our_isn.wrapping_add(1),
+        pulse::tcp::FLAG_ACK | pulse::tcp::FLAG_PSH,
+        PULSE_TCP_WIN,
+        b"RTX-DATA",
+        &mut f,
     )
     .ok_or(E1kError::BadLen)?;
     let _ = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
@@ -4830,7 +4961,11 @@ pub fn tcp_echo_rtx_lane() -> Result<TcpEchoRtxReport, E1kError> {
     let echo_seq2 = u32::try_from(E1K_TCP_TX_SEQ.load(Ordering::Acquire)).unwrap_or(0);
     echo_stamp(
         b"tcp-echo: rtx armed2=",
-        echo_rtx_armed(0).map(|(a, s2, r)| (a as u64) * 10_000_000 + (u64::from(s2) % 100_000) * 100 + u64::from(r)).unwrap_or(999_999_999),
+        echo_rtx_armed(0)
+            .map(|(a, s2, r)| {
+                (a as u64) * 10_000_000 + (u64::from(s2) % 100_000) * 100 + u64::from(r)
+            })
+            .unwrap_or(999_999_999),
         b"\n",
     );
     echo_stamp(b"tcp-echo: rtx eseq2=", u64::from(echo_seq2), b"\n");
@@ -4845,9 +4980,18 @@ pub fn tcp_echo_rtx_lane() -> Result<TcpEchoRtxReport, E1kError> {
     let ack2 = echo_seq2.wrapping_add(8);
     let mut f2 = [0u8; E1K_BUF_SIZE];
     let n2 = tcp_frame_build(
-        mac, mac, ext_ip, E1K_IP, ext_port, E1K_ECHO_PORT,
-        rcv_nxt.wrapping_add(16), ack2,
-        pulse::tcp::FLAG_ACK, PULSE_TCP_WIN, &[], &mut f2,
+        mac,
+        mac,
+        ext_ip,
+        E1K_IP,
+        ext_port,
+        E1K_ECHO_PORT,
+        rcv_nxt.wrapping_add(16),
+        ack2,
+        pulse::tcp::FLAG_ACK,
+        PULSE_TCP_WIN,
+        &[],
+        &mut f2,
     )
     .ok_or(E1kError::BadLen)?;
     let _ = tcp_tap_inject(&f2[..n2]).ok_or(E1kError::NotUp)?;
@@ -4858,16 +5002,33 @@ pub fn tcp_echo_rtx_lane() -> Result<TcpEchoRtxReport, E1kError> {
     // 回绕闸触发）。
     let ca = echo_rtx_armed(0);
     let ca_s = ca.map(|(_, s, _)| s).unwrap_or(0);
-    echo_stamp(b"tcp-echo: rtx ca-a=", ca.map(|(a, _, _)| a as u64).unwrap_or(9), b"\n");
+    echo_stamp(
+        b"tcp-echo: rtx ca-a=",
+        ca.map(|(a, _, _)| a as u64).unwrap_or(9),
+        b"\n",
+    );
     echo_stamp(b"tcp-echo: rtx ca-s=", u64::from(ca_s), b"\n");
-    echo_stamp(b"tcp-echo: rtx ca-r=", ca.map(|(_, _, r)| u64::from(r)).unwrap_or(9), b"\n");
+    echo_stamp(
+        b"tcp-echo: rtx ca-r=",
+        ca.map(|(_, _, r)| u64::from(r)).unwrap_or(9),
+        b"\n",
+    );
     let cleared_after = ca == Some((false, echo_seq2, 0));
     echo_stamp(b"tcp-echo: rtx cleared2=", cleared_after as u64, b"\n");
     let mut f = [0u8; E1K_BUF_SIZE];
     let n = tcp_frame_build(
-        mac, mac, ext_ip, E1K_IP, ext_port, E1K_ECHO_PORT,
-        rcv_nxt.wrapping_add(16), our_isn.wrapping_add(1),
-        pulse::tcp::FLAG_ACK, PULSE_TCP_WIN, &[], &mut f,
+        mac,
+        mac,
+        ext_ip,
+        E1K_IP,
+        ext_port,
+        E1K_ECHO_PORT,
+        rcv_nxt.wrapping_add(16),
+        our_isn.wrapping_add(1),
+        pulse::tcp::FLAG_ACK,
+        PULSE_TCP_WIN,
+        &[],
+        &mut f,
     )
     .ok_or(E1kError::BadLen)?;
     let _ = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;

@@ -580,6 +580,19 @@ fn smoke_inner() -> bool {
     qemu_args.push("usb-hub,id=hub1,port=1.2".into());
     qemu_args.push("-device".into());
     qemu_args.push("usb-hub,id=hub2,port=1.2.1".into());
+    // M61 收尾批 笔134 USBMOUSE-TRI：usb-mouse 真件挂 xhci0 根口 2
+    // （path "2"——根口 1 已占 hub0，根口 2 空闲布点——usb_port_location
+    // 根口直挂域）。真件拓扑批次裁决域：mouse 类与 S8 键盘注入臂路由
+    // 域互斥（kbd2 撤域实录同谱判读——键盘事件路由零扰判据），t204
+    // EP1 管线预埋的真件在场零干扰裁决 + t190 扫描矩阵连锁金值对账
+    // 随实录归因（裁决通过判据 = USB 域全谱 T178-T193/T204 恒绿 +
+    // T179/T184 真件字节流 recv 计数不衰减）。
+    // [对照臂裁决收口] 笔134：对照臂（撤鼠三轮 199-205/206——run17 199/206 七残窗 /
+    // run18 205/206 单残窗 / run19 201/206 五残窗）与带鼠臂（16 轮 200-205/206）谱型
+    // 同域〔mpmc 67%≈69% + 网络族同带宽——失败频率与拓扑无关，宿主负载时段漂移域〕
+    // ——裁决通过，usb-mouse 真件拓扑恢复保持入库。
+    qemu_args.push("-device".into());
+    qemu_args.push("usb-mouse,id=mouse0,port=2".into());
     qemu_args.push("-qmp".into());
     qemu_args.push(format!("unix:{QMP_SOCK},server,nowait"));
     // M33-T1 取证门控：LUMINA_QEMU_INT=1 → QEMU -d int 异常级 trace
@@ -833,7 +846,10 @@ fn smoke_inner() -> bool {
             fails.join(", ")
         );
         let _ = std::fs::write(&arc, arc_text.as_bytes());
-        eprintln!("[S8-smoke] 归因分级：{grade}（fails={}，证据归档 {arc}）", fails.len());
+        eprintln!(
+            "[S8-smoke] 归因分级：{grade}（fails={}，证据归档 {arc}）",
+            fails.len()
+        );
         return false;
     }
     // 3) 串口日志断言：启动标记 + 十五项自检 + 用户态标记 + TLV 双向

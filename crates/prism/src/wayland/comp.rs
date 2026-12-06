@@ -3610,7 +3610,12 @@ pub fn layout_plan(
     screen: Rect,
     gap: i32,
 ) -> ([Rect; SESSION_SURFACES], usize) {
-    let mut out = [Rect { x: 0, y: 0, w: 0, h: 0 }; SESSION_SURFACES];
+    let mut out = [Rect {
+        x: 0,
+        y: 0,
+        w: 0,
+        h: 0,
+    }; SESSION_SURFACES];
     let n = n.min(SESSION_SURFACES);
     if n == 0 {
         return (out, 0);
@@ -3672,7 +3677,6 @@ impl CompSession {
         Ok(applied)
     }
 }
-
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -5851,7 +5855,7 @@ mod tests {
         let mut s = new_session();
         setup_registry(&mut s);
         // 三窗登记（bind + create_surface ×3——wl_id 0x21/0x22/0x23）。
-        let mut stream = Vec::new();
+        let mut stream = std::vec::Vec::new();
         {
             let mut b = [0u8; 64];
             let n = encode_registry_bind(&mut b, 2, 1, "wl_compositor", 4, 3).unwrap();
@@ -5859,8 +5863,13 @@ mod tests {
         }
         for (k, newid) in [0x21u32, 0x22, 0x23].iter().enumerate() {
             let mut b = [0u8; 64];
-            let n = encode_message(&mut b, 3, compositor::REQ_CREATE_SURFACE, &[WlArg::NewId(*newid)])
-                .unwrap();
+            let n = encode_message(
+                &mut b,
+                3,
+                compositor::REQ_CREATE_SURFACE,
+                &[WlArg::NewId(*newid)],
+            )
+            .unwrap();
             let _ = k;
             stream.extend_from_slice(&b[..n]);
         }
@@ -5868,25 +5877,62 @@ mod tests {
         s.feed(&stream, &mut out).unwrap();
         assert_eq!(s.surfaces_count(), 3);
         // Tiled 3 窗 @1920×1080 gap=4：cols=2 rows=2 → w=954 h=534。
-        let screen = mirror::Rect { x: 0, y: 0, w: 1920, h: 1080 };
-        let applied = s.apply_layout(LayoutPolicy::Tiled, screen, TILE_GAP).unwrap();
+        let screen = mirror::Rect {
+            x: 0,
+            y: 0,
+            w: 1920,
+            h: 1080,
+        };
+        let applied = s
+            .apply_layout(LayoutPolicy::Tiled, screen, TILE_GAP)
+            .unwrap();
         assert_eq!(applied, 3);
         let g0 = s.surface(0x21).unwrap().geom;
         let g1 = s.surface(0x22).unwrap().geom;
         let g2 = s.surface(0x23).unwrap().geom;
-        assert_eq!((g0.x, g0.y, g0.w, g0.h), (4, 4, 954, 534), "tiled 窗 0 金值");
-        assert_eq!((g1.x, g1.y, g1.w, g1.h), (962, 4, 954, 534), "tiled 窗 1 金值");
-        assert_eq!((g2.x, g2.y, g2.w, g2.h), (4, 542, 954, 534), "tiled 窗 2 金值");
+        assert_eq!(
+            (g0.x, g0.y, g0.w, g0.h),
+            (4, 4, 954, 534),
+            "tiled 窗 0 金值"
+        );
+        assert_eq!(
+            (g1.x, g1.y, g1.w, g1.h),
+            (962, 4, 954, 534),
+            "tiled 窗 1 金值"
+        );
+        assert_eq!(
+            (g2.x, g2.y, g2.w, g2.h),
+            (4, 542, 954, 534),
+            "tiled 窗 2 金值"
+        );
         // Cascade 3 窗：w0=1152 h0=648 错位 28 步进。
-        let applied = s.apply_layout(LayoutPolicy::Cascade, screen, TILE_GAP).unwrap();
+        let applied = s
+            .apply_layout(LayoutPolicy::Cascade, screen, TILE_GAP)
+            .unwrap();
         assert_eq!(applied, 3);
         let c0 = s.surface(0x21).unwrap().geom;
         let c2 = s.surface(0x23).unwrap().geom;
-        assert_eq!((c0.x, c0.y, c0.w, c0.h), (0, 0, 1152, 648), "cascade 窗 0 金值");
-        assert_eq!((c2.x, c2.y, c2.w, c2.h), (56, 56, 1152, 648), "cascade 窗 2 金值");
+        assert_eq!(
+            (c0.x, c0.y, c0.w, c0.h),
+            (0, 0, 1152, 648),
+            "cascade 窗 0 金值"
+        );
+        assert_eq!(
+            (c2.x, c2.y, c2.w, c2.h),
+            (56, 56, 1152, 648),
+            "cascade 窗 2 金值"
+        );
         // NEG：未登记 id 直呼 set_geometry → BadObject fail-visible。
         assert_eq!(
-            s.set_geometry(0x99, mirror::Rect { x: 0, y: 0, w: 10, h: 10 }),
+            s.set_geometry(
+                0x99,
+                mirror::Rect {
+                    x: 0,
+                    y: 0,
+                    w: 10,
+                    h: 10
+                }
+            ),
             Err(CompError::BadObject)
         );
         // 纯函数边界：n=0 空计划 + n=9 裁剪 SESSION_SURFACES=8。
