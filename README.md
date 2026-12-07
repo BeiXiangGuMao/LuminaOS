@@ -51,7 +51,7 @@ cargo run -p xtask -- image
 
 产物在 lumina-build/artifacts/：
 
-- lumina-os-image-v0.48.0.tar.gz，解包后含：
+- lumina-os-image-v0.49.0.tar.gz，解包后含：
   - lumina-kernel.bin——multiboot1 裸映像（objcopy 产出，32 位可装载）
   - initrd/——multiboot module 四件（busybox 静态、busybox-dynamic、
     musl loader、DejaVu 字体）
@@ -62,7 +62,7 @@ cargo run -p xtask -- image
 启动：
 
 ```bash
-tar xzf lumina-os-image-v0.48.0.tar.gz && cd lumina-os-image-v0.48.0
+tar xzf lumina-os-image-v0.49.0.tar.gz && cd lumina-os-image-v0.49.0
 sh run-qemu.sh                     # 图形窗 + 串口控制台（前台）
 LUMINA_DISPLAY=none sh run-qemu.sh # 无显示环境
 ```
