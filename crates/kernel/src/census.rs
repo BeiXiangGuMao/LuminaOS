@@ -32,6 +32,18 @@ static FF_RIP: AtomicU64 = AtomicU64::new(0);
 /// 自检断言败签名（非异常 vector——x86 异常 vector 界 ≤32，哨兵取满值）。
 const VEC_ASSERT: u32 = 0xFFFF_FFFF;
 
+/// 逐件账单位图字数（M63-LOGARC 笔140——4×64 = 256 件容量定容域，
+/// t 号即件号：bit N-1 = 第 N 件 FAIL 位）。
+const FAILMAP_WORDS: usize = 4;
+/// 逐件账单位图（t214 LEDGER 域事实源——record fail 拍置位，全账
+/// 历史零覆写；dump 面逐件展开行）。全原子——census 无锁纪律同谱。
+static FAILMAP: [AtomicU64; FAILMAP_WORDS] = [
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+];
+
 /// report 每项判定后调用：记账并返回项号（1..=63）。
 pub fn record(ok: bool) -> u32 {
     let n = SEQ.fetch_add(1, Ordering::Relaxed) + 1;
@@ -39,11 +51,53 @@ pub fn record(ok: bool) -> u32 {
         PASS_N.fetch_add(1, Ordering::Relaxed);
     } else {
         FAIL_N.fetch_add(1, Ordering::Relaxed);
+        // 逐件账单置位（t 号 → bit——定容界域守卫：t ≤ 256 域，越界
+        // 件号零置位零扰动 fail-visible 尾随计数面）。
+        let t = n as usize;
+        if (1..=FAILMAP_WORDS * 64).contains(&t) {
+            FAILMAP[(t - 1) / 64].fetch_or(1 << ((t - 1) % 64), Ordering::Relaxed);
+        }
         // 首败回填：CAS 防 later 败覆盖（first-fail 语义）
         let _ = FF_T.compare_exchange(0, n, Ordering::Relaxed, Ordering::Relaxed);
         let _ = FF_VEC.compare_exchange(0, VEC_ASSERT, Ordering::Relaxed, Ordering::Relaxed);
     }
     n
+}
+
+/// FAIL_N 计数读面（t214 LEDGER 恒等式对账域——census 无锁纪律同谱
+/// 原子读）。
+pub fn fail_n() -> u32 {
+    FAIL_N.load(Ordering::Relaxed)
+}
+
+/// 逐件账单 FAIL 位计数（t214 LEDGER 对账域——位图 popcount 与
+/// FAIL_N 计数恒等式事实源）。
+pub fn fail_popcount() -> u32 {
+    FAILMAP
+        .iter()
+        .map(|w| w.load(Ordering::Relaxed).count_ones())
+        .sum()
+}
+
+/// 逐件账单 dump（t214 DUMP 域——FAIL 位展开件号列表行：
+/// `LUMINA-T214-DUMP fail_t=100,105,203`；全零域 = `fail_t=none`
+/// 空账金值行——单行短发射纪律同谱）。
+pub fn fail_map_dump(w: &mut impl fmt::Write) {
+    let _ = write!(w, "LUMINA-T214-DUMP fail_t=");
+    let mut any = false;
+    for (wi, word) in FAILMAP.iter().enumerate() {
+        let bits = word.load(Ordering::Relaxed);
+        for b in 0..64 {
+            if bits & (1 << b) != 0 {
+                let _ = write!(w, "{}{}", if any { "," } else { "" }, wi * 64 + b + 1);
+                any = true;
+            }
+        }
+    }
+    if !any {
+        let _ = write!(w, "none");
+    }
+    let _ = writeln!(w);
 }
 
 /// 周期发射判据：每 8 项（8/16/.../56）——末项 63 由 kernel_exit 终局行

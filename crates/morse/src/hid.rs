@@ -318,6 +318,215 @@ pub fn gold_matrix() -> bool {
     press_ok && release_ok && mouse_ok && wheel_ok && legacy_ok && bridge_ok
 }
 
+// ---------------------------------------------------------------------------
+// M63-HIDDESC 笔139：HID report descriptor 解析语义核（item 流 → 字段
+// 布局表——定容零堆纯函数，真件 descriptor 读回域的对账事实源）
+// ---------------------------------------------------------------------------
+
+/// boot 报告字段布局表（解析产物——boot 语义核简化域：按钮位域 +
+/// 桌面轴字节偏移序 + 报告长 + Report ID 旗标）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HidFieldMap {
+    /// 报告总长（字节——bit cursor 尾对齐）。
+    pub report_len: usize,
+    /// 按钮位域起始 bit（Usage Page Button 0x09 域——无按钮 = USIZE_NIL）。
+    pub btn_bit: usize,
+    /// 按钮位宽（bits——0 = 无按钮域）。
+    pub btn_bits: usize,
+    /// 桌面轴字节偏移序（Usage Page Generic Desktop 0x01 域 Input
+    /// Data+Var 依 descriptor 出现序——0xFF = 缺席槽）。
+    pub axes: [u8; AXES_CAP],
+    /// 轴域在账数。
+    pub axes_n: usize,
+    /// descriptor 带 Report ID 域（boot 协议应无——NEG 判读域）。
+    pub report_id: bool,
+}
+
+/// 轴域定容（boot 域 X/Y/Wheel 三轴 + 1 冗余槽——定容零堆纪律）。
+pub const AXES_CAP: usize = 4;
+
+/// 布局表缺席哨兵（btn_bit 未登记域）。
+pub const USIZE_NIL: usize = usize::MAX;
+
+/// descriptor 读回缓冲定容（HID report descriptor 上界——boot 器件
+/// 实谱 50 B 量级，64 B 覆盖域 fail-visible）。
+pub const HID_DESC_CAP: usize = 64;
+
+/// HID item 前缀域掩码（size[0:2] / type[2:4] / tag[4:8]——HID 1.11
+/// 6.2.2.1 短 item 编码）。
+const ITEM_TYPE_MAIN: u8 = 0;
+const ITEM_TYPE_GLOBAL: u8 = 1;
+const ITEM_TYPE_LOCAL: u8 = 2;
+
+/// 解析语义核（item 流走读——Global 域 [Usage Page/Report Size/Report
+/// Count/Report ID] + Local 域 [Usage] + Main 域 [Input 布局登记]：
+/// Data+Var+8bit 域按 usage page 分流（Button → 位域登记 / Desktop →
+/// 轴字节偏移登记），Const 域 padding 直通推进；截断流 = None
+/// fail-visible）。
+pub fn parse_report_desc(d: &[u8]) -> Option<HidFieldMap> {
+    let mut map = HidFieldMap {
+        report_len: 0,
+        btn_bit: USIZE_NIL,
+        btn_bits: 0,
+        axes: [0xFF; AXES_CAP],
+        axes_n: 0,
+        report_id: false,
+    };
+    let mut bit_cursor = 0usize;
+    let mut rep_size = 0usize;
+    let mut rep_count = 0usize;
+    let mut usage_page = 0u32;
+    let mut i = 0usize;
+    while i < d.len() {
+        let b0 = d[i];
+        let size = match b0 & 0x3 {
+            0 => 0usize,
+            1 => 1usize,
+            2 => 2usize,
+            _ => 4usize,
+        };
+        let ty = (b0 >> 2) & 0x3;
+        let tag = (b0 >> 4) & 0xF;
+        if i + 1 + size > d.len() {
+            return None; // 截断流 fail-visible
+        }
+        let mut val = 0u32;
+        for k in 0..size {
+            val |= u32::from(d[i + 1 + k]) << (8 * k);
+        }
+        i += 1 + size;
+        match ty {
+            ITEM_TYPE_GLOBAL => match tag {
+                0x0 => usage_page = val,          // Usage Page
+                0x7 => rep_size = val as usize,   // Report Size
+                0x9 => rep_count = val as usize,  // Report Count
+                0x8 => map.report_id |= val != 0, // Report ID 域（boot 应无）
+                _ => {}
+            },
+            ITEM_TYPE_LOCAL => {
+                if tag == 0x0 {
+                    // Usage（M63-HIDDESC v0 按出现序登记域——usage 判
+                    // 别扩展挂账随批，消费面零依赖零扰动）。
+                }
+            }
+            ITEM_TYPE_MAIN => {
+                if tag == 0x8 {
+                    // Input item：bit0 Data(0)/Const(1) + bit1
+                    // Array(0)/Var(1)——HID 1.11 6.2.2.5 位序。
+                    let is_data = val & 0x1 == 0;
+                    let is_var = val & 0x2 != 0;
+                    if is_data && is_var {
+                        if usage_page == 0x09 {
+                            // Button 位域登记（任意位宽——boot 三钮
+                            // 1 bit/钮谱）。
+                            map.btn_bit = bit_cursor;
+                            map.btn_bits = rep_count;
+                        } else if usage_page == 0x01 && rep_size == 8 {
+                            // Desktop 轴字节偏移登记（8 bit Data+Var
+                            // 域——rep_count 展开连续字节：X/Y 合段
+                            // count=2 域两目 + Wheel 单目，依出现序）。
+                            for k in 0..rep_count {
+                                if map.axes_n >= AXES_CAP {
+                                    break;
+                                }
+                                map.axes[map.axes_n] =
+                                    u8::try_from(bit_cursor / 8 + k).unwrap_or(0xFF);
+                                map.axes_n += 1;
+                            }
+                        }
+                    }
+                    bit_cursor += rep_size * rep_count;
+                } else if tag == 0x9 || tag == 0xB {
+                    // Output/Feature：bit cursor 同域推进（boot 描述符
+                    // 零谱——算术完备性登记）。
+                    bit_cursor += rep_size * rep_count;
+                }
+                // Collection(0xA)/End Collection(0xC)：零 cursor 扰动。
+            }
+            _ => {}
+        }
+    }
+    if bit_cursor == 0 || !bit_cursor.is_multiple_of(8) {
+        return None; // 空流/非字节对齐 fail-visible
+    }
+    map.report_len = bit_cursor / 8;
+    Some(map)
+}
+
+/// QEMU usb-mouse boot descriptor 金值序列（语义核自证锚——50 B 合成
+/// 序列：Button 三钮位域 + 5 bit padding + Desktop X/Y/Wheel 三轴）。
+pub fn mouse_desc_gold() -> [u8; 50] {
+    [
+        0x05, 0x09, // Usage Page (Button)
+        0x19, 0x01, // Usage Min (1)
+        0x29, 0x03, // Usage Max (3)
+        0x15, 0x00, // Logical Min (0)
+        0x25, 0x01, // Logical Max (1)
+        0x95, 0x03, // Report Count (3)
+        0x75, 0x01, // Report Size (1)
+        0x81, 0x02, // Input (Data,Var,Abs)
+        0x95, 0x01, // Report Count (1)
+        0x75, 0x05, // Report Size (5)
+        0x81, 0x03, // Input (Const,Var,Abs)
+        0x05, 0x01, // Usage Page (Generic Desktop)
+        0x09, 0x01, // Usage (Pointer)
+        0xA1, 0x00, // Collection (Physical)
+        0x09, 0x30, // Usage (X)
+        0x09, 0x31, // Usage (Y)
+        0x15, 0x81, // Logical Min (-127)
+        0x25, 0x7F, // Logical Max (127)
+        0x75, 0x08, // Report Size (8)
+        0x95, 0x02, // Report Count (2)
+        0x81, 0x06, // Input (Data,Var,Rel)
+        0x09, 0x38, // Usage (Wheel)
+        0x95, 0x01, // Report Count (1)
+        0x81, 0x06, // Input (Data,Var,Rel)
+        0xC0, // End Collection
+        0xC0, // End Collection
+    ]
+}
+
+/// descriptor 解析金值语义核（合成 50 B 金值序列解析产物逐字段对账 +
+/// 截断流 NEG 双目——t213 GOLD/NEG 段宿主同源锚）。
+pub fn desc_matrix() -> bool {
+    // (a) GOLD：金值序列解析 → boot 4 B 布局全谱（btn 3 钮@bit0 +
+    //     axes [1,2,3] X/Y/Wheel + report_len=4 + 零 Report ID）。
+    let d = mouse_desc_gold();
+    let Some(m) = parse_report_desc(&d) else {
+        return false;
+    };
+    let gold_ok = m.report_len == 4
+        && m.btn_bit == 0
+        && m.btn_bits == 3
+        && m.axes_n == 3
+        && m.axes[0] == 1
+        && m.axes[1] == 2
+        && m.axes[2] == 3
+        && !m.report_id;
+    // (b) NEG：截断流（多字节 item 中段被切——0x75 0x05 Report Size
+    //     item 尾字节截位）→ None fail-visible。
+    let trunc = parse_report_desc(&d[..19]);
+    let neg_trunc = trunc.is_none();
+    // (c) NEG：空流 → None。
+    let neg_empty = parse_report_desc(&[]).is_none();
+    // (d) Report ID 旗标域：带 0x85 0x01 Report ID item → 旗标置位
+    //     （定容零堆域——尾段重拼数组无 Vec）。
+    let mut rid = [0u8; HID_DESC_CAP];
+    let mut rn = 0usize;
+    let mut put = |b: &[u8]| {
+        for &x in b {
+            rid[rn] = x;
+            rn += 1;
+        }
+    };
+    put(&d[..d.len() - 2]);
+    put(&[0x85, 0x01]); // Report ID (1)
+    put(&[0xC0, 0xC0]); // End Collection ×2
+    let m2 = parse_report_desc(&rid[..rn]);
+    let rid_ok = m2.is_some_and(|m| m.report_id);
+    gold_ok && neg_trunc && neg_empty && rid_ok
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -326,5 +535,17 @@ mod tests {
     fn gold_and_neg_matrices() {
         assert!(gold_matrix());
         assert!(neg_matrix());
+    }
+
+    #[test]
+    fn desc_parse_matrix() {
+        assert!(desc_matrix());
+        // 直接消费面：金值序列解析产物即 boot 报告布局表（feed_mouse
+        // 4 B 域同谱——report_len 与 MOUSE_REPORT_LEN 对账）。
+        let m = match parse_report_desc(&mouse_desc_gold()) {
+            Some(m) => m,
+            None => panic!("gold 序列解析失败"),
+        };
+        assert_eq!(m.report_len, MOUSE_REPORT_LEN);
     }
 }

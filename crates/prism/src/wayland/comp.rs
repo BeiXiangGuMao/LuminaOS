@@ -90,6 +90,11 @@ use super::{
 
 /// 单会话 surface 槽容量（定容零堆——SurfaceTable 同量级先例）。
 pub const SESSION_SURFACES: usize = 8;
+
+/// 堆叠序环容量（M63-ZORDER 笔138——与 SESSION_SURFACES 同容：每
+/// surface 至多一槽，定容零堆纪律同谱）。
+pub const ZORDER_CAP: usize = SESSION_SURFACES;
+
 /// 单次 feed 的 commit 记录上限（多消息流批量回执定容域）。
 pub const MAX_COMMITS_PER_FEED: usize = 8;
 /// 每 surface 帧回调队列深度（官方无上界——v0 定容裁量如实记档）。
@@ -747,6 +752,15 @@ pub struct CompSession {
     /// policy 面注入，父面局部坐标口径。未注入 = 零域——裁剪域零面积
     /// 全谱显形，消费方 boot 域 set_screen_bound 承接）。
     bound: (i32, i32, i32, i32),
+    /// 堆叠序环（M63-ZORDER 笔138——栈顶在前：ring[0] = 最顶窗，
+    /// ring[zorder_n-1] = 最底窗。登记面 = zorder_register，显式域 =
+    /// zorder_raise/zorder_lower，销毁域摘除 = zorder_remove。0 = 空槽。
+    zorder: [u32; ZORDER_CAP],
+    /// 堆叠序环在账数。
+    zorder_n: usize,
+    /// 点击拍自动抬升位（策略位——默认 true：pointer_button 按下沿
+    /// raise(ptr_focus)——官方桌面语义；显式域 set_auto_raise 关闭）。
+    auto_raise: bool,
 }
 
 impl CompSession {
@@ -797,6 +811,9 @@ impl CompSession {
             pdone_q: [None; PDONE_Q_MAX],
             pdone_n: 0,
             bound: (0, 0, 0, 0),
+            zorder: [0; ZORDER_CAP],
+            zorder_n: 0,
+            auto_raise: true,
         }
     }
 
@@ -804,6 +821,123 @@ impl CompSession {
     /// 全幅为父面局部坐标屏域，popup 约束域收口事实源）。
     pub fn set_screen_bound(&mut self, bound: (i32, i32, i32, i32)) {
         self.bound = bound;
+    }
+
+    // ---- M63-ZORDER 笔138：堆叠序域（栈顶在前的定容零堆环——官方
+    // 桌面 raise/lower 语义核 + 点击拍自动抬升联动）----
+
+    /// 堆叠序登记（策略面挂顶——新窗在顶官方语义；不在账 surface
+    /// 零登记闸 + 已在账幂等快径 + 容量闸 fail-visible）。
+    pub fn zorder_register(&mut self, wl_id: u32) -> bool {
+        if wl_id == 0 {
+            return false; // 零 id 非法（未派生域）
+        }
+        if self.zorder_slot(wl_id).is_some() {
+            return true; // 已在账幂等
+        }
+        if self.zorder_n >= ZORDER_CAP {
+            return false; // 容量闸 fail-visible
+        }
+        let mut i = self.zorder_n;
+        while i > 0 {
+            self.zorder[i] = self.zorder[i - 1];
+            i -= 1;
+        }
+        self.zorder[0] = wl_id;
+        self.zorder_n += 1;
+        true
+    }
+
+    /// 抬升到顶（不在账 = false NEG 域；已在顶 = true 幂等快径）。
+    pub fn zorder_raise(&mut self, wl_id: u32) -> bool {
+        let Some(pos) = self.zorder_slot(wl_id) else {
+            return false;
+        };
+        if pos == 0 {
+            return true; // 已在顶幂等
+        }
+        // 摘除 + 栈顶插入（环算术——单槽域移位）。
+        let mut i = pos;
+        while i > 0 {
+            self.zorder[i] = self.zorder[i - 1];
+            i -= 1;
+        }
+        self.zorder[0] = wl_id;
+        true
+    }
+
+    /// 沉底（不在账 = false NEG 域；已在底 = true 幂等快径）。
+    pub fn zorder_lower(&mut self, wl_id: u32) -> bool {
+        let Some(pos) = self.zorder_slot(wl_id) else {
+            return false;
+        };
+        let last = self.zorder_n - 1;
+        if pos == last {
+            return true; // 已在底幂等
+        }
+        // 摘除 + 栈底插入（环算术——单槽域移位）。
+        let mut i = pos;
+        while i < last {
+            self.zorder[i] = self.zorder[i + 1];
+            i += 1;
+        }
+        self.zorder[last] = wl_id;
+        true
+    }
+
+    /// 销毁域摘除（surface destroy 挂钩——不在账零扰动幂等）。
+    pub fn zorder_remove(&mut self, wl_id: u32) {
+        let Some(pos) = self.zorder_slot(wl_id) else {
+            return;
+        };
+        let last = self.zorder_n - 1;
+        let mut i = pos;
+        while i < last {
+            self.zorder[i] = self.zorder[i + 1];
+            i += 1;
+        }
+        self.zorder[last] = 0;
+        self.zorder_n -= 1;
+    }
+
+    /// 栈顶快照（0 = 空环——合成器绘制序事实源）。
+    pub fn zorder_top(&self) -> u32 {
+        if self.zorder_n == 0 {
+            0
+        } else {
+            self.zorder[0]
+        }
+    }
+
+    /// 全栈快照（[id; CAP] + 在账数——栈顶在前，取证面对账域）。
+    pub fn zorder_stack(&self) -> ([u32; ZORDER_CAP], usize) {
+        (self.zorder, self.zorder_n)
+    }
+
+    /// 点击拍联动（raise + kb_focus 跟随——官方桌面语义核：raise 失败
+    /// = BadObject；kb_focus 承接 set_keyboard_focus 官方域）。
+    pub fn zorder_focus_follow(&mut self, wl_id: u32) -> Result<(), CompError> {
+        if !self.zorder_raise(wl_id) {
+            return Err(CompError::BadObject);
+        }
+        self.set_keyboard_focus(wl_id)
+    }
+
+    /// 自动抬升策略位注入（explicit 域——v0 默认 true）。
+    pub fn set_auto_raise(&mut self, on: bool) {
+        self.auto_raise = on;
+    }
+
+    /// 自动抬升策略位读面（取证面）。
+    pub fn auto_raise(&self) -> bool {
+        self.auto_raise
+    }
+
+    /// 堆叠序槽位查（在账位置——None = 不在账）。
+    fn zorder_slot(&self, wl_id: u32) -> Option<usize> {
+        self.zorder[..self.zorder_n]
+            .iter()
+            .position(|&s| s == wl_id)
     }
 
     /// 屏域约束域读面（取证面——t167 对账域）。
@@ -1188,6 +1322,12 @@ impl CompSession {
         }
         if self.ptr_n >= INPUT_Q_MAX {
             return Err(CompError::InputQFull);
+        }
+        // M63-ZORDER 笔138：点击拍自动抬升联动（按下沿 raise(ptr_focus)
+        // ——官方桌面语义：点谁谁在顶；策略位关闭域零扰动直通）。
+        if state == 1 && self.auto_raise {
+            let f = self.ptr_focus;
+            self.zorder_raise(f);
         }
         self.input_serial = self.input_serial.wrapping_add(1);
         let serial = self.input_serial;
@@ -5942,5 +6082,105 @@ mod tests {
         let (plan, m) = layout_plan(LayoutPolicy::Tiled, 9, screen, TILE_GAP);
         assert_eq!(m, SESSION_SURFACES);
         assert_eq!(plan[7].w, 954);
+    }
+
+    /// M63-ZORDER 笔138：堆叠序域全链活体（register/raise/lower/
+    /// focus_follow/pointer_button auto-raise 联动 + remove 摘除域 +
+    /// NEG 三目——t212 内核语义核对账的同源宿主面）。
+    #[test]
+    fn zorder_chain() {
+        let mut s = new_session();
+        setup_registry(&mut s);
+        // 三窗 + seat/keyboard/pointer 派生（bind compositor + seat +
+        // create_surface ×3 + get_keyboard/get_pointer）。
+        let mut stream = std::vec::Vec::new();
+        {
+            let mut b = [0u8; 64];
+            let n = encode_registry_bind(&mut b, 2, 1, "wl_compositor", 4, 3).unwrap();
+            stream.extend_from_slice(&b[..n]);
+            let n = encode_registry_bind(&mut b, 2, 2, "wl_seat", 1, 4).unwrap();
+            stream.extend_from_slice(&b[..n]);
+            for newid in [0x21u32, 0x22, 0x23] {
+                let n = encode_message(
+                    &mut b,
+                    3,
+                    compositor::REQ_CREATE_SURFACE,
+                    &[WlArg::NewId(newid)],
+                )
+                .unwrap();
+                stream.extend_from_slice(&b[..n]);
+            }
+            let n = encode_message(&mut b, 4, seat::REQ_GET_POINTER, &[WlArg::NewId(5)]).unwrap();
+            stream.extend_from_slice(&b[..n]);
+            let n = encode_message(&mut b, 4, seat::REQ_GET_KEYBOARD, &[WlArg::NewId(6)]).unwrap();
+            stream.extend_from_slice(&b[..n]);
+        }
+        let mut out = [0u8; 4096];
+        s.feed(&stream, &mut out).unwrap();
+        assert_eq!(s.surfaces_count(), 3);
+        assert_ne!(s.pointer_object(), 0);
+        assert_ne!(s.keyboard_object(), 0);
+        // (a) RING：三窗登记金值（后登记者在顶——官方新窗在顶语义）。
+        assert!(s.zorder_register(0x21));
+        assert!(s.zorder_register(0x22));
+        assert!(s.zorder_register(0x23));
+        let (ring, n) = s.zorder_stack();
+        assert_eq!(n, 3);
+        assert_eq!((ring[0], ring[1], ring[2]), (0x23, 0x22, 0x21), "ring 金值");
+        assert_eq!(s.zorder_top(), 0x23);
+        assert!(s.zorder_register(0x23), "已在账幂等快径");
+        // (b) RAISE：0x22 抬升到顶金值 + LOWER 沉底往返。
+        assert!(s.zorder_raise(0x22));
+        let (ring, n) = s.zorder_stack();
+        assert_eq!((ring[0], ring[1], ring[2]), (0x22, 0x23, 0x21));
+        assert_eq!(n, 3);
+        assert!(s.zorder_raise(0x22), "已在顶幂等");
+        assert!(s.zorder_lower(0x22));
+        let (ring, _) = s.zorder_stack();
+        assert_eq!(
+            (ring[0], ring[1], ring[2]),
+            (0x23, 0x21, 0x22),
+            "lower 金值"
+        );
+        assert!(s.zorder_lower(0x22), "已在底幂等");
+        // (c) FOLLOW：raise + kb_focus 联动（0x21 抬顶 + 键盘焦点跟随）。
+        s.zorder_focus_follow(0x21).unwrap();
+        assert_eq!(s.zorder_top(), 0x21);
+        assert_eq!(s.keyboard_focus(), 0x21);
+        // (d) 点击拍 auto-raise 联动：pointer_enter 0x22 → button 按下
+        //     沿 → 栈顶 0x22（点谁谁在顶）+ 策略位关闭域零扰动。
+        s.set_pointer_focus(0x22, 100, 100).unwrap();
+        s.pointer_button(0x110, 1).unwrap(); // BTN_LEFT 按下沿
+        assert_eq!(s.zorder_top(), 0x22, "auto-raise 金值");
+        s.set_auto_raise(false);
+        assert!(!s.auto_raise());
+        s.pointer_button(0x110, 0).unwrap(); // 释放拍
+        let (ring, _) = s.zorder_stack();
+        assert_eq!(ring[0], 0x22, "auto_raise 关闭域零扰动");
+        s.set_auto_raise(true);
+        // (e) REMOVE：销毁域摘除 + NEG（不在账 raise false + 空环
+        //     top=0 + 容量闸 fail-visible）。
+        s.zorder_remove(0x22);
+        let (ring, n) = s.zorder_stack();
+        assert_eq!(n, 2);
+        assert_eq!((ring[0], ring[1]), (0x21, 0x23), "remove 金值");
+        s.zorder_remove(0x99); // 不在账零扰动幂等
+        assert_eq!(s.zorder_stack().1, 2);
+        assert!(!s.zorder_raise(0x99), "不在账 raise NEG");
+        assert!(!s.zorder_lower(0x99), "不在账 lower NEG");
+        assert_eq!(
+            s.zorder_focus_follow(0x99),
+            Err(CompError::BadObject),
+            "focus_follow NEG fail-visible"
+        );
+        assert!(!s.zorder_register(0), "零 id 登记 NEG");
+        // 容量闸：补登记 0x22 + 五窗满环 → 第 9 窗 register false。
+        for id in [0x22u32, 0x24, 0x25, 0x26, 0x27, 0x28] {
+            assert!(s.zorder_register(id));
+        }
+        assert_eq!(s.zorder_stack().1, ZORDER_CAP);
+        assert!(!s.zorder_register(0x29), "容量闸 fail-visible");
+        s.zorder_remove(0x21);
+        assert!(s.zorder_register(0x29), "腾槽后放行");
     }
 }

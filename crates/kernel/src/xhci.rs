@@ -3944,3 +3944,178 @@ pub fn ep1_wrap_semantic() -> bool {
         && (TRB_IOC & TRB_CHAIN) == 0;
     lay_ok && bm_ok && cyc_ok && td_ok
 }
+
+// ---------------------------------------------------------------------------
+// M63-HIDDESC 笔139：HID report descriptor 真件读回车道（EP0 类请求
+// GET_DESCRIPTOR REPORT——boot 器件布局真值域，t213 DESC 段对账事实源）
+// ---------------------------------------------------------------------------
+
+/// HID 类请求：GET_DESCRIPTOR Report。bmRequestType **0x81（Interface
+/// Standard In 口径——QEMU dev-hid.c stable-10.0 定谳翻账：switch 命
+/// 中 `InterfaceRequest | USB_REQ_GET_DESCRIPTOR` = 0x8106——bmRequest-
+/// Type 0x81 + bRequest 0x06 拼装 request 16 位，0x22 value>>8 分支回
+/// `qemu_mouse_hid_report_descriptor`；0xA1 Class 口径不命中 dev-hid
+/// switch → default → STALL〔run8/run9 CC=6 定谳实录〕；USB bmRequest-
+/// Type type 位域 bit5-6：00 Standard / 01 Class〔0x20〕/ 10 Vendor
+/// 规范域与 QEMU 实谱分域如实记档——揭雷④ bmRequestType 口径谱随批）**。
+pub const HID_REPORT_DESC_RT: u8 = 0x81;
+/// wValue 高字节 = descriptor type 0x22（Report）。
+pub const HID_REPORT_DESC_TYPE: u16 = 0x22;
+
+/// 事件出队（Transfer Event 长度域超集版——ev_pop 复制段 + dword2
+/// 低 17 位实际字节长度提取；零扰动纪律：原 [`ev_pop`] 签名与行为
+/// 不动，本函数仅 t213 descriptor 读回域消费）。
+fn ev_pop_xfer_len(dev: &mut XhciDev) -> Option<(u32, u32, u32, u32, u64, u32)> {
+    let addr = dev.evr + (dev.ev.idx * TRB_BYTES) as u64;
+    // SAFETY: 事件环帧域内 4 B volatile 读（DMA 帧 bring-up 域）。
+    let d0 = unsafe { read_volatile(addr as *const u32) };
+    let d1 = unsafe { read_volatile((addr + 4) as *const u32) };
+    let d2 = unsafe { read_volatile((addr + 8) as *const u32) };
+    let d3 = unsafe { read_volatile((addr + 12) as *const u32) };
+    if d3 & TRB_C != dev.ev.expect {
+        return None; // 产者无新事件（Cycle 失配）
+    }
+    let ty = (d3 >> TRB_TYPE_SHIFT) & TRB_TYPE_MASK;
+    let cc = (d2 >> EV_CC_SHIFT) & 0xFF;
+    let ep = (d3 >> EV_EP_SHIFT) & 0xFF;
+    let slot = (d3 >> EV_SLOT_SHIFT) & 0xFF;
+    let len = d2 & TRB_TL_MASK;
+    let param = u64::from(d0) | (u64::from(d1) << 32);
+    dev.ev.idx += 1;
+    if dev.ev.idx >= ER_N {
+        dev.ev.idx = 0;
+        dev.ev.expect ^= 1;
+    }
+    wr64_split(
+        dev.rt,
+        RT_ERDP,
+        (dev.evr + (dev.ev.idx * TRB_BYTES) as u64) | u64::from(ERDP_EHB),
+    );
+    Some((ty, cc, slot, ep, param, len))
+}
+
+/// EP0 控制传输（实际接收长度回传版——ctl_data_status 复制段超集：
+/// 事件等待域换 [`ev_pop_xfer_len`]——Transfer Event 长度域兑现域）。
+/// 返回 `(posted, seen, ok, bytes)`——bytes = 事件长度域原值（短包域
+/// 实际接收字节；CC_SUCCESS 全量域 = wlen）。
+#[allow(clippy::too_many_arguments)] // 控制传输全参域（slot/ring/请求五元/分段表随行——ctl_data_status 同款）
+fn ctl_data_status_len(
+    dev: &mut XhciDev,
+    slot_id: u32,
+    ring: &mut RingState,
+    bm_request_type: u8,
+    b_request: u8,
+    wvalue: u16,
+    windex: u16,
+    wlen: u16,
+    segs: &[(u64, u32)],
+) -> (bool, bool, u32, u32) {
+    if segs.is_empty() || segs.len() > 2 || !ring.has_room(segs.len() + 2) {
+        return (false, false, 0, 0); // 分段界域 + 环界域守卫
+    }
+    let w0 = u32::from_le_bytes([
+        bm_request_type,
+        b_request,
+        wvalue as u8,
+        (wvalue >> 8) as u8,
+    ]);
+    let w1 = u32::from_le_bytes([
+        windex as u8,
+        (windex >> 8) as u8,
+        wlen as u8,
+        (wlen >> 8) as u8,
+    ]);
+    let _ = ring.post(
+        w0,
+        w1,
+        SETUP_LEN | TRT_ZERO << 24,
+        (TRB_SETUP << TRB_TYPE_SHIFT) | TRB_IDT,
+    );
+    let n = segs.len();
+    for (i, &(buf, bytes)) in segs.iter().enumerate() {
+        let chain = if i + 1 < n { TRB_CHAIN } else { 0 };
+        ring.post(
+            u32::try_from(buf).unwrap_or(0),
+            0,
+            bytes & TRB_TL_MASK,
+            (TRB_DATA << TRB_TYPE_SHIFT) | TRB_DIR_IN | chain,
+        );
+    }
+    let _ = ring.post(0, 0, 0, (TRB_STATUS << TRB_TYPE_SHIFT) | TRB_IOC);
+    doorbell(dev, slot_id, DB_EP0);
+    let deadline = ostd::time::now() + XFER_BUDGET;
+    let mut posted = true;
+    let mut seen = false;
+    let mut bytes = 0u32;
+    let mut cc_seen = 0u32;
+    while ostd::time::now() < deadline {
+        if let Some((ty, cc, slot, ep, _param, len)) = ev_pop_xfer_len(dev) {
+            if ty == TRB_TRANSFER_EVENT && slot == slot_id && ep == DB_EP0 {
+                seen = true;
+                cc_seen = cc;
+                bytes = len;
+                break;
+            }
+            // 其他事件吞入继续
+        }
+        core::hint::spin_loop();
+    }
+    posted = posted && seen;
+    (posted, seen, cc_seen, bytes)
+}
+
+/// HID report descriptor 真件读回（t213 DESC 段车道——EP0 类请求
+/// Setup(0x81/0x06/wValue 0x2200/wLength 64) + Data(64 B 单目) +
+/// Status；短包域 CC_SUCCESS‖CC_SHORT_PACKET 双码收口〔t211 同谱
+/// 口径——descriptor 实长 < wLength 域常态〕；返回 `(len, bytes)`——
+/// len = Transfer Event 长度域原值，bytes = 64 B 缓冲读回）。
+///
+/// SAFETY: 前置——dev 为 Configured 兑现域（slot 命令链收口）；frames
+/// 为全局帧分配器（恒等映射域）。
+/// 返回 `Ok((len, bytes))` 兑现域 / `Err((posted, seen, len))` 诊断
+/// 三态域（t213 DESC 戳直录——run2 揭雷②诊断回传面翻账）。
+#[allow(clippy::type_complexity)] // 诊断四元回传域（Ok/Err 双态如实记账——域适配面）
+pub fn hid_desc_fetch(
+    dev: &mut XhciDev,
+    frames: &FrameAllocator,
+) -> Result<(usize, [u8; 64]), (bool, bool, u32, u32)> {
+    if dev.mouse_slot == 0 {
+        return Err((false, false, 0, 0)); // mouse 器件缺席——soft 域（t211 同谱口径）
+    }
+    let Some(buf) = frames.alloc() else {
+        return Err((false, false, 0, 0)); // 帧分配缺席域
+    };
+    frame_zero(buf, 64);
+    // mouse slot 独立 EP0 环（mouse_attach m 段同谱——dev.ep0 属主
+    // kbd slot，跨 slot 直呼 = 错件域读回——run1 揭雷实录翻账）。
+    let mut ep0s = dev.mouse_ep0;
+    let wlen = u16::try_from(morse::hid::HID_DESC_CAP).unwrap_or(64);
+    let (posted, seen, cc, res) = ctl_data_status_len(
+        dev,
+        dev.mouse_slot,
+        &mut ep0s,
+        HID_REPORT_DESC_RT,
+        GET_DESCRIPTOR_REQ,
+        HID_REPORT_DESC_TYPE << 8,
+        0,
+        wlen,
+        &[(buf, morse::hid::HID_DESC_CAP as u32)],
+    );
+    dev.mouse_ep0 = ep0s;
+    // Transfer Event Byte Count = **剩余字节域（residual）**——run10
+    // 揭雷⑤翻账：CC_SUCCESS 全量域 res=0（非接收数），接收数 =
+    // wLength − res（SHORT_PACKET 短包域同式——t211 4 B 报告域同谱
+    // 口径：residual 4 = 8−4 接收）。
+    let len = u32::from(wlen).saturating_sub(res);
+    let ok = cc == CC_SUCCESS || cc == CC_SHORT_PACKET;
+    if !ok || len == 0 || len as usize > morse::hid::HID_DESC_CAP {
+        return Err((posted, seen, cc, res)); // 读失/零长/越界——诊断回传
+    }
+    // 64 B 缓冲逐字节读回（desc_read 34 B 界外——t213 车道专用读域）。
+    let mut bytes = [0u8; 64];
+    for (i, b) in bytes.iter_mut().enumerate() {
+        // SAFETY: 数据帧域内 1 B volatile 读。
+        *b = unsafe { read_volatile((buf + i as u64) as *const u8) };
+    }
+    Ok((len as usize, bytes))
+}
