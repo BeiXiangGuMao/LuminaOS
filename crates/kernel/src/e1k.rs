@@ -3047,8 +3047,153 @@ pub static E1K_TCP_TX_ACK: AtomicU64 = AtomicU64::new(0);
 pub static E1K_TCP_TX_LEN: AtomicU64 = AtomicU64::new(0);
 pub static E1K_TCP_TX_FLAGS: AtomicU64 = AtomicU64::new(0);
 pub static E1K_TCP_TX_HEAD: AtomicU64 = AtomicU64::new(0);
+/// 幽灵域取证计数（M62-GHOSTFIX 笔136 修复面——源域分类戳三域）。
+/// 外部域（[`E1K_GW_IP`] slirp 网关真会话域）SYN 承接拍数。
+pub static E1K_TCP_ECHO_SRC_EXT: AtomicU64 = AtomicU64::new(0);
+/// 内部域（[`E1K_IP`] 回环孪生域——泵双消费域内帧）SYN 拦截拍数。
+pub static E1K_TCP_ECHO_SRC_INT: AtomicU64 = AtomicU64::new(0);
+/// 域外源（非网关非本机）SYN 拦截拍数。
+pub static E1K_TCP_ECHO_SRC_OTH: AtomicU64 = AtomicU64::new(0);
+/// 幽灵 SYN 闸拦截计数（内部域 SYN 零建槽——修复①域分类闸拦截域）。
+pub static E1K_TCP_ECHO_GHOST: AtomicU64 = AtomicU64::new(0);
+/// SynRcvd 半开槽老化回收计数（修复②——超窗 sweep 回收域）。
+pub static E1K_TCP_ECHO_REAP: AtomicU64 = AtomicU64::new(0);
+/// 槽满 verdict 计数（修复③——alloc Exhausted false 语义专用戳）。
+pub static E1K_TCP_ECHO_FULL: AtomicU64 = AtomicU64::new(0);
+/// SYN 承接域拍数（修复④审计线——闸域 SYN 全谱入账含幽灵拒收拍）。
+pub static E1K_TCP_ECHO_SYN_AUDIT: AtomicU64 = AtomicU64::new(0);
+/// ISN 步进兑现数（修复④审计线——alloc 兑现域逐步 +0x1000 消费）。
+pub static E1K_TCP_ECHO_ISN_ALLOC: AtomicU64 = AtomicU64::new(0);
+/// 幽灵域车道阶段取证（t207-t210 四车道共享——阶段号域）。
+pub static E1K_TCP_GHOST_STAGE: AtomicU64 = AtomicU64::new(0);
 /// 回显会话 ISN 基座（PULSE_TCP_SEQ 族偏移——每会话 +0x1000 步进）。
 static ECHO_ISN_SEQ: AtomicU64 = AtomicU64::new(0);
+/// 槽位域分类戳（修复①取证面——与 ECHO_CONNS 槽位一一对应：0 = 空 /
+/// 1 = Ext / 2 = Int / 3 = Oth）。
+static mut ECHO_SLOT_DOMAIN: [u8; 4] = [0; 4];
+/// 槽位建槽时刻（修复②老化窗基线——alloc 时刻 ms 域）。
+static mut ECHO_SLOT_MS: [u64; 4] = [0; 4];
+
+/// 回显承接源域分类（修复①——src_ip 三分域：外部域 = [`E1K_GW_IP`]
+/// slirp 网关真会话 / 内部域 = [`E1K_IP`] 回环孪生 / 域外 = 其余——
+/// 幽灵 SYN 域源取证面 + 建槽白名单闸承载域）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EchoSrcDomain {
+    /// 外部域（slirp 网关——真会话承接域）。
+    Ext,
+    /// 内部域（回环孪生——泵双消费域内帧，幽灵污染源域）。
+    Int,
+    /// 域外源（既非网关亦非本机——域外段）。
+    Foreign,
+}
+
+/// 源域判读（[`EchoSrcDomain`] 三分——单事实源）。
+#[must_use]
+pub fn echo_src_domain(src_ip: [u8; 4]) -> EchoSrcDomain {
+    if src_ip == E1K_GW_IP {
+        EchoSrcDomain::Ext
+    } else if src_ip == E1K_IP {
+        EchoSrcDomain::Int
+    } else {
+        EchoSrcDomain::Foreign
+    }
+}
+
+/// SynRcvd 半开槽老化回收窗（修复②——RTO 级定时域：pulse::tcp::
+/// [`pulse::tcp::RTO_INIT_NS`] 200 ms 同谱口径；超窗 SynRcvd 槽 sweep
+/// 回收——幽灵 SYN 建槽永驻挂账修复面）。
+pub const ECHO_SYNRCVD_TTL_MS: u64 = 200;
+
+/// 槽位戳双域访问（域分类 + 时刻——单语境独占域同 ECHO_CONNS）。
+fn echo_slot_stamps() -> Option<(&'static mut [u8; 4], &'static mut [u64; 4])> {
+    // SAFETY: 单语境（自检串行段 / tcp-echo 常驻任务）独占访问；&raw
+    //         手法不建立 static 引用（static_mut_refs 免疫——ECHO_CONNS
+    //         同谱）。
+    unsafe {
+        Some((
+            (&raw mut ECHO_SLOT_DOMAIN).as_mut()?,
+            (&raw mut ECHO_SLOT_MS).as_mut()?,
+        ))
+    }
+}
+
+/// 槽位建槽戳（alloc 兑现域——域分类 1 = Ext + 时刻基线落账）。
+fn echo_slot_stamp_alloc(idx: usize, now_ms: u64) {
+    if let Some((doms, mss)) = echo_slot_stamps() {
+        if idx < 4 {
+            doms[idx] = 1; // Ext——建槽白名单域（仅外部域可兑现）
+            mss[idx] = now_ms;
+        }
+    }
+}
+
+/// 槽位戳清域（close/sweep 回收域——零残留）。
+fn echo_slot_stamp_clear(idx: usize) {
+    if let Some((doms, mss)) = echo_slot_stamps() {
+        if idx < 4 {
+            doms[idx] = 0;
+            mss[idx] = 0;
+        }
+    }
+}
+
+/// 幽灵 SYN sweep（修复②——SynRcvd 半开槽老化回收）：ECHO_CONNS 全槽
+/// 走查，SynRcvd 态且建槽时刻超 [`ECHO_SYNRCVD_TTL_MS`]（RTO 级定时域
+/// 200 ms）即回收（close + 槽戳清域 + 串口戳 + 计数）。Established /
+/// CloseWait / LastAck 槽零扰（真会话域）。每 [`tcp_echo_step`] 头随
+/// 行（任何流量拍驱动老化推进——零 SYN 流量域亦回收）。
+pub fn echo_ghost_sweep() -> usize {
+    let now = ostd::time::now_ms();
+    let Some(t) = echo_conns_mut() else {
+        return 0;
+    };
+    let ms_snap: [u64; 4] = match echo_slot_stamps() {
+        Some((_, mss)) => *mss,
+        None => [0; 4],
+    };
+    let mut reaped = 0usize;
+    for (i, &ms0) in ms_snap.iter().enumerate() {
+        let aged = t
+            .slot(i)
+            .is_some_and(|c| c.state == pulse::tcp::ConnState::SynRcvd)
+            && now.saturating_sub(ms0) >= ECHO_SYNRCVD_TTL_MS;
+        if aged {
+            let _ = t.close(i);
+            echo_slot_stamp_clear(i);
+            reaped += 1;
+            let n = E1K_TCP_ECHO_REAP.fetch_add(1, Ordering::AcqRel) + 1;
+            echo_stamp(b"tcp-echo: ghost reap #", n, b"\n");
+        }
+    }
+    reaped
+}
+
+/// 幽灵域清域幂等面（t207-t210 车道前置——close 全槽 + 槽戳清域 + 修复
+/// 面计数归零；ACCEPT/BYTES/FIN 主线计数零扰——t199 主拍对账零扰纪律）。
+pub fn echo_ghost_reset() -> bool {
+    let mut ok = true;
+    if let Some(t) = echo_conns_mut() {
+        for i in 0..4usize {
+            let _ = t.close(i);
+        }
+        ok &= t.live() == 0;
+    } else {
+        ok = false;
+    }
+    if let Some((doms, mss)) = echo_slot_stamps() {
+        *doms = [0; 4];
+        *mss = [0; 4];
+    }
+    E1K_TCP_ECHO_SRC_EXT.store(0, Ordering::Release);
+    E1K_TCP_ECHO_SRC_INT.store(0, Ordering::Release);
+    E1K_TCP_ECHO_SRC_OTH.store(0, Ordering::Release);
+    E1K_TCP_ECHO_GHOST.store(0, Ordering::Release);
+    E1K_TCP_ECHO_REAP.store(0, Ordering::Release);
+    E1K_TCP_ECHO_FULL.store(0, Ordering::Release);
+    E1K_TCP_ECHO_SYN_AUDIT.store(0, Ordering::Release);
+    E1K_TCP_ECHO_ISN_ALLOC.store(0, Ordering::Release);
+    ok
+}
 /// 回显连接表（定容 4 槽——外部真会话域；boot 尾 spawn 常驻服务独占）。
 static mut ECHO_CONNS: pulse::tcp::ConnTable<4, pulse::tcp::TcpConn> = pulse::tcp::ConnTable::new();
 
@@ -3146,6 +3291,9 @@ pub fn tcp_echo_step(frame: &[u8]) -> bool {
     if frame.len() < 34 {
         return false;
     }
+    // 幽灵 SYN sweep（修复②——SynRcvd 半开槽老化回收随行）：任何流量
+    // 拍驱动老化推进（零 SYN 流量域亦回收——常驻泵逐帧驱动域）。
+    echo_ghost_sweep();
     let ethertype = ((frame[12] as u16) << 8) | frame[13] as u16;
     if ethertype != 0x0800 {
         return false;
@@ -3196,6 +3344,32 @@ pub fn tcp_echo_step(frame: &[u8]) -> bool {
         // 无槽域：纯 SYN → 建槽 + SYN-ACK 出域（对端 ISN 记账 + sent(1)
         // 前置——t195 揭雷④ 同谱口径）。
         if syn && !ackf {
+            // ISN 步进审计戳（修复④）：闸域 SYN 全谱逐拍入账（含幽灵
+            // 拒收拍）——审计线 Syn 消费 / Isn 兑现 / key 端口三戳取证
+            // （幽灵 SYN = Syn 步进而 Isn 不兑现——审计线可直接对账）。
+            let sn = E1K_TCP_ECHO_SYN_AUDIT.fetch_add(1, Ordering::AcqRel) + 1;
+            echo_stamp(b"tcp-echo: syn audit #", sn, b"\n");
+            echo_stamp(b"tcp-echo: syn key port=", u64::from(hdr.src_port), b"\n");
+            // 源域分类戳（修复①）：外部域（[`E1K_GW_IP`] slirp 网关真
+            // 会话域）放行建槽；内部域（[`E1K_IP`] 回环孪生——泵双消费
+            // 域内帧）/ 域外源零建槽（幽灵 SYN 污染域闸——分类计数 +
+            // 串口戳 fail-visible，M61 收尾批源追查〔a〕因素收口）。
+            match echo_src_domain(src_ip) {
+                EchoSrcDomain::Ext => {
+                    let _ = E1K_TCP_ECHO_SRC_EXT.fetch_add(1, Ordering::AcqRel);
+                }
+                dom => {
+                    if dom == EchoSrcDomain::Int {
+                        let n = E1K_TCP_ECHO_GHOST.fetch_add(1, Ordering::AcqRel) + 1;
+                        let _ = E1K_TCP_ECHO_SRC_INT.fetch_add(1, Ordering::AcqRel);
+                        echo_stamp(b"tcp-echo: ghost int #", n, b"\n");
+                    } else {
+                        let _ = E1K_TCP_ECHO_SRC_OTH.fetch_add(1, Ordering::AcqRel);
+                        echo_stamp(b"tcp-echo: ghost oth #", sn, b"\n");
+                    }
+                    return false; // 非外部域——零建槽 fail-visible
+                }
+            }
             let isn = echo_next_isn();
             let conn = pulse::tcp::TcpConn::new(
                 pulse::tcp::ConnState::SynRcvd,
@@ -3204,25 +3378,38 @@ pub fn tcp_echo_step(frame: &[u8]) -> bool {
                 hdr.window,
                 1460,
             );
-            if table.alloc(key, conn).is_err() {
-                return true; // 槽满 fail-visible——零 SYN-ACK
+            if let Ok(slot_idx) = table.alloc(key, conn) {
+                // 槽位建槽戳（修复①/②随行取证）：域分类 + 时刻基线 +
+                // ISN 兑现审计（Isn 兑现 = Syn 消费同步推进——审计线
+                // 同步域）。
+                echo_slot_stamp_alloc(slot_idx, ostd::time::now_ms());
+                let in_ = E1K_TCP_ECHO_ISN_ALLOC.fetch_add(1, Ordering::AcqRel) + 1;
+                echo_stamp(b"tcp-echo: isn alloc #", in_, b"\n");
+                echo_stamp(b"tcp-echo: isn slot=", slot_idx as u64, b"\n");
+                echo_tx(
+                    src_mac,
+                    mac,
+                    src_ip,
+                    hdr.src_port,
+                    isn,
+                    hdr.seq.wrapping_add(1),
+                    pulse::tcp::FLAG_SYN | pulse::tcp::FLAG_ACK,
+                    PULSE_TCP_WIN,
+                    &[],
+                    &[],
+                );
+                if let Some(c) = table.lookup_mut(&key) {
+                    c.swnd.sent(1);
+                }
+                return true;
             }
-            echo_tx(
-                src_mac,
-                mac,
-                src_ip,
-                hdr.src_port,
-                isn,
-                hdr.seq.wrapping_add(1),
-                pulse::tcp::FLAG_SYN | pulse::tcp::FLAG_ACK,
-                PULSE_TCP_WIN,
-                &[],
-                &[],
-            );
-            if let Some(c) = table.lookup_mut(&key) {
-                c.swnd.sent(1);
-            }
-            return true;
+            // 槽满 verdict 语义修正（修复③）：false 语义 + 专用计数戳
+            // ——承接成功（true）与槽满拒承接（false）判读可分，verdict
+            // 语义污染域收口（M61 收尾批源追查〔c〕因素尾段——t202
+            // rcv_nxt 域错位机制入口）。
+            let n = E1K_TCP_ECHO_FULL.fetch_add(1, Ordering::AcqRel) + 1;
+            echo_stamp(b"tcp-echo: full verdict #", n, b"\n");
+            return false;
         }
         return false;
     }
@@ -5061,5 +5248,398 @@ pub fn tcp_echo_rtx_lane() -> Result<TcpEchoRtxReport, E1kError> {
         return Err(E1kError::NotUp);
     }
     E1K_TCP_ERTX_STAGE.store(0, Ordering::Release);
+    Ok(rep)
+}
+
+// ---------------------------------------------------------------------------
+// 幽灵 SYN 修复四件车道（M62-GHOSTFIX 笔136——M61 收尾批 笔135 源追查
+// 挂账摘牌执行体）：修复①源域分类戳 / ②SynRcvd 老化回收 / ③槽满
+// verdict 语义 / ④ISN 步进审计戳——四车道 t207-t210 断言域。
+// ---------------------------------------------------------------------------
+
+/// 幽灵域测试注帧（SYN 合成拍——src/port/ISN 参数化；tap 注入 + step
+/// 直呼双消费域同谱）。返回 step verdict。
+fn ghost_syn_step(
+    mac: [u8; 6],
+    src_ip: [u8; 4],
+    src_port: u16,
+    isn: u32,
+) -> Result<bool, E1kError> {
+    let mut f = [0u8; E1K_BUF_SIZE];
+    let n = tcp_frame_build(
+        mac,
+        mac,
+        src_ip,
+        E1K_IP,
+        src_port,
+        E1K_ECHO_PORT,
+        isn,
+        0,
+        pulse::tcp::FLAG_SYN,
+        PULSE_TCP_WIN,
+        &[],
+        &mut f,
+    )
+    .ok_or(E1kError::BadLen)?;
+    let _ = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
+    Ok(tcp_echo_step(&f[..n]))
+}
+
+/// 幽灵域测试握手完结拍（ACK 合成——our_isn = SYN-ACK 出环 seq + 1；
+/// Established 兑现拍直呼）。返回 step verdict。
+fn ghost_ack_step(
+    mac: [u8; 6],
+    src_ip: [u8; 4],
+    src_port: u16,
+    isn: u32,
+    our_isn: u32,
+) -> Result<bool, E1kError> {
+    let mut f = [0u8; E1K_BUF_SIZE];
+    let n = tcp_frame_build(
+        mac,
+        mac,
+        src_ip,
+        E1K_IP,
+        src_port,
+        E1K_ECHO_PORT,
+        isn.wrapping_add(1),
+        our_isn.wrapping_add(1),
+        pulse::tcp::FLAG_ACK,
+        PULSE_TCP_WIN,
+        &[],
+        &mut f,
+    )
+    .ok_or(E1kError::BadLen)?;
+    let _ = tcp_tap_inject(&f[..n]).ok_or(E1kError::NotUp)?;
+    Ok(tcp_echo_step(&f[..n]))
+}
+
+/// 修复①车道报告（t207 断言域——源域分类戳三域账面）。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TcpGhostSrcReport {
+    /// 内部域 SYN 零建槽（false verdict + 零 SYN-ACK + 表空）。
+    pub int_ok: bool,
+    /// 外部域 SYN 放行建槽（true + SYN-ACK 出环 + 表 live=1）。
+    pub ext_ok: bool,
+    /// 域外源 SYN 零建槽 + 表零扰。
+    pub oth_ok: bool,
+    /// 分类戳三域计数 + 审计线全谱对账。
+    pub stamp_ok: bool,
+}
+
+/// t207 修复①源域分类戳车道（M62-GHOSTFIX——三域 SYN 注入全谱）：
+/// 内部域（[`E1K_IP`]）SYN 拒建槽（ghost int 戳 + GHOST 计数）+ 外部域
+/// （[`E1K_GW_IP`]）SYN 放行（SYN-ACK 出环 + 槽戳 Ext）+ 域外源拒收
+/// （ghost oth 戳）——分类计数三域 + 审计线三拍全谱对账。
+pub fn tcp_echo_ghost_src() -> Result<TcpGhostSrcReport, E1kError> {
+    let Some(mac) = mac() else {
+        return Err(E1kError::NotUp);
+    };
+    if !echo_ghost_reset() {
+        return Err(E1kError::NotUp);
+    }
+    for c in [
+        &E1K_TCP_TX_SEQ,
+        &E1K_TCP_TX_ACK,
+        &E1K_TCP_TX_LEN,
+        &E1K_TCP_TX_FLAGS,
+        &E1K_TCP_TX_HEAD,
+    ] {
+        c.store(0, Ordering::Release);
+    }
+    let mut rep = TcpGhostSrcReport::default();
+    // 拍① 内部域 SYN（E1K_IP 回环孪生源——泵双消费域内帧）→ 零建槽。
+    E1K_TCP_GHOST_STAGE.store(1, Ordering::Release);
+    let int_v = ghost_syn_step(mac, E1K_IP, 51888, 0x7A00_0000)?;
+    rep.int_ok = !int_v
+        && E1K_TCP_ECHO_GHOST.load(Ordering::Acquire) == 1
+        && E1K_TCP_ECHO_SRC_INT.load(Ordering::Acquire) == 1
+        && echo_conns_mut().is_some_and(|t| t.live() == 0)
+        && E1K_TCP_TX_LEN.load(Ordering::Acquire) == 0;
+    // 拍② 外部域 SYN（slirp 网关真会话域）→ 放行建槽 + SYN-ACK 出环。
+    E1K_TCP_GHOST_STAGE.store(2, Ordering::Release);
+    let ext_v = ghost_syn_step(mac, E1K_GW_IP, 51889, 0x7A10_0000)?;
+    rep.ext_ok = ext_v
+        && E1K_TCP_ECHO_SRC_EXT.load(Ordering::Acquire) == 1
+        && echo_conns_mut().is_some_and(|t| t.live() == 1)
+        && E1K_TCP_TX_FLAGS.load(Ordering::Acquire)
+            == u64::from(pulse::tcp::FLAG_SYN | pulse::tcp::FLAG_ACK)
+        && E1K_TCP_TX_ACK.load(Ordering::Acquire) == u64::from(0x7A10_0000u32.wrapping_add(1));
+    // 拍③ 域外源 SYN（203.0.113.9 TEST-NET-3 域）→ 零建槽 + 表零扰。
+    E1K_TCP_GHOST_STAGE.store(3, Ordering::Release);
+    let oth_v = ghost_syn_step(mac, [203, 0, 113, 9], 51890, 0x7A20_0000)?;
+    rep.oth_ok = !oth_v
+        && E1K_TCP_ECHO_SRC_OTH.load(Ordering::Acquire) == 1
+        && echo_conns_mut().is_some_and(|t| t.live() == 1)
+        && E1K_TCP_TX_LEN.load(Ordering::Acquire) == 0;
+    // 拍④ 分类戳三域计数 + 审计线全谱（SYN 审计 3 = 三拍全入账；
+    // ISN 兑现 1 = 仅外部域拍——幽灵拍零 ISN 消费审计线对账）。
+    E1K_TCP_GHOST_STAGE.store(4, Ordering::Release);
+    rep.stamp_ok = E1K_TCP_ECHO_SYN_AUDIT.load(Ordering::Acquire) == 3
+        && E1K_TCP_ECHO_ISN_ALLOC.load(Ordering::Acquire) == 1
+        && E1K_TCP_ECHO_SRC_EXT.load(Ordering::Acquire) == 1
+        && E1K_TCP_ECHO_SRC_INT.load(Ordering::Acquire) == 1
+        && E1K_TCP_ECHO_SRC_OTH.load(Ordering::Acquire) == 1
+        && E1K_TCP_ECHO_GHOST.load(Ordering::Acquire) == 1;
+    // 收口清域。
+    if let Some(t) = echo_conns_mut() {
+        for i in 0..4usize {
+            let _ = t.close(i);
+        }
+    }
+    if let Some((doms, mss)) = echo_slot_stamps() {
+        *doms = [0; 4];
+        *mss = [0; 4];
+    }
+    if !(rep.int_ok && rep.ext_ok && rep.oth_ok && rep.stamp_ok) {
+        return Err(E1kError::NotUp);
+    }
+    E1K_TCP_GHOST_STAGE.store(0, Ordering::Release);
+    Ok(rep)
+}
+
+/// 修复②车道报告（t208 断言域——SynRcvd 老化回收账面）。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TcpGhostAgeReport {
+    /// TTL 常量对账（RTO 级定时域——200 ms = RTO_INIT_NS 同谱）。
+    pub age_ok: bool,
+    /// 年轻槽不误杀（TTL 窗内 sweep 零回收——NEG 臂）。
+    pub young_ok: bool,
+    /// 超窗 SynRcvd 回收（sweep 兑现 + REAP 计数 + 表缩容）。
+    pub reap_ok: bool,
+    /// Established 槽跨窗存活（老化域分域闸——真会话零扰）。
+    pub keep_ok: bool,
+}
+
+/// t208 修复②SynRcvd 老化回收车道（M62-GHOSTFIX——RTO 级定时域）：
+/// 半开槽建槽（TTL 基线）→ 年轻 sweep 零回收（NEG 臂）→ 对照臂
+/// Established 兑现 → 真电窗等待（TTL + 40 ms 余量）→ 超窗 sweep 回收
+/// SynRcvd 槽（REAP 计数 + 串口戳）+ Established 槽跨窗存活——老化
+/// 分域闸全谱。
+pub fn tcp_echo_ghost_age() -> Result<TcpGhostAgeReport, E1kError> {
+    let Some(mac) = mac() else {
+        return Err(E1kError::NotUp);
+    };
+    if !echo_ghost_reset() {
+        return Err(E1kError::NotUp);
+    }
+    let mut rep = TcpGhostAgeReport::default();
+    // 拍① TTL 常量对账（RTO 级定时域——与 pulse::tcp::RTO_INIT_NS
+    //     同谱口径 200 ms）。
+    E1K_TCP_GHOST_STAGE.store(1, Ordering::Release);
+    rep.age_ok = ECHO_SYNRCVD_TTL_MS * 1_000_000 == pulse::tcp::RTO_INIT_NS;
+    // 拍② 半开槽建槽（外部域 SYN——TTL 基线落账）+ 年轻 sweep 零回收。
+    E1K_TCP_GHOST_STAGE.store(2, Ordering::Release);
+    let syn_v = ghost_syn_step(mac, E1K_GW_IP, 51891, 0x7A30_0000)?;
+    let now0 = ostd::time::now_ms();
+    let young = echo_ghost_sweep();
+    rep.young_ok = syn_v && young == 0 && echo_conns_mut().is_some_and(|t| t.live() == 1);
+    // 拍③ 对照臂 Established 兑现（独立第二会话 port 51892——ACK 完结
+    // 拍落槽：SynRcvd 老化域与 Established 真会话域双槽并存取证）。
+    E1K_TCP_GHOST_STAGE.store(3, Ordering::Release);
+    let syn_v2 = ghost_syn_step(mac, E1K_GW_IP, 51892, 0x7A31_0000)?;
+    let our_isn = u32::try_from(E1K_TCP_TX_SEQ.load(Ordering::Acquire)).unwrap_or(0);
+    let ack_v = ghost_ack_step(mac, E1K_GW_IP, 51892, 0x7A31_0000, our_isn)?;
+    let est_live = echo_conns_mut().is_some_and(|t| t.live() == 2);
+    // 拍④ 真电窗等待（TTL + 40 ms 余量——TCG 慢速漂移域覆盖）→ 超窗
+    //     sweep 回收 SynRcvd 槽（REAP 计数 + 表缩容）。
+    E1K_TCP_GHOST_STAGE.store(4, Ordering::Release);
+    while ostd::time::now_ms() < now0 + ECHO_SYNRCVD_TTL_MS + 40 {
+        core::hint::spin_loop();
+    }
+    let reaped = echo_ghost_sweep();
+    rep.reap_ok = syn_v2
+        && ack_v
+        && est_live
+        && reaped == 1
+        && E1K_TCP_ECHO_REAP.load(Ordering::Acquire) == 1
+        && echo_conns_mut().is_some_and(|t| t.live() == 1);
+    // 拍⑤ Established 槽跨窗存活（二度 sweep 零回收——老化分域闸）。
+    E1K_TCP_GHOST_STAGE.store(5, Ordering::Release);
+    let reaped2 = echo_ghost_sweep();
+    rep.keep_ok = reaped2 == 0
+        && E1K_TCP_ECHO_REAP.load(Ordering::Acquire) == 1
+        && echo_conns_mut().is_some_and(|t| {
+            t.live() == 1
+                && t.slot(1)
+                    .is_some_and(|c| c.state == pulse::tcp::ConnState::Established)
+        });
+    // 收口清域。
+    if let Some(t) = echo_conns_mut() {
+        for i in 0..4usize {
+            let _ = t.close(i);
+        }
+    }
+    if let Some((doms, mss)) = echo_slot_stamps() {
+        *doms = [0; 4];
+        *mss = [0; 4];
+    }
+    if !(rep.age_ok && rep.young_ok && rep.reap_ok && rep.keep_ok) {
+        return Err(E1kError::NotUp);
+    }
+    E1K_TCP_GHOST_STAGE.store(0, Ordering::Release);
+    Ok(rep)
+}
+
+/// 修复③车道报告（t209 断言域——槽满 verdict 语义账面）。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TcpGhostFullReport {
+    /// 四槽填满（4 SYN 全承接 + live=4）。
+    pub fill_ok: bool,
+    /// 第 5 SYN 槽满 false 语义（verdict 可分 + FULL 计数 + 零 SYN-ACK）。
+    pub verdict_ok: bool,
+    /// Established 占槽拒复用（第 6 SYN 仍 false——FULL 计数推进）。
+    pub hold_ok: bool,
+    /// 回收放行臂（close 腾槽 → SYN 再承接 true——FULL 计数零扰）。
+    pub reclaim_ok: bool,
+}
+
+/// t209 修复③槽满 verdict 语义车道（M62-GHOSTFIX——false 语义修正）：
+/// 四槽填满 → 第 5 SYN 槽满（step false + FULL 计数 + 零 SYN-ACK 出环
+/// ——承接成功与槽满拒承接判读可分）→ Established 占槽后第 6 SYN 仍
+/// false → close 腾槽后 SYN 再承接（回收放行臂——FULL 计数零扰）。
+pub fn tcp_echo_ghost_full() -> Result<TcpGhostFullReport, E1kError> {
+    let Some(mac) = mac() else {
+        return Err(E1kError::NotUp);
+    };
+    if !echo_ghost_reset() {
+        return Err(E1kError::NotUp);
+    }
+    for c in [&E1K_TCP_TX_LEN, &E1K_TCP_TX_FLAGS] {
+        c.store(0, Ordering::Release);
+    }
+    let mut rep = TcpGhostFullReport::default();
+    // 拍① 四槽填满（外部域 SYN ×4——ports 51901-51904）。
+    E1K_TCP_GHOST_STAGE.store(1, Ordering::Release);
+    let mut fill_v = true;
+    let mut isn_first = 0u32;
+    for port in 0u32..4 {
+        fill_v &= ghost_syn_step(
+            mac,
+            E1K_GW_IP,
+            51901 + port as u16,
+            0x7A40_0000 + port * 0x100,
+        )?;
+        if port == 0 {
+            // 首会话 ISN 立读（SYN-ACK 出环 seq——ACK 完结拍基线）。
+            isn_first = u32::try_from(E1K_TCP_TX_SEQ.load(Ordering::Acquire)).unwrap_or(0);
+        }
+    }
+    rep.fill_ok = fill_v && echo_conns_mut().is_some_and(|t| t.live() == 4);
+    // 拍② 第 5 SYN 槽满（step false + FULL 计数 + 零 SYN-ACK——verdict
+    //     语义可分域）。
+    E1K_TCP_GHOST_STAGE.store(2, Ordering::Release);
+    let full_v = ghost_syn_step(mac, E1K_GW_IP, 51905, 0x7A50_0000)?;
+    rep.verdict_ok = !full_v
+        && E1K_TCP_ECHO_FULL.load(Ordering::Acquire) == 1
+        && E1K_TCP_TX_LEN.load(Ordering::Acquire) == 0
+        && echo_conns_mut().is_some_and(|t| t.live() == 4);
+    // 拍③ Established 占槽拒复用（首槽 ACK 完结 → 第 6 SYN 仍 false
+    //     ——FULL 计数推进到 2）。
+    E1K_TCP_GHOST_STAGE.store(3, Ordering::Release);
+    let ack_v = ghost_ack_step(mac, E1K_GW_IP, 51901, 0x7A40_0000, isn_first)?;
+    let full_v2 = ghost_syn_step(mac, E1K_GW_IP, 51906, 0x7A60_0000)?;
+    rep.hold_ok = ack_v
+        && !full_v2
+        && E1K_TCP_ECHO_FULL.load(Ordering::Acquire) == 2
+        && echo_conns_mut().is_some_and(|t| t.live() == 4);
+    // 拍④ 回收放行臂（close 腾槽 → SYN 再承接 true + FULL 计数零扰
+    //     ——回收域与拒收域判读可分收口）。
+    E1K_TCP_GHOST_STAGE.store(4, Ordering::Release);
+    let closed = echo_conns_mut()
+        .and_then(|t| t.close(0).ok())
+        .is_some_and(|c| c.state == pulse::tcp::ConnState::Established);
+    let re_v = ghost_syn_step(mac, E1K_GW_IP, 51907, 0x7A70_0000)?;
+    rep.reclaim_ok = closed
+        && re_v
+        && E1K_TCP_ECHO_FULL.load(Ordering::Acquire) == 2
+        && echo_conns_mut().is_some_and(|t| t.live() == 4);
+    // 收口清域。
+    if let Some(t) = echo_conns_mut() {
+        for i in 0..4usize {
+            let _ = t.close(i);
+        }
+    }
+    if let Some((doms, mss)) = echo_slot_stamps() {
+        *doms = [0; 4];
+        *mss = [0; 4];
+    }
+    if !(rep.fill_ok && rep.verdict_ok && rep.hold_ok && rep.reclaim_ok) {
+        return Err(E1kError::NotUp);
+    }
+    E1K_TCP_GHOST_STAGE.store(0, Ordering::Release);
+    Ok(rep)
+}
+
+/// 修复④车道报告（t210 断言域——ISN 步进审计戳账面）。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TcpGhostIsnReport {
+    /// ISN 步进算术（两次兑现 delta = +0x1000——基座步进单事实源）。
+    pub step_ok: bool,
+    /// 审计线全谱（SYN 审计 3 拍 / ISN 兑现 2 拍——幽灵拍不兑现）。
+    pub audit_ok: bool,
+    /// key+slot 逐槽取证（key_at 双槽源端口对账 + 槽序低址优先）。
+    pub keyslot_ok: bool,
+    /// 幽灵拍零 ISN 消费（拍②拒绝拍步进冻结——ISN_ALLOC 零扰）。
+    pub ghost_ok: bool,
+}
+
+/// t210 修复④ISN 步进审计戳车道（M62-GHOSTFIX——key+slot 序号逐槽
+/// 取证）：外部域 SYN 兑现（isn0 落账）→ 幽灵拍（内部域 SYN 拒收——
+/// ISN 兑现冻结）→ 外部域 SYN 再兑现（isn1 = isn0 + 0x1000 步进算术）
+/// ——审计线 SYN 3 拍 / ISN 2 兑现对账 + key_at 双槽源端口逐槽取证。
+pub fn tcp_echo_ghost_isn() -> Result<TcpGhostIsnReport, E1kError> {
+    let Some(mac) = mac() else {
+        return Err(E1kError::NotUp);
+    };
+    if !echo_ghost_reset() {
+        return Err(E1kError::NotUp);
+    }
+    E1K_TCP_TX_SEQ.store(0, Ordering::Release);
+    let mut rep = TcpGhostIsnReport::default();
+    // 拍① 外部域 SYN 兑现（isn0 = SYN-ACK 出环 seq——审计线 1/1）。
+    E1K_TCP_GHOST_STAGE.store(1, Ordering::Release);
+    let v1 = ghost_syn_step(mac, E1K_GW_IP, 51921, 0x7A80_0000)?;
+    let isn0 = u32::try_from(E1K_TCP_TX_SEQ.load(Ordering::Acquire)).unwrap_or(0);
+    let a1 = E1K_TCP_ECHO_SYN_AUDIT.load(Ordering::Acquire) == 1
+        && E1K_TCP_ECHO_ISN_ALLOC.load(Ordering::Acquire) == 1;
+    // 拍② 幽灵拍（内部域 SYN 拒收——ISN 兑现冻结审计线对账）。
+    E1K_TCP_GHOST_STAGE.store(2, Ordering::Release);
+    let v2 = ghost_syn_step(mac, E1K_IP, 51922, 0x7A90_0000)?;
+    rep.ghost_ok = !v2
+        && E1K_TCP_ECHO_SYN_AUDIT.load(Ordering::Acquire) == 2
+        && E1K_TCP_ECHO_ISN_ALLOC.load(Ordering::Acquire) == 1
+        && E1K_TCP_TX_SEQ.load(Ordering::Acquire) == u64::from(isn0)
+        && echo_conns_mut().is_some_and(|t| t.live() == 1);
+    // 拍③ 外部域 SYN 再兑现（isn1 = isn0 + 0x1000——步进算术单事实源
+    //     对账）。
+    E1K_TCP_GHOST_STAGE.store(3, Ordering::Release);
+    let v3 = ghost_syn_step(mac, E1K_GW_IP, 51923, 0x7AA0_0000)?;
+    let isn1 = u32::try_from(E1K_TCP_TX_SEQ.load(Ordering::Acquire)).unwrap_or(0);
+    rep.step_ok = v1 && a1 && v3 && isn1 == isn0.wrapping_add(0x1000);
+    // 拍④ 审计线全谱 + key+slot 逐槽取证（key_at 双槽源端口对账——
+    //     首个空槽低址优先序）。
+    E1K_TCP_GHOST_STAGE.store(4, Ordering::Release);
+    rep.audit_ok = E1K_TCP_ECHO_SYN_AUDIT.load(Ordering::Acquire) == 3
+        && E1K_TCP_ECHO_ISN_ALLOC.load(Ordering::Acquire) == 2;
+    rep.keyslot_ok = echo_conns_mut().is_some_and(|t| {
+        t.key_at(0).is_some_and(|k| k.src_port == 51921)
+            && t.key_at(1).is_some_and(|k| k.src_port == 51923)
+            && t.live() == 2
+    });
+    // 收口清域。
+    if let Some(t) = echo_conns_mut() {
+        for i in 0..4usize {
+            let _ = t.close(i);
+        }
+    }
+    if let Some((doms, mss)) = echo_slot_stamps() {
+        *doms = [0; 4];
+        *mss = [0; 4];
+    }
+    if !(rep.step_ok && rep.audit_ok && rep.keyslot_ok && rep.ghost_ok) {
+        return Err(E1kError::NotUp);
+    }
+    E1K_TCP_GHOST_STAGE.store(0, Ordering::Release);
     Ok(rep)
 }

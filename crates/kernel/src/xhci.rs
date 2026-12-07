@@ -188,6 +188,9 @@ pub const EV_EP_SHIFT: usize = 16;
 pub const EV_SLOT_SHIFT: usize = 24;
 /// 完成码：Success。
 pub const CC_SUCCESS: u32 = 1;
+/// 完成码：Short Packet（13——QEMU hcd-xhci.c CC_SHORT_PACKET 枚举实录
+/// ——器件实写字节 < TRB 长度域：mouse 4 B 报告入 8 B TRB 短包兑现域）。
+pub const CC_SHORT_PACKET: u32 = 13;
 
 /// EP 类型：Control（EP0）。
 pub const EP_TYPE_CONTROL: u32 = 4;
@@ -367,6 +370,10 @@ pub const DB_EP0: u32 = 1;
 pub const DB_EP1_IN: u32 = 3;
 /// HID boot 键盘报告定长（8 B——与 morse::hid::KBD_REPORT_LEN 同源）。
 pub const KBD_REPORT_LEN: usize = 8;
+/// HID boot 指针报告定长（4 B——QEMU usb-mouse EP1 wMaxPacketSize 0x04
+/// 口径；与 morse::hid::MOUSE_REPORT_LEN 同源。M62-MOUSEEP1 笔137 真件
+/// 车道域——报告字节自仿真器件硬件域产出）。
+pub const MOUSE_REPORT_LEN: usize = 4;
 /// USB 类请求：SET_PROTOCOL（bmRequestType 0x21 / bRequest 0x0B）。
 pub const SET_PROTOCOL_RT: u8 = 0x21;
 pub const SET_PROTOCOL_REQ: u8 = 0x0B;
@@ -717,6 +724,23 @@ pub struct XhciDev {
     pub hub2_slot_state: u32,
     /// hub2 EP1 IN 上下文状态回读（Running = 1——取证面）。
     pub hub2_ep1_state: u32,
+    /// **直连指针器件（usb-mouse）Device Slot ID**（M62-MOUSEEP1 笔137
+    /// ——根口 2 Enable Slot 兑现域；0 = 指针器件缺席 soft 域）。
+    pub mouse_slot: u32,
+    /// mouse 根口号（PORTSC 二次走查域——S8 拓扑金值 2）。
+    pub mouse_port: usize,
+    /// mouse EP0 传输环产者态（独立环域）。
+    pub mouse_ep0: RingState,
+    /// mouse EP1 IN 传输环产者态（4 B boot 报告真件字节流域）。
+    pub mouse_ep1: RingState,
+    /// mouse EP1 IN 数据缓冲帧基址。
+    pub mouse_ep1_data: u64,
+    /// mouse 输出上下文帧基址（DCBAA[mouse_slot] 域）。
+    pub mouse_octx: u64,
+    /// mouse Slot State 回读（Configured = 3——取证面）。
+    pub mouse_slot_state: u32,
+    /// mouse EP1 IN 上下文状态回读（Running = 1——取证面）。
+    pub mouse_ep1_state: u32,
 }
 
 static STATE_LOCKED: ostd::sync::SpinLock<Option<XhciDev>> = ostd::sync::SpinLock::new(None);
@@ -1046,6 +1070,14 @@ pub fn bring_up(frames: &FrameAllocator) -> Option<XhciDev> {
         hub2_octx: 0,
         hub2_slot_state: 0,
         hub2_ep1_state: 0,
+        mouse_slot: 0,
+        mouse_port: 0,
+        mouse_ep0: RingState::new(0),
+        mouse_ep1: RingState::new(0),
+        mouse_ep1_data: 0,
+        mouse_octx: 0,
+        mouse_slot_state: 0,
+        mouse_ep1_state: 0,
     };
     // (13) EP0/EP1 传输环 + EP1 数据帧 + 输入上下文装配。
     let ep0_ring = frames.alloc()?;
@@ -1227,6 +1259,14 @@ pub fn bring_up(frames: &FrameAllocator) -> Option<XhciDev> {
         );
         dev.ep0 = ep0s;
         dev.boot_proto = s1 && s2;
+    }
+    // (17.6) 直连指针器件臂（M62-MOUSEEP1 笔137——根口二次走查 +
+    //        usb-mouse 三段命令链：器件缺席 soft 跳过〔mouse_slot = 0
+    //        零扰——拓扑自适应域〕；在位失 = false fail-visible——
+    //        拓扑为 fixture 组成域同谱纪律）。
+    if !mouse_attach(&mut dev, frames) {
+        crate::console::serial_log_bytes(b"xhci-bringup: mouse-attach fail\n");
+        return None;
     }
     // (18) 登记（bring-up 成功常驻域）。
     *STATE_LOCKED.lock() = Some(dev);
@@ -1773,6 +1813,225 @@ pub fn hub_poll_sts(dev: &mut XhciDev) -> Option<[u8; HUB_STS_LEN]> {
         core::hint::spin_loop();
     }
     None // 预算耗尽（无悬挂变更——NAK 域）
+}
+
+/// 直连指针器件（usb-mouse）枚举臂（M62-MOUSEEP1 笔137——根口二次走查
+/// 与三段命令链）：PORTSC 走查跳过主器件口 → Enable Slot → Address
+/// Device（RouteString 0——直连根口域）→ 器件描述符类判读（非 hub）→
+/// Configure Endpoint（EP1 IN maxpkt 4 / interval 10）。
+///
+/// 返回：`true` = 兑现或器件缺席（soft 域——mouse_slot = 0 零扰）；
+/// `false` = 在位枚举失（fail-visible——bring-up None 同谱纪律）。
+fn mouse_attach(dev: &mut XhciDev, frames: &FrameAllocator) -> bool {
+    // (m1) 根口二次走查：跳过主器件口（dev.port），CCS + PED 兑现域。
+    let ports = ((dev.hcs1 >> 24) & 0xFF) as usize;
+    let mut mport: Option<(usize, u32)> = None;
+    for p in 1..=ports {
+        if p == dev.port {
+            continue; // 主器件口跳过（hub0 级联域零扰）
+        }
+        let poff = OP_PORTS + PORT_STRIDE * (p - 1);
+        let mut psc = rd32(dev.op, poff);
+        if psc & PSC_PP == 0 {
+            wr32(dev.op, poff, psc | PSC_PP); // 上电
+            psc = rd32(dev.op, poff);
+        }
+        if psc & PSC_CCS == 0 {
+            continue; // 器件缺席——端口跳过
+        }
+        if psc & PSC_PED == 0 {
+            wr32(dev.op, poff, psc | PSC_PR);
+            let pr_deadline = ostd::time::now() + RESET_BUDGET;
+            while ostd::time::now() < pr_deadline {
+                psc = rd32(dev.op, poff);
+                if psc & PSC_PRC != 0 || psc & PSC_PED != 0 {
+                    break;
+                }
+                core::hint::spin_loop();
+            }
+            wr32(dev.op, poff, rd32(dev.op, poff) | PSC_PRC | PSC_CSC);
+            psc = rd32(dev.op, poff);
+        }
+        if psc & PSC_PED != 0 {
+            mport = Some((p, (psc >> PSC_SPEED_SHIFT) & 0xF));
+            break;
+        }
+    }
+    let Some((p, mspeed)) = mport else {
+        // 器件缺席——soft 域零扰（mouse_slot = 0，车道缺席如实记账）。
+        crate::console::serial_log_bytes(b"xhci-mouse: absent, soft skip\n");
+        return true;
+    };
+    dev.mouse_port = p;
+    // (m2) Enable Slot → mouse slot 兑现（slots 1-4 既占域——低址顺延）。
+    let Some((mslot, _trb)) = cmd_submit(dev, 0, 0, 0, TRB_ENABLE_SLOT, 0) else {
+        return false;
+    };
+    if mslot == 0 || mslot == dev.slot {
+        return false; // 零槽/重复槽——fail-visible
+    }
+    dev.mouse_slot = mslot;
+    // (m3) 输出上下文 + DCBAA[mouse_slot] 预布点（QEMU Address 域读面
+    //      ——零指针即输出域失效，t178 揭雷⑥同谱）。
+    let Some(m_octx) = frames.alloc() else {
+        return false;
+    };
+    frame_zero(m_octx, 1024);
+    dev.mouse_octx = m_octx;
+    frame_wr64(dev.dcbaa, mslot as usize * 8, m_octx);
+    // (m4) EP0/EP1 传输环 + EP1 数据帧装配（第二槽独立环域——kbd 车道
+    //      零扰）。
+    let Some(m_ep0) = frames.alloc() else {
+        return false;
+    };
+    frame_zero(m_ep0, RING_N * TRB_BYTES);
+    dev.mouse_ep0 = RingState::new(m_ep0);
+    let Some(m_ep1) = frames.alloc() else {
+        return false;
+    };
+    frame_zero(m_ep1, RING_N * TRB_BYTES);
+    dev.mouse_ep1 = RingState::new(m_ep1);
+    let Some(m_ep1_data) = frames.alloc() else {
+        return false;
+    };
+    frame_zero(m_ep1_data, 8);
+    dev.mouse_ep1_data = m_ep1_data;
+    // (m5) Address Device（RouteString 0——直连根口 p；ictl[0] 恒零
+    //      基线域——QEMU Address 硬校验同谱守恒）。
+    let ictx = dev.ictx;
+    let slot_off = 32usize;
+    frame_wr32(ictx, 4, ADD_SLOT | ADD_EP0);
+    frame_wr32(ictx, slot_off, mspeed << SL_SPEED_SHIFT);
+    frame_wr32(
+        ictx,
+        slot_off + 4,
+        1u32 << SL_ENTRIES_SHIFT | (p as u32) << SL_PORT_SHIFT,
+    );
+    frame_wr32(ictx, slot_off + 8, (p as u32) << SL_ROOT_SHIFT);
+    let ep0_off = 32 + EP_CTX_STRIDE;
+    frame_wr32(
+        ictx,
+        ep0_off + 4,
+        (3u32 << EP_CERR_SHIFT) | (EP_TYPE_CONTROL << EP_TYPE_SHIFT) | (8u32 << EP_MAXPKT_SHIFT),
+    );
+    frame_wr64(ictx, ep0_off + 8, m_ep0 | u64::from(EP_DCS));
+    frame_wr32(ictx, ep0_off + 16, 8);
+    let Some(ictx_lo) = u32::try_from(ictx).ok() else {
+        return false;
+    };
+    let Some((aslot, _trb)) = cmd_submit(dev, ictx_lo, 0, 0, TRB_ADDRESS_DEVICE, mslot) else {
+        return false; // Address Device 失——fail-visible
+    };
+    if aslot != mslot {
+        return false; // slot 失配——fail-visible
+    }
+    let m_dev_ctx = frame_rd64(dev.dcbaa, mslot as usize * 8) & !0xF;
+    let slot_state = (frame_rd32(m_dev_ctx, 3 * 4) >> SL_STATE_SHIFT) & 0x7;
+    if slot_state != SL_STATE_ADDRESSED {
+        return false; // Addressed 未兑现（根口失配即 QEMU CC_TRB_ERROR
+                      // ——xhci_lookup_uport 实录域）——fail-visible
+    }
+    // (m6) 器件描述符类判读（18 B 单目数据段——bDeviceClass @4 ≠ 0x09
+    //      ：usb-mouse 类在接口级 HID 域）。
+    let Some(da) = frames.alloc() else {
+        return false;
+    };
+    let mut m_ep0s = dev.mouse_ep0;
+    let (_pa, _sa, desc_ok) = ctl_data_status(
+        dev,
+        mslot,
+        &mut m_ep0s,
+        GET_DESCRIPTOR_RT,
+        GET_DESCRIPTOR_REQ,
+        0x0100,
+        0,
+        DEV_DESC_LEN,
+        &[(da, u32::from(DEV_DESC_LEN))],
+    );
+    dev.mouse_ep0 = m_ep0s;
+    if !desc_ok {
+        return false; // 描述符读失——fail-visible
+    }
+    let Some(dd) = desc_read(da, 8) else {
+        return false;
+    };
+    if dd[0] != 0x12 || dd[4] == USB_CLASS_HUB {
+        return false; // bLength/类码失配——fail-visible
+    }
+    // (m7) Configure Endpoint（EP1 IN——maxpkt 4 / interval 10 谱：QEMU
+    //      usb-mouse wMaxPacketSize 0x04 口径）。
+    frame_wr32(ictx, 4, ADD_SLOT | ADD_EP1);
+    frame_wr32(
+        ictx,
+        slot_off + 4,
+        2u32 << SL_ENTRIES_SHIFT | (p as u32) << SL_PORT_SHIFT,
+    );
+    let m_ep1_off = 32 + EP_CTX_STRIDE * EP1IN_IDX;
+    frame_wr32(ictx, m_ep1_off, 10u32 << EP_INTERVAL_SHIFT);
+    frame_wr32(
+        ictx,
+        m_ep1_off + 4,
+        (EP_TYPE_INTR_IN << EP_TYPE_SHIFT) | ((MOUSE_REPORT_LEN as u32) << EP_MAXPKT_SHIFT),
+    );
+    frame_wr64(ictx, m_ep1_off + 8, m_ep1 | u64::from(EP_DCS));
+    frame_wr32(ictx, m_ep1_off + 16, 8);
+    let Some((cslot, _trb)) = cmd_submit(dev, ictx_lo, 0, 0, TRB_CONFIGURE_EP, mslot) else {
+        return false; // Configure Endpoint 失——fail-visible
+    };
+    if cslot != mslot {
+        return false; // slot 失配——fail-visible
+    }
+    dev.mouse_slot_state = (frame_rd32(m_dev_ctx, 3 * 4) >> SL_STATE_SHIFT) & 0x7;
+    dev.mouse_ep1_state = frame_rd32(m_dev_ctx, EP_CTX_STRIDE * EP1IN_IDX) & 0x7;
+    if dev.mouse_slot_state != SL_STATE_CONFIGURED {
+        return false; // Configured 未兑现——fail-visible
+    }
+    crate::console::serial_log_bytes(b"xhci-mouse: attach ok\n");
+    true
+}
+
+/// mouse EP1 真件字节流有界轮询（M62-MOUSEEP1 笔137——Transfer Event
+/// CC=1 → 8 B 帧回读 → 首 4 B boot 报告出域）。
+///
+/// 返回 `Some([u8; 4])` = 真件报告（QEMU usb-mouse 硬件域产出字节）；
+/// `None` = 预算耗尽（NAK 域）/ 环界域守卫 / 完成码失配 fail-visible。
+/// 内部先击发后轮询（拉取语义——器件域无输入时 NAK 悬挂，宿主 QMP
+/// 注入后 usb_wakeup 兑现——t179 同谱 mouse 域）。
+pub fn mouse_poll_report(dev: &mut XhciDev) -> Option<[u8; MOUSE_REPORT_LEN]> {
+    if dev.mouse_slot == 0 || !dev.mouse_ep1.has_room(0) {
+        return None; // 指针器件缺席 / EP1 环界域守卫
+    }
+    let data_lo = u32::try_from(dev.mouse_ep1_data).unwrap_or(0);
+    // Normal TRB：Data Buffer = 数据帧；Transfer Length = 8 B（帧全零
+    // 基线——QEMU mouse 报告 4 B 写面，余域零守恒）；IOC=1。
+    dev.mouse_ep1.post(
+        data_lo,
+        0,
+        8u32 & TRB_TL_MASK,
+        (TRB_NORMAL << TRB_TYPE_SHIFT) | TRB_IOC,
+    );
+    doorbell(dev, dev.mouse_slot, DB_EP1_IN);
+    let deadline = ostd::time::now() + XFER_BUDGET;
+    while ostd::time::now() < deadline {
+        if let Some((ty, cc, slot, ep, _param)) = ev_pop(dev) {
+            if ty == TRB_TRANSFER_EVENT && slot == dev.mouse_slot && ep == DB_EP1_IN {
+                if cc != CC_SUCCESS && cc != CC_SHORT_PACKET {
+                    return None; // 完成码失配 fail-visible
+                }
+                let mut rep = [0u8; 8];
+                for (i, b) in rep.iter_mut().enumerate() {
+                    // SAFETY: 数据帧域内 1 B volatile 读。
+                    *b = unsafe { read_volatile((dev.mouse_ep1_data + i as u64) as *const u8) };
+                }
+                let mut out = [0u8; MOUSE_REPORT_LEN];
+                out.copy_from_slice(&rep[..MOUSE_REPORT_LEN]);
+                return Some(out);
+            }
+            // 其他事件（EP0/端口变/kbd 槽）吞入继续
+        }
+        core::hint::spin_loop();
+    }
+    None // 预算耗尽（NAK 域——零注入零报告纪律）
 }
 
 /// 描述符帧读回（数据帧 → 宿主字节域——链式 TD 数据取证面）。

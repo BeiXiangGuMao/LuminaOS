@@ -141,6 +141,8 @@ pub struct HidState {
     pub ev_last: Option<u16>,
     /// dx 累计（补码解码后）。
     pub dx_acc: i32,
+    /// dy 累计（补码解码后——M62-MOUSEEP1 真件车道对账域）。
+    pub dy_acc: i32,
     /// 左按钮沿在案旗。
     pub btn_left_seen: bool,
     /// 解析闸拒收累计（fail-visible 域——零静默）。
@@ -166,6 +168,7 @@ impl Default for HidState {
             wl_last: None,
             ev_last: None,
             dx_acc: 0,
+            dy_acc: 0,
             btn_left_seen: false,
             rejects: 0,
             mod_last: 0,
@@ -249,6 +252,7 @@ impl HidState {
             (0i8, report[0] & BTN_VALID_MASK)
         };
         self.dx_acc += i32::from(dx);
+        self.dy_acc += i32::from(dy);
         self.wheel_acc += i32::from(wheel);
         if report[0] & BTN_LEFT != 0 {
             self.btn_left_seen = true;

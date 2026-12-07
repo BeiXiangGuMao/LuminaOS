@@ -1,12 +1,20 @@
 #!/usr/bin/env bash
-# realhw_window_tri.sh —— 真机窗口四实测 harness（M48-笔66 脚手架 v1.0 → M60-笔122 v1.1 补 R1′ 执行段 + R4 ICD 执行单）
-# 四实测串行：R1 窗口 bit24 回填 / R2 DPMS 背光 / R3 24h-72h 长稳
+# realhw_window_tri.sh —— 真机窗口批次 harness（M48-笔66 v1.0 → M60-笔122
+# v1.1 补 R1′ 执行段 + R4 ICD 执行单 → M61 开工批 v1.2 补 R5-R8 执行单
+# → M62 开工批 v1.3：R6 段升级 usb-mouse EP1 真件车道（t211——M62 笔137
+# 车道在环）+ R8 段升级幽灵 SYN 硬化域（t207-t210——M62 笔136 修复四件）
+# 九实测串行：R1 窗口 bit24 回填 / R2 DPMS 背光 / R3 24h-72h 长稳
 #            + R1′ PCI level+low 口径复评（M52-PCIQLR81 t170 车道）
 #            + R4 GPU ICD 实装执行单（M52-HWVULK80 t169 清单扫描真机执行域）
+#            + R5 GUI 布局政策真车道（M61-LAYOUT t206）
+#            + R6 USB HID mouse 真件车道（M61-USBMOUSE t204 + M62-MOUSEEP1 t211）
+#            + R7 AHCI 双盘并行真车道（M61-AHCI2P t205）
+#            + R8 网络大载荷/重传面真会话（M61-ECHOBIG/ECHORTX t202/t203
+#              + M62-GHOSTFIX t207-t210 硬化承接域）
 # 数值零虚构：全部槽位留真机回填（docs/REALHW-WINDOW-M48.md）
 set -uo pipefail
 T0=$(date +%s)
-echo "=== REALHW-WINDOW-TRI v1.1 @ ${T0}（真机执行域——QEMU 无关） ==="
+echo "=== REALHW-WINDOW-TRI v1.3 @ ${T0}（真机执行域——QEMU 无关） ==="
 
 echo "--- R1 窗口 bit24=1 实测（t146 判定核四段打点） ---"
 echo "R1: 【真机填】——跑内核自检 t146 段 + 串口取证 LUMINA-T146-WINDOW/PLAN/ROUTE/OK"
@@ -33,5 +41,33 @@ echo "R4: 判据——ICD 清单扫描非空 + HwQueue 族旗闸（COMPUTE|GRAPH
 echo "R4:      + Backend 分流真机域（ICD 后端实装——M52 t169 QEMU Absent fail-visible 显形的真机收口）"
 echo "R4: 真机回填槽 docs/REALHW-WINDOW-M48.md R4 行（ICD 清单/族旗/fence/分流四目）"
 
+echo "--- R5 GUI 布局政策真车道（M61-LAYOUT t206 执行域） ---"
+echo "R5: 【真机填】——真机真窗几何应用（t206 layout_plan Cascade/Tiled 金值域 → 真屏域全谱）"
+echo "R5: 判据——真屏域 1080p/1440p 全谱 Cascade/Tiled 几何逐窗对账 + 真件显示器时序对账"
+echo "R5:      + 屏域收缩裁剪真机域（t206 CLIP 段同谱——真屏异形分辨率域）"
+echo "R5: 真机回填槽 docs/REALHW-WINDOW-M48.md R5 行（屏域/政策/几何三目）"
+
+echo "--- R6 USB HID mouse 真件车道（M61-USBMOUSE t204 + M62-MOUSEEP1 t211） ---"
+echo "R6: 【真机填】——真件 USB 指针器件枚举 + EP1 真件报告字节流（t211 同谱真机域——宿主注入域换真件人手域）"
+echo "R6: 判据——t211 ENUM（根口三段命令链 Enable Slot → Address → Configure EP1）+ t211 EP1"
+echo "R6:      （真件 4 B boot 报告字节流——QEMU 域 QMP rel/btn 注入 → 真机域人手移动/点击真件产出）"
+echo "R6:      + t211 DECODE（dx/dy 补码累计 + 左键按下/释放双沿）+ t211 NEG（零输入零报告纪律）"
+echo "R6:      + t204 gold/neg 语义核矩阵回归零扰（语义核基线域）"
+echo "R6: 真机回填槽 docs/REALHW-WINDOW-M48.md R6 行（报告/消费/金值三目）"
+
+echo "--- R7 AHCI 双盘并行真车道（M61-AHCI2P t205 执行域） ---"
+echo "R7: 【真机填】——真机双盘并行域（端口 0/1 独立 DMA 车道——真盘型号/扇区数/热区 LBA 扫描）"
+echo "R7: 判据——t205 IDENTIFY 双盘金值域真机对账 + LBA 读写回环 + 端口并行 DMA 双命令在飞"
+echo "R7:      + 空口探针 NEG 真机域（DET 缺席端口如实记账）"
+echo "R7: 真机回填槽 docs/REALHW-WINDOW-M48.md R7 行（盘1/盘2/并行三目）"
+
+echo "--- R8 网络大载荷/重传面真会话（M61-ECHOBIG/ECHORTX t202/t203 + M62-GHOSTFIX t207-t210） ---"
+echo "R8: 【真机填】——真机真损域（真实丢包率注入 → 大载荷分段重传真击发 + RTO 真电拍——零合成时刻）"
+echo "R8: 判据——t202 大载荷承接真机域（600 B 整段 + 分段交错）+ t203 RTO 重传臂真电拍"
+echo "R8:      + t207-t210 幽灵 SYN 硬化承接域四件（源域分类戳 / SynRcvd 老化回收 / 槽满 verdict"
+echo "R8:        语义 / ISN 步进审计戳——真机会话经硬化域：accept/fin close 计数与审计线对账"
+echo "R8:        + ghost int/oth 零污染 + full verdict 可分——M61 幽灵 SYN 污染域真机零复发收口）"
+echo "R8: 真机回填槽 docs/REALHW-WINDOW-M48.md R8 行（丢包/重传/载荷三目 + 硬化域四件对账注）"
+
 T1=$(date +%s)
-echo "=== TRI 完成 @ $((T1-T0))s（数值回填后协议档升版 v1.2 实测在环——零虚构纪律随行） ==="
+echo "=== TRI 完成 @ $((T1-T0))s（数值回填后协议档升版 v1.3 实测在环——零虚构纪律随行） ==="
