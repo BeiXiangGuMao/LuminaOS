@@ -169,6 +169,36 @@ pub fn title_bar_text_px(title: &[u8], lx: i32, ly: i32) -> u32 {
 }
 /// z 序基（master 顶层——t79 仲裁样本同谱；cascade 平面序号递减）。
 pub const POLICY_Z_BASE: i32 = 20;
+
+/// 绘制序消费核（笔141 M63-DRAWSEQ——zorder 环 → 像素 z 秩映射纯函数
+/// ——官方桌面绘制序单事实源接线：环顶 = 最高绘制 z，「点谁谁在顶」
+/// 点击拍语义经本函数落像素面）。
+///
+/// 域设计：环域 z = [`POLICY_Z_BASE`] + [`prism::wayland::comp::ZORDER_CAP`]
+/// − pos（pos = 环内位次，0 = 栈顶）——环域全体严格高于 tiling 回退域
+/// （≤ [`POLICY_Z_BASE`]），stage 层 z=0 恒底不受扰。布局几何仍 cascade
+/// tiling 承载（绘制序与布局几何正交——布局政策 t206 域零扰动）：点击
+/// 拍 auto-raise 入环顶 → 下拍 apply_commits/policy_rewrite 经本函数
+/// 重排 z → 合成执行器逐像素仲裁即顶。不在账窗 → tiling 回退秩（创建
+/// 序 v0 口径保底——环容量闸溢出窗仍呈现不丢）。
+pub fn draw_order_z(session: &CompSession, wl: u32, tiling_fallback: i32) -> i32 {
+    let (ring, n) = session.zorder_stack();
+    for (pos, &s) in ring[..n].iter().enumerate() {
+        if s == wl {
+            return POLICY_Z_BASE + prism::wayland::comp::ZORDER_CAP as i32 - pos as i32;
+        }
+    }
+    tiling_fallback
+}
+
+/// 绘制序环域 z 命中读面（取证面——创建期登记计数 + 环域 z 消费计数
+/// 对组；笔141 t215 断言面 + serial 取证戳随行）。
+pub fn waycomp_draworder() -> (u64, u64) {
+    (
+        WLCOMP_RINGED.load(Ordering::Acquire),
+        WLCOMP_RING_Z.load(Ordering::Acquire),
+    )
+}
 /// 会话 fb surface id 基跨度（session_seq − 1 左移域——跨会话 id 正交）。
 pub const FB_ID_SESSION_STRIDE: u32 = 0x1000;
 /// registry 公告名单（核心子集 + xdg_shell 五 global——t159 客户端对
@@ -236,6 +266,12 @@ pub static WLCOMP_REWRITES: AtomicU64 = AtomicU64::new(0);
 /// destroy 摘除执行数（M42-GEOM6 域①——DropLog 电气面摘窗计数，
 /// t107 断言面）。
 pub static WLCOMP_DROPS: AtomicU64 = AtomicU64::new(0);
+/// 绘制序环登记数（笔141 M63-DRAWSEQ——创建期 zorder_register 挂顶
+/// 成功计数；容量闸 fail-visible 溢出窗不入计）。
+pub static WLCOMP_RINGED: AtomicU64 = AtomicU64::new(0);
+/// 绘制序环域 z 消费数（笔141——apply_commits/policy_rewrite 环域 z
+/// 命中计数——绘制序单事实源在环实录戳）。
+pub static WLCOMP_RING_Z: AtomicU64 = AtomicU64::new(0);
 /// 键盘事件 wire 发出数（M42-INPUT7——feed 冲刷 KeyLog 记录批计数，
 /// t109 断言面）。
 pub static WLCOMP_KEYS: AtomicU64 = AtomicU64::new(0);
@@ -1151,7 +1187,7 @@ fn session_loop(conn: u64) {
         session.set_time_ms(ostd::time::now_ms());
         match session.feed(&stream, &mut out) {
             Ok(rep) => {
-                drop_apply(&rep, &mut windows, &mut slots);
+                drop_apply(&rep, &mut session, &mut windows, &mut slots);
                 // M43-CURSOR41 笔㊻：窗亡域光标直迁重评（drop 摘除后
                 // stationary 光标位 hit-test——pane 蒸发域焦点面直迁
                 // 0→存活窗，零 motion 前提；幂等域 hit==pf 零扰）。
@@ -1160,7 +1196,7 @@ fn session_loop(conn: u64) {
                 }
                 policy_sync(&mut session, &mut windows, &mut cfg_track);
                 policy_focus(&mut session, &windows);
-                policy_rewrite(&windows, &mut slots);
+                policy_rewrite(&session, &windows, &mut slots);
                 pool_admit(conn, &rep, &mut pools);
                 keymap_serve(conn, &rep, me, &mut keymap_pools);
                 apply_commits(&rep, &session, &windows, &mut slots, base, &pools);
@@ -1605,6 +1641,12 @@ fn policy_sync(
     for id in ids[..n].iter().flatten() {
         if !windows.contains(&u64::from(*id)) {
             windows.push(u64::from(*id));
+            // 笔141 M63-DRAWSEQ：绘制序环创建期登记（官方新窗在顶语
+            // 义——幂等快径 + 容量闸 fail-visible 域内承接；溢出窗
+            // 不入环，绘制 z 走 tiling 回退域仍呈现不丢）。
+            if session.zorder_register(*id) {
+                WLCOMP_RINGED.fetch_add(1, Ordering::AcqRel);
+            }
         }
     }
     let Ok(plan) = cascade::tiling::tiling_plan(windows, VIEWPORT) else {
@@ -1668,9 +1710,17 @@ pub fn clamp_minmax(rect: Rect, mm: Option<(i32, i32, i32, i32)>) -> Rect {
 /// 窗容忍——会话域已建未 commit 的摘除无 fb 行〕+ 旧矩形损伤量化
 /// 回退 + 合成执行）→ 存活窗交 [`policy_rewrite`] 重排改写。
 /// [`WLCOMP_DROPS`] 取证（t107 断言面）。
-fn drop_apply(rep: &FeedReport, windows: &mut Vec<u64>, slots: &mut Vec<Window>) {
+fn drop_apply(
+    rep: &FeedReport,
+    session: &mut CompSession,
+    windows: &mut Vec<u64>,
+    slots: &mut Vec<Window>,
+) {
     for d in rep.drops.items[..rep.drops.n].iter().flatten() {
         windows.retain(|id| *id != u64::from(d.wl_id));
+        // 笔141 M63-DRAWSEQ：销毁域环摘除（不在账幂等零扰——环位次
+        // 重排 → 下拍绘制 z 随行，销毁窗不留幽灵顶位）。
+        session.zorder_remove(d.wl_id);
         if let Some(pos) = slots.iter().position(|w| w.wl == d.wl_id) {
             let w = slots.remove(pos);
             let _ = fb::surf_remove(w.fb);
@@ -1745,7 +1795,7 @@ fn pointer_relink(session: &mut CompSession, windows: &[u64], stamp: &AtomicU64)
 /// 端提交解耦（窗数演进〔增窗/销窗〕后存活窗几何改写不依赖客户端
 /// 重绘；移动域零重漆——store 面位置无关，bounds 平转即呈现域平
 /// 移）。[`WLCOMP_REWRITES`] 取证（t107 断言面）。
-fn policy_rewrite(windows: &[u64], slots: &mut [Window]) {
+fn policy_rewrite(session: &CompSession, windows: &[u64], slots: &mut [Window]) {
     let Ok(plan) = cascade::tiling::tiling_plan(windows, VIEWPORT) else {
         return; // 平面失败——台账维持上轮态，fail-visible
     };
@@ -1756,13 +1806,22 @@ fn policy_rewrite(windows: &[u64], slots: &mut [Window]) {
     let mut rewrote = false;
     for (idx, (id, rect)) in plan.panes.iter().enumerate() {
         let wl = *id as u32;
-        let z = POLICY_Z_BASE - idx as i32;
+        // 笔141：绘制序消费（环域 z 命中计数——单事实源在环实录）。
+        let z = draw_order_z(session, wl, POLICY_Z_BASE - idx as i32);
+        if z > POLICY_Z_BASE {
+            WLCOMP_RING_Z.fetch_add(1, Ordering::AcqRel);
+        }
         let Some(pos) = slots.iter().position(|w| w.wl == wl) else {
             continue; // 未 commit 窗（创建期入窗未 REGISTER）——REGISTER 域归 apply_commits
         };
         let old = slots[pos].rect;
-        if old == *rect {
-            continue; // 几何同形——零改写快径
+        // 笔141 z 演进域：环位次变化（增窗入环 / 点击拍 raise / 销毁域
+        // 摘除重排）→ 几何零改写窗亦需 surf UPDATE 落账——堆叠序重排
+        // 即呈现（REWRITES 计数域保持几何改写口径——t121 tick 差分判
+        // 别域零扰动；z-only 拍零重漆——store 面位置无关同谱）。
+        let z_changed = fb::surf_layer_of(slots[pos].fb).is_some_and(|(cur, _, _)| cur != z);
+        if old == *rect && !z_changed {
+            continue; // 几何同形 + z 同位——零改写快径
         }
         let shape_changed = old.w != rect.w || old.h != rect.h;
         // 标题承载值拷贝（Copy 借用域分离——slots[pos] 借用终结后可
@@ -1788,7 +1847,11 @@ fn policy_rewrite(windows: &[u64], slots: &mut [Window]) {
         sync_rect(old.x, old.y, old.w, old.h);
         sync_rect(rect.x, rect.y, rect.w, rect.h);
         rewrote = true;
-        WLCOMP_REWRITES.fetch_add(1, Ordering::AcqRel);
+        if old != *rect {
+            // 几何改写口径计数（z-only 拍不占——t121 tick 差分判别域
+            // 与 t107 rw 口径对账零扰动）
+            WLCOMP_REWRITES.fetch_add(1, Ordering::AcqRel);
+        }
     }
     if rewrote {
         let _ = fb::fb_compose_tick(); // 联合域批尾单合成（v0 逐窗合成退役）
@@ -1905,7 +1968,11 @@ fn apply_commits(
             continue;
         };
         let (_, rect) = plan.panes[idx];
-        let z = POLICY_Z_BASE - idx as i32;
+        // 笔141：绘制序消费（环域 z 命中计数——单事实源在环实录）。
+        let z = draw_order_z(session, wl, POLICY_Z_BASE - idx as i32);
+        if z > POLICY_Z_BASE {
+            WLCOMP_RING_Z.fetch_add(1, Ordering::AcqRel);
+        }
         let fb_id = base | wl;
         // 像素源预解（M42-ELF5）：attach buffer 且池已承接 → 客户端像
         // 素直读（pool_px_read 物理帧域）；否则代 Paint 替代域。

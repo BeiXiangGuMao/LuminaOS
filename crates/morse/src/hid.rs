@@ -453,6 +453,235 @@ pub fn parse_report_desc(d: &[u8]) -> Option<HidFieldMap> {
     Some(map)
 }
 
+// ---------------------------------------------------------------------------
+// M63-HIDUSE 笔142：descriptor usage 精判语义核（Local Usage 域捕获 →
+// usage 键控布局表——X/Y/Wheel 精确字节偏移 + 按钮 usage min/max + 域
+// 外 usage 计账零静默——v0 [`parse_report_desc`] 出现序登记的精判扩展，
+// boot 报告域零虚构对账事实源）
+// ---------------------------------------------------------------------------
+
+/// Usage Page：Generic Desktop（桌面轴域）。
+pub const PAGE_GENERIC_DESKTOP: u32 = 0x01;
+/// Usage Page：Button（按钮位域域）。
+pub const PAGE_BUTTON: u32 = 0x09;
+/// Generic Desktop usage：X 轴。
+pub const AXIS_USAGE_X: u32 = 0x30;
+/// Generic Desktop usage：Y 轴。
+pub const AXIS_USAGE_Y: u32 = 0x31;
+/// Generic Desktop usage：Z 轴（boot 鼠标消费域外——精判 NEG 锚）。
+pub const AXIS_USAGE_Z: u32 = 0x32;
+/// Generic Desktop usage：Wheel。
+pub const AXIS_USAGE_WHEEL: u32 = 0x38;
+/// Local item tag：Usage（HID 1.11 6.2.2.7）。
+const LOCAL_TAG_USAGE: u8 = 0x0;
+/// Local item tag：Usage Minimum。
+const LOCAL_TAG_USAGE_MIN: u8 = 0x1;
+/// Local item tag：Usage Maximum。
+const LOCAL_TAG_USAGE_MAX: u8 = 0x2;
+/// Local usage 队列定容（boot 域 5 钮 + 三轴 ≤ 8 目——定容零堆纪律）。
+const LOCAL_USAGE_CAP: usize = 8;
+
+/// usage 精判布局表（usage 键控——轴字节偏移按 Local Usage 精确判定
+/// 而非 v0 出现序；按钮域带 usage min/max 界；域外 usage Data+Var 目
+/// 计账零静默——fail-visible 面）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HidUsageMap {
+    /// 报告总长（bit cursor 尾对齐）。
+    pub report_len: usize,
+    /// Report ID 域旗标（boot 应无——NEG 判读域）。
+    pub report_id: bool,
+    /// 按钮位域起始 bit（Page Button 域——无按钮 = USIZE_NIL）。
+    pub btn_bit: usize,
+    /// 按钮位宽（bits——0 = 无按钮域）。
+    pub btn_bits: usize,
+    /// 按钮 usage 下界（Usage Minimum——缺省 1）。
+    pub btn_usage_min: u32,
+    /// 按钮 usage 上界（Usage Maximum——缺省按钮数派生）。
+    pub btn_usage_max: u32,
+    /// X 轴字节偏移（usage 0x30 精判——None = 缺席/域外）。
+    pub x_off: Option<u8>,
+    /// Y 轴字节偏移（usage 0x31 精判）。
+    pub y_off: Option<u8>,
+    /// Wheel 字节偏移（usage 0x38 精判）。
+    pub wheel_off: Option<u8>,
+    /// 域外 usage Data+Var 目计数（定义在案而 boot 消费域外 + 未定义
+    /// usage 双域合账——零静默）。
+    pub unknown_vars: usize,
+}
+
+/// usage 精判解析（item 流走读——v0 [`parse_report_desc`] 同谱扩展）：
+/// Global 域四 tag 同 v0 + Local 域三 tag 捕获〔Usage 入队 / Usage
+/// Min/Max 界域暂存〕+ Main 拍 usage 键控分流〔Desktop 8 bit Data+Var
+/// 逐目 usage 消费（HID 1.11 6.2.2.8——usage 队列按目依序消费，缺目 =
+/// 尾目重复）→ X/Y/Wheel 精确字节偏移登记 + 域外 usage 计账 / Button
+/// 位域 → min/max 界域登记 / 域外 page → 全目计账〕+ Main item 边界
+/// Local 队列/界域清零（Local 不跨 Main 持续——HID 1.11 6.2.2.8）。
+/// 截断/空流 None fail-visible 同 v0 口径。
+pub fn parse_report_desc_usage(d: &[u8]) -> Option<HidUsageMap> {
+    let mut m = HidUsageMap {
+        report_len: 0,
+        report_id: false,
+        btn_bit: USIZE_NIL,
+        btn_bits: 0,
+        btn_usage_min: 0,
+        btn_usage_max: 0,
+        x_off: None,
+        y_off: None,
+        wheel_off: None,
+        unknown_vars: 0,
+    };
+    let mut bit_cursor = 0usize;
+    let mut rep_size = 0usize;
+    let mut rep_count = 0usize;
+    let mut usage_page = 0u32;
+    let mut local = [0u32; LOCAL_USAGE_CAP];
+    let mut local_n = 0usize;
+    let mut usage_min = 0u32;
+    let mut usage_max = 0u32;
+    let mut i = 0usize;
+    while i < d.len() {
+        let b0 = d[i];
+        let size = match b0 & 0x3 {
+            0 => 0usize,
+            1 => 1usize,
+            2 => 2usize,
+            _ => 4usize,
+        };
+        let ty = (b0 >> 2) & 0x3;
+        let tag = (b0 >> 4) & 0xF;
+        if i + 1 + size > d.len() {
+            return None; // 截断流 fail-visible
+        }
+        let mut val = 0u32;
+        for k in 0..size {
+            val |= u32::from(d[i + 1 + k]) << (8 * k);
+        }
+        i += 1 + size;
+        match ty {
+            ITEM_TYPE_GLOBAL => match tag {
+                0x0 => usage_page = val,         // Usage Page
+                0x7 => rep_size = val as usize,  // Report Size
+                0x9 => rep_count = val as usize, // Report Count
+                0x8 => m.report_id |= val != 0,  // Report ID 域
+                _ => {}
+            },
+            ITEM_TYPE_LOCAL => match tag {
+                LOCAL_TAG_USAGE => {
+                    if local_n < LOCAL_USAGE_CAP {
+                        local[local_n] = val;
+                        local_n += 1;
+                    }
+                }
+                LOCAL_TAG_USAGE_MIN => usage_min = val,
+                LOCAL_TAG_USAGE_MAX => usage_max = val,
+                _ => {}
+            },
+            ITEM_TYPE_MAIN => {
+                // Input(0x8)/Output(0x9)/Feature(0xB)——bit0
+                // Data(0)/Const(1) + bit1 Array(0)/Var(1) 同 v0 位序。
+                let is_data = val & 0x1 == 0;
+                let is_var = val & 0x2 != 0;
+                if tag == 0x8 && is_data && is_var {
+                    if usage_page == PAGE_BUTTON {
+                        // Button 位域登记（任意位宽）+ usage 界域
+                        // 精判（min/max 暂存消费——缺省 1..=钮数）。
+                        m.btn_bit = bit_cursor;
+                        m.btn_bits = rep_count;
+                        m.btn_usage_min = if usage_min != 0 { usage_min } else { 1 };
+                        m.btn_usage_max = if usage_max != 0 {
+                            usage_max
+                        } else {
+                            rep_count as u32
+                        };
+                    } else if usage_page == PAGE_GENERIC_DESKTOP && rep_size == 8 {
+                        // Desktop 轴逐目 usage 键控精判（8 bit
+                        // Data+Var 域——byte 偏移 = bit_cursor/8 + k）。
+                        for k in 0..rep_count {
+                            let u = if local_n == 0 {
+                                0
+                            } else {
+                                local[k.min(local_n - 1)]
+                            };
+                            let byte = u8::try_from(bit_cursor / 8 + k).unwrap_or(0xFF);
+                            match u {
+                                AXIS_USAGE_X => m.x_off = Some(byte),
+                                AXIS_USAGE_Y => m.y_off = Some(byte),
+                                AXIS_USAGE_WHEEL => m.wheel_off = Some(byte),
+                                _ => m.unknown_vars += 1,
+                            }
+                        }
+                    } else {
+                        // 域外 page（vendor/其它）Data+Var 全目计账。
+                        m.unknown_vars += rep_count;
+                    }
+                }
+                // Input/Output/Feature 数据域 cursor 推进（Collection
+                // 0xA/End Collection 0xC 零 cursor 扰动——v0 同谱）。
+                if tag == 0x8 || tag == 0x9 || tag == 0xB {
+                    bit_cursor += rep_size * rep_count;
+                }
+                // Main item 边界（Input/Output/Feature/Collection/End
+                // Collection 全谱——HID 1.11 6.2.2.8「Local item 不跨
+                // Main 持续」语义核：Collection 亦 Main item——gold 序
+                // 列 Usage (Pointer) 于 Collection 前声明，不清零即污
+                // 染 X/Y 精判）：Local 队列/界域清零。
+                local_n = 0;
+                usage_min = 0;
+                usage_max = 0;
+            }
+            _ => {}
+        }
+    }
+    if bit_cursor == 0 || !bit_cursor.is_multiple_of(8) {
+        return None; // 空流/非字节对齐 fail-visible
+    }
+    m.report_len = bit_cursor / 8;
+    Some(m)
+}
+
+/// usage 精判金值语义核（t216 USE/LAYOUT/NEG 段宿主同源锚——合成 50 B
+/// 金值序列精判全谱四目：X@1/Y@2/Wheel@3 精确字节偏移 + 按钮 3 钮
+/// usage min1/max3 + 域外 Z 轴置换计账零污染 + 截断/空流 NEG）。
+pub fn usage_matrix() -> bool {
+    // (a) GOLD：金值序列精判 → usage 键控布局全谱。
+    let gold_bytes = mouse_desc_gold();
+    let Some(m) = parse_report_desc_usage(&gold_bytes) else {
+        return false;
+    };
+    let gold_ok = m.report_len == 4
+        && !m.report_id
+        && m.btn_bit == 0
+        && m.btn_bits == 3
+        && m.btn_usage_min == 1
+        && m.btn_usage_max == 3
+        && m.x_off == Some(1)
+        && m.y_off == Some(2)
+        && m.wheel_off == Some(3)
+        && m.unknown_vars == 0;
+    // (b) BOOT-COMPAT：精判布局 = boot 消费域逐域对账（feed_mouse 4 B
+    //     域——btn byte0 + dx byte1 + dy byte2 + wheel byte3）。
+    let boot_ok = m.report_len == MOUSE_REPORT_LEN
+        && m.btn_bit / 8 == 0
+        && m.x_off == Some(1)
+        && m.y_off == Some(2)
+        && m.wheel_off == Some(3);
+    // (c) NEG-UNKNOWN：X usage 精判置换（0x30 → 0x32 Z 轴——定义在案
+    //     而 boot 鼠标消费域外）→ x_off 缺席 + unknown_vars 计账 +
+    //     Y/Wheel 零污染（单字节置换 index 29——gold 序列 Usage (X)
+    //     值位；定容零堆域——重拼数组无 Vec）。
+    let mut sw = [0u8; HID_DESC_CAP];
+    sw[..gold_bytes.len()].copy_from_slice(&gold_bytes);
+    sw[29] = AXIS_USAGE_Z as u8;
+    let m2 = parse_report_desc_usage(&sw[..gold_bytes.len()]);
+    let neg_unknown = m2.is_some_and(|m2| {
+        m2.x_off.is_none() && m2.y_off == Some(2) && m2.wheel_off == Some(3) && m2.unknown_vars == 1
+    });
+    // (d) NEG：截断流/空流 None fail-visible（v0 同谱）。
+    let neg_trunc = parse_report_desc_usage(&gold_bytes[..19]).is_none();
+    let neg_empty = parse_report_desc_usage(&[]).is_none();
+    gold_ok && boot_ok && neg_unknown && neg_trunc && neg_empty
+}
+
 /// QEMU usb-mouse boot descriptor 金值序列（语义核自证锚——50 B 合成
 /// 序列：Button 三钮位域 + 5 bit padding + Desktop X/Y/Wheel 三轴）。
 pub fn mouse_desc_gold() -> [u8; 50] {
@@ -547,5 +776,29 @@ mod tests {
             None => panic!("gold 序列解析失败"),
         };
         assert_eq!(m.report_len, MOUSE_REPORT_LEN);
+    }
+
+    #[test]
+    fn usage_parse_matrix() {
+        // M63-HIDUSE 笔142：usage 精判语义核宿主同源（gold 全谱 + boot
+        // 域对账 + 域外 Z 置换 + 截断/空流 NEG 五目）。
+        assert!(usage_matrix());
+        // 精判结构面直证：usage 键控布局 = boot 报告消费域。
+        let m = match parse_report_desc_usage(&mouse_desc_gold()) {
+            Some(m) => m,
+            None => panic!("gold 精判失败"),
+        };
+        assert_eq!(m.report_len, MOUSE_REPORT_LEN);
+        assert_eq!(m.x_off, Some(1));
+        assert_eq!(m.y_off, Some(2));
+        assert_eq!(m.wheel_off, Some(3));
+        assert_eq!((m.btn_bits, m.btn_usage_min, m.btn_usage_max), (3, 1, 3));
+        assert_eq!(m.unknown_vars, 0);
+        // usage 常量域谱（HID 1.11 附表值锚）。
+        assert_eq!(PAGE_GENERIC_DESKTOP, 0x01);
+        assert_eq!(PAGE_BUTTON, 0x09);
+        assert_eq!(AXIS_USAGE_X, 0x30);
+        assert_eq!(AXIS_USAGE_Y, 0x31);
+        assert_eq!(AXIS_USAGE_WHEEL, 0x38);
     }
 }
