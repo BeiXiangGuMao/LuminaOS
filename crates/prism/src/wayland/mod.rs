@@ -388,6 +388,11 @@ pub enum WlIface {
     /// 对象：popup 临时窗角色——configure(x,y) 定位 + popup_done
     /// 收场契约）。
     XdgPopup,
+    /// lumina_window（M64-STACKAPI 笔144——堆叠序 API 客户端域私有扩
+    /// 展协议 global：vendor 名 "lumina_window" v1，raise/lower/activate
+    /// 三请求官方声明序——客户端显式堆叠序请求面，v0.50.0 挂账域兑
+    /// 现；非官方 XML 接口，私有扩展名域如实记档）。
+    LuminaWindow,
 }
 
 /// 接口官方名（registry global 事件 interface string 事实源）。
@@ -411,6 +416,7 @@ pub fn iface_name(iface: WlIface) -> &'static str {
         WlIface::XdgToplevel => "xdg_toplevel",
         WlIface::XdgPositioner => "xdg_positioner",
         WlIface::XdgPopup => "xdg_popup",
+        WlIface::LuminaWindow => "lumina_window",
     }
 }
 
@@ -612,6 +618,19 @@ pub mod seat {
     pub const EV_CAPABILITIES: u16 = 0;
     /// event name（string）。
     pub const EV_NAME: u16 = 1;
+}
+
+/// lumina_window 请求 opcode（M64-STACKAPI 笔144——堆叠序 API 客户
+/// 端域私有扩展协议，官方声明序惯例三请求：raise(0)/lower(1)/
+/// activate(2)。activate = raise + 键盘焦点跟随（zorder_focus_follow
+/// 同源核——官方桌面 activate 语义）。签名均 `(object surface)`。
+pub mod lumina_window {
+    /// request raise（object surface——显式抬顶请求）。
+    pub const REQ_RAISE: u16 = 0;
+    /// request lower（object surface——显式沉底请求）。
+    pub const REQ_LOWER: u16 = 1;
+    /// request activate（object surface——抬顶 + 焦点跟随请求）。
+    pub const REQ_ACTIVATE: u16 = 2;
 }
 
 /// wl_keyboard 事件 opcode（M42-INPUT7 输入链——官方 XML 声明序；
@@ -1121,6 +1140,14 @@ pub const SIG_SEAT_CAPABILITIES: &[WlType] = &[WlType::Uint];
 pub const SIG_SEAT_GET_POINTER: &[WlType] = &[WlType::NewId];
 /// wl_seat.get_keyboard：`(new_id)`。
 pub const SIG_SEAT_GET_KEYBOARD: &[WlType] = &[WlType::NewId];
+/// lumina_window.raise/lower/activate 请求：`(object surface)`
+/// （M64-STACKAPI 笔144——三请求同签名，surface = 目标窗 wl_surface
+/// 对象 id；surface 0 = 无目标域，BadObject fail-visible）。
+pub const SIG_LUMINA_WINDOW_RAISE: &[WlType] = &[WlType::Object];
+/// lumina_window.lower 请求签名。
+pub const SIG_LUMINA_WINDOW_LOWER: &[WlType] = &[WlType::Object];
+/// lumina_window.activate 请求签名。
+pub const SIG_LUMINA_WINDOW_ACTIVATE: &[WlType] = &[WlType::Object];
 /// wl_keyboard.keymap 事件：`(fd, uint format, uint size)`——fd 走
 /// 消息内 1 字占位（附带数据电气挂账，M42-UNIX3 口径同源）。
 pub const SIG_KEYBOARD_KEYMAP: &[WlType] = &[WlType::Fd, WlType::Uint, WlType::Uint];
@@ -1366,6 +1393,96 @@ pub fn encode_registry_bind(
             WlArg::Uint(version),
             WlArg::NewId(new_id),
         ],
+    )
+}
+
+/// wl_compositor.create_surface 请求编组（M64-STACKAPI 笔144——客户
+/// 端域 API 面补全：v0 客户端建面走 [`encode_message`] 裸编组，本编
+/// 组器转正同面 API）。
+pub fn encode_compositor_create_surface(
+    buf: &mut [u8],
+    compositor_id: u32,
+    surface_new_id: u32,
+) -> Result<usize, WlError> {
+    encode_message(
+        buf,
+        compositor_id,
+        compositor::REQ_CREATE_SURFACE,
+        &[WlArg::NewId(surface_new_id)],
+    )
+}
+
+/// wl_seat.get_pointer 请求编组（M64-STACKAPI 笔144——客户端域 API
+/// 面补全，get_keyboard 同谱）。
+pub fn encode_seat_get_pointer(
+    buf: &mut [u8],
+    seat_id: u32,
+    pointer_new_id: u32,
+) -> Result<usize, WlError> {
+    encode_message(
+        buf,
+        seat_id,
+        seat::REQ_GET_POINTER,
+        &[WlArg::NewId(pointer_new_id)],
+    )
+}
+
+/// wl_seat.get_keyboard 请求编组（M64-STACKAPI 笔144——客户端域 API
+/// 面补全）。
+pub fn encode_seat_get_keyboard(
+    buf: &mut [u8],
+    seat_id: u32,
+    keyboard_new_id: u32,
+) -> Result<usize, WlError> {
+    encode_message(
+        buf,
+        seat_id,
+        seat::REQ_GET_KEYBOARD,
+        &[WlArg::NewId(keyboard_new_id)],
+    )
+}
+
+/// lumina_window.raise 请求编组（M64-STACKAPI 笔144——堆叠序 API 客
+/// 户端域：显式抬顶请求，lower/activate 同谱三联）。
+pub fn encode_lumina_window_raise(
+    buf: &mut [u8],
+    lumwin_id: u32,
+    surface_id: u32,
+) -> Result<usize, WlError> {
+    encode_message(
+        buf,
+        lumwin_id,
+        lumina_window::REQ_RAISE,
+        &[WlArg::Object(surface_id)],
+    )
+}
+
+/// lumina_window.lower 请求编组（M64-STACKAPI 笔144——显式沉底请求）。
+pub fn encode_lumina_window_lower(
+    buf: &mut [u8],
+    lumwin_id: u32,
+    surface_id: u32,
+) -> Result<usize, WlError> {
+    encode_message(
+        buf,
+        lumwin_id,
+        lumina_window::REQ_LOWER,
+        &[WlArg::Object(surface_id)],
+    )
+}
+
+/// lumina_window.activate 请求编组（M64-STACKAPI 笔144——抬顶 + 键
+/// 盘焦点跟随请求）。
+pub fn encode_lumina_window_activate(
+    buf: &mut [u8],
+    lumwin_id: u32,
+    surface_id: u32,
+) -> Result<usize, WlError> {
+    encode_message(
+        buf,
+        lumwin_id,
+        lumina_window::REQ_ACTIVATE,
+        &[WlArg::Object(surface_id)],
     )
 }
 

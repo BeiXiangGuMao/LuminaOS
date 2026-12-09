@@ -149,6 +149,15 @@ pub const MPRD_SEG_BYTES: [usize; MPRD_SEGS] = [4096, 2048, 1024, 512, 4096, 102
 pub const MPRD_BYTES: usize = 18_944;
 /// multi-PRDT 总扇区数（37——count 低位域单字节装）。
 pub const MPRD_SECTORS: u16 = (MPRD_BYTES / 512) as u16;
+/// M64-AHCIBATCH 笔145——齐宽满额批车道窗（LBA 4000..4064——
+/// RW_MPRD_LBA 2000 / NCQ 3000/3100 域外净窗，盘 8192 扇区界内）。
+pub const MBATCH_LBA: u64 = 4000;
+/// 齐宽批段目数（8 目满额——CMDH_PRDTL_MAX 同源全用）。
+pub const MBATCH_SEGS: usize = 8;
+/// 齐宽段字节（4 KiB 单帧——逐目等宽全谱域，混合异宽 MPRD 对账面）。
+pub const MBATCH_SEG_BYTES: usize = 4096;
+/// 齐宽批总扇区数（64——8×4 KiB/512，单命令最大批量域）。
+pub const MBATCH_SECTORS: u16 = (MBATCH_SEGS * MBATCH_SEG_BYTES / 512) as u16;
 /// multi-PRDT 总字数（u32 逐字对账粒度——跨段全局字序）。
 pub const MPRD_WORDS: usize = MPRD_BYTES / 4;
 /// 签名族：ATA 盘（PxSIG 金值）。
@@ -1173,6 +1182,126 @@ pub struct MprdReport {
     pub first_w: u32,
     /// 读域尾段尾字取样。
     pub last_r: u32,
+}
+
+/// 齐宽满额批车道回环（M64-AHCIBATCH 笔145 执行体——磁盘域续域开
+/// 工：8 目 × 4 KiB 等宽全谱 64 扇区单命令 DMA 批量域。对比 MPRD 混
+/// 合异宽 37 扇区——本车道逐目等宽满额 PRDTL=8 全用，单命令吞吐翻倍
+/// 域；图样/布点/单生命周期纪律与 rw_lane/mprd 同谱单事实源）。回环
+/// 幂等：同 LBA 同图样——重跑零扰。
+pub fn mbatch64_roundtrip(frames: &FrameAllocator, lba: u64) -> Option<MprdReport> {
+    let dev = STATE_LOCKED.lock().clone()?;
+    // 界域守卫：分段表满额同源 + 总扇区数 LBA48 界。
+    if MBATCH_SEGS != CMDH_PRDTL_MAX || MBATCH_SECTORS == 0 {
+        return None;
+    }
+    let base = dev.bar5;
+    let preg = port_base(dev.port);
+    let clb = u64::from(rd32(base, preg));
+    let ct = frame_rd64(clb, CLB_OFF + 8);
+    // 双份分段帧域：写域 8 帧 + 读域 8 帧（分域隔离零交叠）。
+    let mut wfr = [0u64; MBATCH_SEGS];
+    let mut rfr = [0u64; MBATCH_SEGS];
+    for i in 0..MBATCH_SEGS {
+        wfr[i] = frames.alloc()?;
+        rfr[i] = frames.alloc()?;
+    }
+    // 图样填充（跨段全局字序——write 填充与 compare 同源发生器）。
+    let words_per_seg = MBATCH_SEG_BYTES / 4;
+    for (i, wf) in wfr.iter_mut().enumerate() {
+        for k in 0..words_per_seg {
+            frame_wr32(*wf, k * 4, rw_lane_pattern(i * words_per_seg + k, lba));
+        }
+    }
+    let first_w = frame_rd32(wfr[0], 0);
+    // 写车道：8 目齐宽 WRITE DMA EXT——W=1，count=64。
+    let mut wsegs = [DmaSeg { phys: 0, bytes: 0 }; MBATCH_SEGS];
+    for i in 0..MBATCH_SEGS {
+        wsegs[i] = DmaSeg {
+            phys: wfr[i],
+            bytes: MBATCH_SEG_BYTES as u32,
+        };
+    }
+    let w = issue_dma_cmd(
+        base,
+        preg,
+        clb,
+        ct,
+        ATA_WRITE_DMA_EXT,
+        lba,
+        MBATCH_SECTORS,
+        &wsegs,
+        true,
+    );
+    // 读车道：8 目齐宽 READ DMA EXT——W=0（独立读域帧）。
+    let mut rsegs = [DmaSeg { phys: 0, bytes: 0 }; MBATCH_SEGS];
+    for (dst, rf) in rsegs.iter_mut().zip(rfr.iter()) {
+        *dst = DmaSeg {
+            phys: *rf,
+            bytes: MBATCH_SEG_BYTES as u32,
+        };
+    }
+    let r = issue_dma_cmd(
+        base,
+        preg,
+        clb,
+        ct,
+        ATA_READ_DMA_EXT,
+        lba,
+        MBATCH_SECTORS,
+        &rsegs,
+        false,
+    );
+    let last_seg = MBATCH_SEGS - 1;
+    let last_r = frame_rd32(rfr[last_seg], (words_per_seg - 1) * 4);
+    // 逐字对账（跨段全局字序——8 目逐段走查零失配判据）。
+    let mut mismatches = 0u32;
+    let mut roff = 0usize;
+    for rf in rfr.iter() {
+        for k in 0..words_per_seg {
+            if frame_rd32(*rf, k * 4) != rw_lane_pattern(roff + k, lba) {
+                mismatches += 1;
+            }
+        }
+        roff += words_per_seg;
+    }
+    Some(MprdReport {
+        w,
+        r,
+        segs: MBATCH_SEGS,
+        bytes: MBATCH_SEGS * MBATCH_SEG_BYTES,
+        words: MBATCH_SEGS * words_per_seg,
+        mismatches,
+        first_w,
+        last_r,
+    })
+}
+
+/// 盘外界 OOB 探针（M64-AHCIBATCH 笔145 NEG 车道——IDENTIFY 扇区数
+/// 界外 LBA 写拍：QEMU 器件域越界拒答 → TFES 显形 done=false——
+/// fail-visible 判读单事实源）。
+pub fn mbatch_oob_probe(frames: &FrameAllocator) -> Option<RwCmdReport> {
+    let dev = STATE_LOCKED.lock().clone()?;
+    let base = dev.bar5;
+    let preg = port_base(dev.port);
+    let clb = u64::from(rd32(base, preg));
+    let ct = frame_rd64(clb, CLB_OFF + 8);
+    let buf = frames.alloc()?;
+    let segs = [DmaSeg {
+        phys: buf,
+        bytes: 4096,
+    }];
+    Some(issue_dma_cmd(
+        base,
+        preg,
+        clb,
+        ct,
+        ATA_WRITE_DMA_EXT,
+        u64::from(dev.sectors), // 盘外锚：LBA = 扇区总数（合法域末位 + 1）
+        8,
+        &segs,
+        true,
+    ))
 }
 
 /// multi-PRDT 分段语义核（t182 NEG 段执行体——纯函数零硬件依赖）。

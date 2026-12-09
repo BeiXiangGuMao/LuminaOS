@@ -65,13 +65,14 @@ use super::{
     encode_seat_capabilities_event, encode_xdg_popup_configure_event, encode_xdg_popup_done_event,
     encode_xdg_popup_repositioned_event, encode_xdg_surface_configure_event,
     encode_xdg_toplevel_close_event, encode_xdg_toplevel_configure_event,
-    encode_xdg_wm_base_ping_event, iface_name, keyboard_req, parse_args, parse_header, registry,
-    seat, shm, shm_pool, surface, xdg_popup, xdg_positioner, xdg_surface, xdg_toplevel,
-    xdg_wm_base, PosDef, WlArg, WlError, WlHeader, WlIface, WlObjectTable, HEADER,
+    encode_xdg_wm_base_ping_event, iface_name, keyboard_req, lumina_window, parse_args,
+    parse_header, registry, seat, shm, shm_pool, surface, xdg_popup, xdg_positioner, xdg_surface,
+    xdg_toplevel, xdg_wm_base, PosDef, WlArg, WlError, WlHeader, WlIface, WlObjectTable, HEADER,
     KEYMAP_FORMAT_XKB_V1, MOD_ALT, MOD_CAPS, MOD_CTRL, MOD_MOD4, MOD_NUM2, MOD_SHIFT,
     SEAT_CAPS_KEYBOARD, SEAT_CAPS_POINTER, SIG_COMPOSITOR_CREATE_REGION,
     SIG_COMPOSITOR_CREATE_SURFACE, SIG_DISPLAY_GET_REGISTRY, SIG_DISPLAY_SYNC,
-    SIG_KEYBOARD_SET_CURSOR, SIG_REGISTRY_BIND, SIG_SEAT_GET_KEYBOARD, SIG_SEAT_GET_POINTER,
+    SIG_KEYBOARD_SET_CURSOR, SIG_LUMINA_WINDOW_ACTIVATE, SIG_LUMINA_WINDOW_LOWER,
+    SIG_LUMINA_WINDOW_RAISE, SIG_REGISTRY_BIND, SIG_SEAT_GET_KEYBOARD, SIG_SEAT_GET_POINTER,
     SIG_SHM_CREATE_POOL, SIG_SHM_POOL_CREATE_BUFFER, SIG_SHM_POOL_DESTROY, SIG_SURFACE_ATTACH,
     SIG_SURFACE_COMMIT, SIG_SURFACE_DAMAGE, SIG_SURFACE_FRAME, SIG_XDG_POPUP_GRAB,
     SIG_XDG_POPUP_REPOSITION, SIG_XDG_POSITIONER_SET_ANCHOR, SIG_XDG_POSITIONER_SET_ANCHOR_RECT,
@@ -99,9 +100,10 @@ pub const ZORDER_CAP: usize = SESSION_SURFACES;
 pub const MAX_COMMITS_PER_FEED: usize = 8;
 /// 每 surface 帧回调队列深度（官方无上界——v0 定容裁量如实记档）。
 pub const MAX_FRAME_CBS: usize = 4;
-/// registry globals 名单上限（核心子集 + xdg_shell：compositor/seat/
-/// shm/output/xdg_wm_base——M50-XDGSHELL67 笔77 公告面演化 4→5 目）。
-pub const GLOBALS_MAX: usize = 5;
+/// registry globals 名单上限（核心子集 + xdg_shell + lumina 扩展：
+/// compositor/seat/shm/output/xdg_wm_base/lumina_window——M50-XDGSHELL67
+/// 笔77 公告面演化 4→5 目 + M64-STACKAPI 笔144 5→6 目）。
+pub const GLOBALS_MAX: usize = 6;
 /// xdg_toplevel 窗口标题承载上界（set_title 截断域——定容零堆；
 /// waycomp 标题带消费面同谱）。
 pub const XDG_TITLE_CAP: usize = 32;
@@ -600,6 +602,9 @@ pub struct FeedReport {
     /// 重定位车道冲刷增量；每 reposition 请求恰一 repositioned +
     /// configure 对）。
     pub repos: usize,
+    /// lumina_window 堆叠序请求成功数（M64-STACKAPI 笔144——本 feed
+    /// 增量；每成功 raise/lower/activate 恰一计账）。
+    pub stack_ops: usize,
 }
 
 impl FeedReport {
@@ -680,6 +685,9 @@ pub struct CompSession {
     /// 告 frame_dels 增量事实源；commit 冲刷域每 frame callback 恰一
     /// done + delete_id 随行）。
     frame_dels_total: usize,
+    /// lumina_window 堆叠序请求累计（M64-STACKAPI 笔144——feed 报告
+    /// stack_ops 增量事实源；每成功 raise/lower/activate 恰一计账）。
+    stack_ops_total: usize,
     /// 输入串号（M42-INPUT7——wl_keyboard/wl_pointer 事件 serial 事实
     /// 源，单调）。
     input_serial: u32,
@@ -781,6 +789,7 @@ impl CompSession {
             time_ms: 0,
             syncs_total: 0,
             frame_dels_total: 0,
+            stack_ops_total: 0,
             input_serial: 0,
             pointer_obj: 0,
             keyboard_obj: 0,
@@ -931,6 +940,11 @@ impl CompSession {
     /// 自动抬升策略位读面（取证面）。
     pub fn auto_raise(&self) -> bool {
         self.auto_raise
+    }
+
+    /// lumina_window 堆叠序请求累计读面（M64-STACKAPI 笔144 取证面）。
+    pub fn stack_ops_total(&self) -> usize {
+        self.stack_ops_total
     }
 
     /// 堆叠序槽位查（在账位置——None = 不在账）。
@@ -1566,6 +1580,7 @@ impl CompSession {
     pub fn feed(&mut self, stream: &[u8], out: &mut [u8]) -> Result<FeedReport, CompError> {
         let syncs0 = self.syncs_total; // sync 增量基（M42-WAYCOMP18）
         let fdels0 = self.frame_dels_total; // frame dels 增量基（M42-DMGC22）
+        let stacks0 = self.stack_ops_total; // 堆叠序请求增量基（M64-STACKAPI）
         let mut log = CommitLog::EMPTY;
         let mut pools = PoolLog::EMPTY;
         let mut drops = DropLog::EMPTY;
@@ -1634,6 +1649,7 @@ impl CompSession {
             configs,
             popup_dones,
             repos,
+            stack_ops: self.stack_ops_total - stacks0,
         })
     }
 
@@ -1802,6 +1818,9 @@ impl CompSession {
             // keyboard：set_cursor 官方请求域在环（M43-KBREP37 笔㊷）
             // ——release 挂账维持（对象摘除域随会话收场承载）。
             WlIface::Keyboard => self.dispatch_keyboard(&header, body, out_len, out)?,
+            // lumina_window：堆叠序 API 客户端域显式请求面（M64-STACKAPI
+            // 笔144——raise/lower/activate 三臂在环，zorder 环同源核消费）。
+            WlIface::LuminaWindow => self.dispatch_lumina_window(&header, body)?,
             // pointer：客户端只消费事件——请求域外（v0 子集）。
             WlIface::Pointer => return Err(CompError::UnknownRequest),
             // callback/output/region/buffer：服务端
@@ -1916,6 +1935,12 @@ impl CompSession {
                     .install(reg_id, WlIface::Registry)
                     .map_err(CompError::Table)?;
                 for g in &self.globals {
+                    // 空白槽位零公告（M64-STACKAPI 笔144——GLOBALS_MAX 转
+                    // 容量语义：名单可短于容量，name 0 = 未启用域；常驻
+                    // 服务 5+1 预留槽公告账 156 B 守恒）。
+                    if g.name == 0 {
+                        continue;
+                    }
                     let n = encode_registry_global_event(
                         &mut out[*out_len..],
                         reg_id,
@@ -1930,6 +1955,52 @@ impl CompSession {
             }
             _ => Err(CompError::UnknownRequest),
         }
+    }
+
+    /// lumina_window 请求域（M64-STACKAPI 笔144——堆叠序 API 客户端
+    /// 域挂账兑现：raise/lower/activate 三请求显式消费 zorder 环同源
+    /// 核〔点击拍 auto-raise 内呼同核〕。目标面在册闸 + 环位缺席自
+    /// 登记快径（create_surface 与 raise 同批流域零依赖 policy_sync
+    /// 时序——客户端先建后抬单流合法域）+ activate 焦点跟随（设备未
+    /// 派生 BadObject 透传）；逐成功请求 stack_ops_total 计账。域外
+    /// opcode fail-visible）。
+    fn dispatch_lumina_window(&mut self, header: &WlHeader, body: &[u8]) -> Result<(), CompError> {
+        let (sig, op) = match header.opcode {
+            lumina_window::REQ_RAISE => (SIG_LUMINA_WINDOW_RAISE, 0u8),
+            lumina_window::REQ_LOWER => (SIG_LUMINA_WINDOW_LOWER, 1u8),
+            lumina_window::REQ_ACTIVATE => (SIG_LUMINA_WINDOW_ACTIVATE, 2u8),
+            _ => return Err(CompError::UnknownRequest),
+        };
+        let (args, _) = parse_args(body, sig).map_err(CompError::Wire)?;
+        let Some(WlArg::Object(surface)) = args[0] else {
+            return Err(CompError::Wire(WlError::BadLength));
+        };
+        // 目标面在册闸（surface 0 = 无目标域——BadObject fail-visible）。
+        if surface == 0 || self.surface_slot(surface).is_none() {
+            return Err(CompError::BadObject);
+        }
+        // 环位缺席自登记（挂顶快径——同批建面即抬域合法化；环满容量
+        // 闸 fail-visible 由 register/raise bool 判读承接）。
+        if self.zorder_slot(surface).is_none() && !self.zorder_register(surface) {
+            return Err(CompError::BadObject);
+        }
+        match op {
+            0 => {
+                if !self.zorder_raise(surface) {
+                    return Err(CompError::BadObject);
+                }
+            }
+            1 => {
+                if !self.zorder_lower(surface) {
+                    return Err(CompError::BadObject);
+                }
+            }
+            _ => {
+                self.zorder_focus_follow(surface)?;
+            }
+        }
+        self.stack_ops_total += 1;
+        Ok(())
     }
 
     /// wl_registry 请求域（bind——接口名名单校验 + 版本上界 + 对象登
@@ -3825,16 +3896,18 @@ mod tests {
 
     use super::*;
     use crate::wayland::{
-        callback, display, encode_display_get_registry, encode_display_sync, encode_message,
-        encode_registry_bind, encode_surface_commit, surface as surf_ops, SIG_CALLBACK_DONE,
-        SIG_DISPLAY_DELETE_ID, SIG_KEYBOARD_ENTER, SIG_KEYBOARD_KEY, SIG_KEYBOARD_KEYMAP,
-        SIG_POINTER_BUTTON, SIG_POINTER_ENTER, SIG_POINTER_MOTION, SIG_REGISTRY_GLOBAL,
-        SIG_SEAT_CAPABILITIES,
+        callback, display, encode_display_get_registry, encode_display_sync,
+        encode_lumina_window_activate, encode_lumina_window_lower, encode_lumina_window_raise,
+        encode_message, encode_registry_bind, encode_seat_get_keyboard, encode_surface_commit,
+        surface as surf_ops, SIG_CALLBACK_DONE, SIG_DISPLAY_DELETE_ID, SIG_KEYBOARD_ENTER,
+        SIG_KEYBOARD_KEY, SIG_KEYBOARD_KEYMAP, SIG_POINTER_BUTTON, SIG_POINTER_ENTER,
+        SIG_POINTER_MOTION, SIG_REGISTRY_GLOBAL, SIG_SEAT_CAPABILITIES,
     };
 
-    /// 测试用公告名单：核心子集 + xdg_shell 五 global（compositor v4 /
-    /// seat v1 / shm v1 / output v2 / xdg_wm_base v1——名 1..=5；
-    /// M50-XDGSHELL67 公告面演化同源）。
+    /// 测试用公告名单：核心子集 + xdg_shell + lumina 扩展六 global
+    /// （compositor v4 / seat v1 / shm v1 / output v2 / xdg_wm_base v1 /
+    /// lumina_window v1——名 1..=6；M50-XDGSHELL67 公告面演化同源 +
+    /// M64-STACKAPI 笔144 六目）。
     const GLOBALS: [GlobalDef; GLOBALS_MAX] = [
         GlobalDef {
             name: 1,
@@ -3859,6 +3932,11 @@ mod tests {
         GlobalDef {
             name: 5,
             iface: WlIface::XdgWmBase,
+            version: 1,
+        },
+        GlobalDef {
+            name: 6,
+            iface: WlIface::LuminaWindow,
             version: 1,
         },
     ];
@@ -3894,8 +3972,9 @@ mod tests {
         let rep = s.feed(&req[..n], &mut out).unwrap();
         assert_eq!(rep.consumed, n);
         // 回执字节数逐项对账：compositor(36) + seat(28) + shm(28) + output(32)
-        // + xdg_wm_base(32)——M50-XDGSHELL67 公告面演化五目
-        assert_eq!(rep.out_len, 36 + 28 + 28 + 32 + 32);
+        // + xdg_wm_base(32) + lumina_window(36)——M50-XDGSHELL67 公告面
+        // 演化 + M64-STACKAPI 笔144 六目
+        assert_eq!(rep.out_len, 36 + 28 + 28 + 32 + 32 + 36);
         assert_eq!(s.table().lookup(2), Some(WlIface::Registry));
         // 回执解析：四 global 事件逐条对账（声明序 = 名单序）
         let mut off = 0usize;
@@ -4331,11 +4410,11 @@ mod tests {
         let mut req = [0u8; 64];
         let n = encode_display_get_registry(&mut req, 1, 2).unwrap();
         let rep = s.feed(&req[..n], &mut out).unwrap();
-        assert_eq!(rep.out_len, 156, "首公告五 global");
+        assert_eq!(rep.out_len, 192, "首公告六 global");
         // 第二 registry（id 0x52）公告——多注册面在环
         let n = encode_display_get_registry(&mut req, 1, 0x52).unwrap();
         let rep = s.feed(&req[..n], &mut out).unwrap();
-        assert_eq!(rep.out_len, 156, "次公告五 global（reg_id 0x52）");
+        assert_eq!(rep.out_len, 192, "次公告六 global（reg_id 0x52）");
         let m = crate::wayland::parse_message(&out[..rep.out_len], SIG_REGISTRY_GLOBAL).unwrap();
         assert_eq!(m.header.object_id, 0x52, "次公告首 global 承新 registry id");
         assert_eq!(s.table().lookup(2), Some(WlIface::Registry));
@@ -4450,8 +4529,8 @@ mod tests {
         let rep = s.feed(&stream, &mut out).unwrap();
         assert_eq!(rep.consumed, stream.len());
         // 回执 = sync done(12) + delete_id(12)〔M42-WAYCOMP18 生命周期随
-        // 行〕 + globals(36+28+28+32)
-        assert_eq!(rep.out_len, 12 + 12 + 156);
+        // 行〕 + globals(36+28+28+32+32+36——M64-STACKAPI 笔144 六目)
+        assert_eq!(rep.out_len, 12 + 12 + 192);
         assert_eq!(rep.syncs, 1);
         assert_eq!(s.table().lookup(9), None, "callback done 后销毁摘除");
         assert_eq!(s.table().lookup(2), Some(WlIface::Registry));
@@ -6182,5 +6261,104 @@ mod tests {
         assert!(!s.zorder_register(0x29), "容量闸 fail-visible");
         s.zorder_remove(0x21);
         assert!(s.zorder_register(0x29), "腾槽后放行");
+    }
+
+    /// lumina_window 客户端真车道（M64-STACKAPI 笔144——堆叠序 API
+    /// 客户端域挂账兑现：get_registry + bind compositor/seat/
+    /// lumina_window + create_surface ×3 + get_keyboard 单流 → raise/
+    /// lower/activate 逐拍 feed → zorder 环序金值 + activate 焦点跟
+    /// 随 + stack_ops 增量对账 + NEG 未知面 fail-visible）。
+    #[test]
+    fn lumina_window_stack_chain() {
+        let mut s = new_session();
+        let mut req = [0u8; 512];
+        let mut n = 0usize;
+        n += encode_display_get_registry(&mut req[n..], 1, 2).unwrap();
+        n += encode_registry_bind(&mut req[n..], 2, 1, "wl_compositor", 4, 3).unwrap();
+        n += encode_registry_bind(&mut req[n..], 2, 2, "wl_seat", 1, 4).unwrap();
+        n += encode_registry_bind(&mut req[n..], 2, 6, "lumina_window", 1, 5).unwrap();
+        n += encode_message(
+            &mut req[n..],
+            3,
+            compositor::REQ_CREATE_SURFACE,
+            &[WlArg::NewId(0x31)],
+        )
+        .unwrap();
+        n += encode_message(
+            &mut req[n..],
+            3,
+            compositor::REQ_CREATE_SURFACE,
+            &[WlArg::NewId(0x32)],
+        )
+        .unwrap();
+        n += encode_message(
+            &mut req[n..],
+            3,
+            compositor::REQ_CREATE_SURFACE,
+            &[WlArg::NewId(0x33)],
+        )
+        .unwrap();
+        n += encode_seat_get_keyboard(&mut req[n..], 4, 9).unwrap();
+        let mut out = [0u8; 1024];
+        let rep = s.feed(&req[..n], &mut out).unwrap();
+        assert_eq!(rep.consumed, n);
+        assert_eq!(s.table().lookup(5), Some(WlIface::LuminaWindow));
+        assert_eq!(s.table().lookup(9), Some(WlIface::Keyboard));
+        assert_eq!(s.surfaces_count(), 3);
+        // 内核 policy_sync 同位域模拟：创建期三面挂环（官方新窗在顶序）。
+        for id in [0x31u32, 0x32, 0x33] {
+            assert!(s.zorder_register(id));
+        }
+        assert_eq!(s.stack_ops_total(), 0, "前置域零栈请求");
+        // raise(0x31)：底窗抬顶——环序重排 + stack_ops 增量恰一。
+        let mut rb = [0u8; 64];
+        let rn = encode_lumina_window_raise(&mut rb, 5, 0x31).unwrap();
+        let rep = s.feed(&rb[..rn], &mut out).unwrap();
+        let (ring, cnt) = s.zorder_stack();
+        assert_eq!(cnt, 3);
+        assert_eq!(ring[0], 0x31, "raise 抬顶");
+        assert_eq!(rep.stack_ops, 1);
+        assert_eq!(s.stack_ops_total(), 1);
+        // lower(0x31)：再沉底——环尾档。
+        let rn = encode_lumina_window_lower(&mut rb, 5, 0x31).unwrap();
+        let rep = s.feed(&rb[..rn], &mut out).unwrap();
+        let (ring, _) = s.zorder_stack();
+        assert_eq!(ring[2], 0x31, "lower 沉底");
+        assert_eq!(rep.stack_ops, 1);
+        // activate(0x32)：抬顶 + kb_focus 跟随（keyboard 派生域真承载）。
+        let rn = encode_lumina_window_activate(&mut rb, 5, 0x32).unwrap();
+        let rep = s.feed(&rb[..rn], &mut out).unwrap();
+        let (ring, _) = s.zorder_stack();
+        assert_eq!(ring[0], 0x32, "activate 抬顶");
+        assert_eq!(s.keyboard_focus(), 0x32, "activate 焦点跟随");
+        assert_eq!(rep.stack_ops, 1);
+        assert_eq!(s.stack_ops_total(), 3);
+        // NEG：未知面 raise → feed Err(BadObject) fail-visible（在账闸）。
+        let rn = encode_lumina_window_raise(&mut rb, 5, 0x99).unwrap();
+        assert!(
+            matches!(s.feed(&rb[..rn], &mut out), Err(CompError::BadObject)),
+            "未知面 raise NEG"
+        );
+        assert_eq!(s.stack_ops_total(), 3, "NEG 域零计账");
+    }
+
+    /// lumina_window 编组金值（M64-STACKAPI 笔144——wire 字节逐位对
+    /// 账：header(object, opcode | size) + body(object surface)——三
+    /// 请求同签名异 opcode，声明序 0/1/2）。
+    #[test]
+    fn lumina_window_encoder_gold() {
+        let mut b = [0u8; 32];
+        // raise @obj5 surf6：[05 00 00 00 | 00 00 0c 00 | 06 00 00 00]。
+        let n = encode_lumina_window_raise(&mut b, 5, 6).unwrap();
+        assert_eq!(n, 12);
+        assert_eq!(&b[..12], &[5, 0, 0, 0, 0, 0, 12, 0, 6, 0, 0, 0]);
+        // lower opcode 1：第二字 = 01 00 0c 00。
+        let n = encode_lumina_window_lower(&mut b, 5, 6).unwrap();
+        assert_eq!(n, 12);
+        assert_eq!(&b[..8], &[5, 0, 0, 0, 1, 0, 12, 0]);
+        // activate opcode 2：第二字 = 02 00 0c 00。
+        let n = encode_lumina_window_activate(&mut b, 5, 6).unwrap();
+        assert_eq!(n, 12);
+        assert_eq!(&b[..8], &[5, 0, 0, 0, 2, 0, 12, 0]);
     }
 }

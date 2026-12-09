@@ -201,8 +201,11 @@ pub fn waycomp_draworder() -> (u64, u64) {
 }
 /// 会话 fb surface id 基跨度（session_seq − 1 左移域——跨会话 id 正交）。
 pub const FB_ID_SESSION_STRIDE: u32 = 0x1000;
-/// registry 公告名单（核心子集 + xdg_shell 五 global——t159 客户端对
-/// 账事实源；M50-XDGSHELL67 笔77 公告面演化 4→5 目同源）。
+/// registry 公告名单（核心子集 + xdg_shell——t159 客户端对账事实源；
+/// M50-XDGSHELL67 笔77 公告面演化 4→5 目。**M64-STACKAPI 笔144 注**：
+/// lumina_window v1 私有扩展协议已在 prism 协议面全谱在档（t217 合成
+/// 6 目会话真车道），常驻公告面 5 目维持——真客户端 bind 车道随续批
+/// 客户端域兑现（金值翻账面预告：常驻公告 156→192 B 六目）。
 const GLOBALS: [GlobalDef; GLOBALS_MAX] = [
     GlobalDef {
         name: 1,
@@ -228,6 +231,11 @@ const GLOBALS: [GlobalDef; GLOBALS_MAX] = [
         name: 5,
         iface: prism::wayland::WlIface::XdgWmBase,
         version: 1,
+    },
+    GlobalDef {
+        name: 0,
+        iface: prism::wayland::WlIface::Display,
+        version: 0,
     },
 ];
 
@@ -272,6 +280,9 @@ pub static WLCOMP_RINGED: AtomicU64 = AtomicU64::new(0);
 /// 绘制序环域 z 消费数（笔141——apply_commits/policy_rewrite 环域 z
 /// 命中计数——绘制序单事实源在环实录戳）。
 pub static WLCOMP_RING_Z: AtomicU64 = AtomicU64::new(0);
+/// lumina_window 堆叠序请求消费数（M64-STACKAPI 笔144——客户端显式
+/// raise/lower/activate wire 车道消费计数，t217 断言面）。
+pub static WLCOMP_STACKREQ: AtomicU64 = AtomicU64::new(0);
 /// 键盘事件 wire 发出数（M42-INPUT7——feed 冲刷 KeyLog 记录批计数，
 /// t109 断言面）。
 pub static WLCOMP_KEYS: AtomicU64 = AtomicU64::new(0);
@@ -1188,6 +1199,11 @@ fn session_loop(conn: u64) {
         match session.feed(&stream, &mut out) {
             Ok(rep) => {
                 drop_apply(&rep, &mut session, &mut windows, &mut slots);
+                // M64-STACKAPI 笔144：客户端堆叠序请求消费计数（feed 回
+                // 执 stack_ops 增量承接——客户端显式堆叠序面取证）。
+                if rep.stack_ops > 0 {
+                    WLCOMP_STACKREQ.fetch_add(rep.stack_ops as u64, Ordering::AcqRel);
+                }
                 // M43-CURSOR41 笔㊻：窗亡域光标直迁重评（drop 摘除后
                 // stationary 光标位 hit-test——pane 蒸发域焦点面直迁
                 // 0→存活窗，零 motion 前提；幂等域 hit==pf 零扰）。
