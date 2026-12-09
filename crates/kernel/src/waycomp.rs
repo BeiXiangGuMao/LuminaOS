@@ -201,11 +201,14 @@ pub fn waycomp_draworder() -> (u64, u64) {
 }
 /// 会话 fb surface id 基跨度（session_seq − 1 左移域——跨会话 id 正交）。
 pub const FB_ID_SESSION_STRIDE: u32 = 0x1000;
-/// registry 公告名单（核心子集 + xdg_shell——t159 客户端对账事实源；
-/// M50-XDGSHELL67 笔77 公告面演化 4→5 目。**M64-STACKAPI 笔144 注**：
-/// lumina_window v1 私有扩展协议已在 prism 协议面全谱在档（t217 合成
-/// 6 目会话真车道），常驻公告面 5 目维持——真客户端 bind 车道随续批
-/// 客户端域兑现（金值翻账面预告：常驻公告 156→192 B 六目）。
+/// registry 公告名单（核心子集 + xdg_shell + lumina 扩展——t159/t220
+/// 客户端对账事实源；M50-XDGSHELL67 笔77 公告面演化 4→5 目，
+/// **M64-ANNOUNCE 笔147 常驻公告面翻账兑现 5→6 目**：lumina_window v1
+/// 私有扩展 global 真公告入列（name 6 v1）——真客户端 registry bind
+/// 车道在环（t220 ANN/BIND 段对账事实源），常驻公告账 **156→192 B
+/// 六目翻账落定**（内核侧 40+ 处字节账金值随批翻账 + WC_SVC/INPUT
+/// 双 ELF 车道 gen 同源随行）；name 0 空白槽零公告语义保留为容量域
+/// 通用闸（名单可短于容量）。
 const GLOBALS: [GlobalDef; GLOBALS_MAX] = [
     GlobalDef {
         name: 1,
@@ -233,9 +236,9 @@ const GLOBALS: [GlobalDef; GLOBALS_MAX] = [
         version: 1,
     },
     GlobalDef {
-        name: 0,
-        iface: prism::wayland::WlIface::Display,
-        version: 0,
+        name: 6,
+        iface: prism::wayland::WlIface::LuminaWindow,
+        version: 1,
     },
 ];
 

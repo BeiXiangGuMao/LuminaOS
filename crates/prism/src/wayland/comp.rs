@@ -1936,8 +1936,12 @@ impl CompSession {
                     .map_err(CompError::Table)?;
                 for g in &self.globals {
                     // 空白槽位零公告（M64-STACKAPI 笔144——GLOBALS_MAX 转
-                    // 容量语义：名单可短于容量，name 0 = 未启用域；常驻
-                    // 服务 5+1 预留槽公告账 156 B 守恒）。
+                    // 容量语义：名单可短于容量，name 0 = 未启用域。
+                    // **M64-ANNOUNCE 笔147 翻账落定**：常驻服务六目真
+                    // 公告在环（kernel waycomp::GLOBALS 第 6 槽
+                    // lumina_window v1 真化——常驻公告账 156→192 B 翻
+                    // 账兑现，真客户端 bind 车道 t220 对账）；本闸保
+                    // 留为容量域通用语义（合成会话可短于容量）。
                     if g.name == 0 {
                         continue;
                     }
@@ -6360,5 +6364,80 @@ mod tests {
         let n = encode_lumina_window_activate(&mut b, 5, 6).unwrap();
         assert_eq!(n, 12);
         assert_eq!(&b[..8], &[5, 0, 0, 0, 2, 0, 12, 0]);
+    }
+
+    /// M64-ANNOUNCE 笔147：常驻公告面六目翻账宿主面（192 B 六 global
+    /// 声明序 + lumina_window 真公告 + registry bind 车道——t220 内核
+    /// 真车道同谱宿主对账）。
+    #[test]
+    fn lumina_window_announce_bind() {
+        let mut s = new_session();
+        // (a) ANN：get_registry → 六 global 事件（192 B 逐条对账——
+        //     声明序金值 + lumina_window name=6 v1 真公告入列）。
+        let mut req = [0u8; 32];
+        let n = encode_display_get_registry(&mut req, 1, 2).unwrap();
+        let mut out = [0u8; 512];
+        let rep = s.feed(&req[..n], &mut out).unwrap();
+        assert_eq!(rep.consumed, n);
+        assert_eq!(rep.out_len, 192, "六 global 公告字节账翻账主证 156→192");
+        let roster = [
+            (1u32, "wl_compositor", 4u32, 36usize),
+            (2, "wl_seat", 1, 28),
+            (3, "wl_shm", 1, 28),
+            (4, "wl_output", 2, 32),
+            (5, "xdg_wm_base", 1, 32),
+            (6, "lumina_window", 1, 36),
+        ];
+        let mut off = 0usize;
+        for (name, iface, ver, sz) in roster {
+            let m = crate::wayland::parse_message(&out[off..off + sz], SIG_REGISTRY_GLOBAL)
+                .unwrap_or_else(|_| panic!("公告事件解析失败 @{off}"));
+            assert_eq!(m.header.object_id, 2);
+            assert_eq!(m.header.opcode, registry::EV_GLOBAL);
+            assert_eq!(m.args[0], Some(WlArg::Uint(name)));
+            assert_eq!(
+                m.args[1],
+                Some(WlArg::Str(iface.as_bytes())),
+                "声明序 @{}",
+                off
+            );
+            assert_eq!(m.args[2], Some(WlArg::Uint(ver)));
+            off += sz;
+        }
+        assert_eq!(off, 192, "walk 闭合零尾字");
+        // (b) BIND：真客户端 registry bind compositor + lumina_window v1 →
+        //     对象装表（静默承接域）+ raise 经真绑定对象 dispatch。
+        let mut b = [0u8; 128];
+        let mut nb = 0usize;
+        nb += encode_registry_bind(&mut b[nb..], 2, 1, "wl_compositor", 4, 3).unwrap();
+        nb += encode_registry_bind(&mut b[nb..], 2, 6, "lumina_window", 1, 7).unwrap();
+        let rep = s.feed(&b[..nb], &mut out).unwrap();
+        assert_eq!(rep.out_len, 0, "bind 静默承接域");
+        assert_eq!(s.table().lookup(3), Some(WlIface::Compositor));
+        assert_eq!(s.table().lookup(7), Some(WlIface::LuminaWindow));
+        // 环位缺席自登记快径（create_surface 与 raise 同批流域）。
+        let mut b2 = [0u8; 64];
+        let mut n2 = 0usize;
+        n2 += encode_message(
+            &mut b2[n2..],
+            3,
+            compositor::REQ_CREATE_SURFACE,
+            &[WlArg::NewId(0x41)],
+        )
+        .unwrap();
+        n2 += encode_lumina_window_raise(&mut b2[n2..], 7, 0x41).unwrap();
+        let rep = s.feed(&b2[..n2], &mut out).unwrap();
+        assert_eq!(rep.consumed, n2);
+        assert_eq!(rep.stack_ops, 1, "raise 经真绑定对象出域");
+        let (ring, cnt) = s.zorder_stack();
+        assert_eq!(cnt, 1);
+        assert_eq!(ring[0], 0x41, "环位缺席自登记挂顶");
+        // (c) NEG：bind 未知接口名 → UnknownGlobal fail-visible。
+        let mut b3 = [0u8; 64];
+        let n3 = encode_registry_bind(&mut b3, 2, 9, "wl_nosuch", 1, 8).unwrap();
+        assert!(matches!(
+            s.feed(&b3[..n3], &mut out),
+            Err(CompError::UnknownGlobal)
+        ));
     }
 }
