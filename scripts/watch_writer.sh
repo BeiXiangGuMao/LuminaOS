@@ -10,13 +10,13 @@
 #
 # 用法: bash watch_writer.sh [实验编号]
 set -u
-OSD="$(cd "$(dirname "$0")/.." && pwd)
+OSD="$(cd "$(dirname "$0")/.." && pwd)"
 BUILD="${LUMINA_BUILD_DIR:-$(dirname "$OSD")/lumina-build}"
 QEMU="$BUILD/runtime/qemu-root/extracted/usr/bin/qemu-system-x86_64"
 QLIB="$BUILD/runtime/qemu-root/extracted/usr/lib/x86_64-linux-gnu"
 SEABIOS="$BUILD/runtime/qemu-root/extracted/usr/share/seabios"
 QDATA="$BUILD/runtime/qemu-root/extracted/usr/share/qemu"
-GDB="/home/z/my-project/lumina-build/runtime/gdb-root/usr/bin/gdb"
+GDB="${LUMINA_GDB:-$BUILD/runtime/gdb-root/usr/bin/gdb}"
 GDBLIB="$BUILD/runtime/gdb-root/usr/lib/x86_64-linux-gnu:$BUILD/runtime/gdb-root/lib/x86_64-linux-gnu"
 BIN="$BUILD/target/x86_64-unknown-none/release/lumina-kernel.bin"
 DISK="$BUILD/runtime/qemu-root/disk.img"

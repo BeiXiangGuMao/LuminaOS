@@ -25,10 +25,18 @@ global_asm! {
     ".section .multiboot, \"a\", @progbits",
     ".balign 4",
     ".long 0x1BADB002",               // 魔数
-    // flags：bit1 meminfo | bit6 mmap | bit16 AOUT_KLUDGE（QEMU 只认 32 位
-    // 可装载映像，故经 objcopy -O binary 产出裸映像并由本头声明装载布局）
-    ".long 0x00010042",
-    ".long -(0x1BADB002 + 0x00010042)", // 校验和 = -(魔数 + flags)
+    // flags：bit1 MEM_INFO | bit16 AOUT_KLUDGE（QEMU 只认 32 位
+    // 可装载映像，故经 objcopy -O binary 产出裸映像并由本头声明装载布局）。
+    // 揭雷翻账（M66 ISO 引导实测）：旧值 0x00010042 混入 bit6（0x40）——
+    // multiboot1 头 flags 合法域仅 {bit0 PAGE_ALIGN, bit1 MEM_INFO,
+    // bit2 VIDEO_MODE, bit16 AOUT_KLUDGE}，bit6（mmap）系 boot 信息结构
+    // 位域非头标志位——QEMU 自有 loader 宽容纵容多年潜伏，ISOLINUX
+    // mboot.c32 严格判读拒收（Unsupported Multiboot flags set: 0x40）
+    // → ISO 引导链断。翻账 0x00010042 → 0x00010002（S8 -kernel 路径
+    // 零行为变化——QEMU 对 bit6 零消费；mmap 信息由引导程序依
+    // boot-info bit6 提供域不变）。
+    ".long 0x00010002",
+    ".long -(0x1BADB002 + 0x00010002)", // 校验和 = -(魔数 + flags)
     ".long 0x00100000",               // header_addr：头所在物理地址（链接基址）
     ".long 0x00100000",               // load_addr：映像装载物理基址
     ".long 0",                        // load_end_addr：0 = 装载整个文件

@@ -15,3 +15,7 @@ Thumbs.db
 *~
 .vscode/
 .idea/
+
+# 沙盒内嵌布局防御（lumina-build 为产物区不入源码树；.env 凭据面零入库）
+/lumina-build/
+/.env

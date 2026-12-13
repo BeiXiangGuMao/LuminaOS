@@ -23,12 +23,15 @@ SPAWN/WAITPID → 串口断言。全电气键路（自检注入面之外的独�
       需已构建 —— scripts/demo-m23.sh 一键封装）
 """
 
+import os
 import socket
 import subprocess
 import sys
 import time
 
-BUILD = "/home/z/my-project/lumina-build"
+BUILD = os.environ.get("LUMINA_BUILD_DIR") or os.path.join(
+    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "lumina-build"
+)
 EXT = f"{BUILD}/runtime/qemu-root/extracted"
 BIN = f"{BUILD}/target/x86_64-unknown-none/release/lumina-kernel.bin"
 LOG = f"{BUILD}/pf-evidence/demo-m23.log"

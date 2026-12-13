@@ -1,18 +1,20 @@
 #!/usr/bin/env bash
 # rebuild-qemu-user.sh —— 非 root QEMU 用户态闭包复原（用户态 apt 目录覆盖）
-# M59 三线批 DX 批次：仓库内自带版（原 /home/z/my-project/scripts 同谱
-# + sources.list 自动引导——缺源文件即从 /etc/apt/sources.list.d/*.sources
-# 转 legacy 行格式，沙盒冷启动零手工前置）。
+# M59 三线批 DX 批次：仓库内自带版 + sources.list 自动引导——缺源文件即从
+# /etc/apt/sources.list.d/*.sources 转 legacy 行格式，沙盒冷启动零手工前置。
+# M66 通用化全量收口：宿主绝对路径域退役——APTDIR 缺省随产物根派生
+# （<克隆位置同级>/lumina-build/runtime/apt），任意用户/任意克隆位置可用。
 # 产物区纪律：全部落在 lumina-build/runtime/qemu-root/（源码树外）。
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # 产物区与源码树分离：默认取克隆位置的同级 lumina-build（重定根布局随行
 # 相对化——任意克隆位置可用；LUMINA_BUILD_ROOT 覆盖位保留）。
-ROOT="${LUMINA_BUILD_ROOT:-$(cd "$REPO_ROOT/.." && pwd)/lumina-build}/runtime/qemu-root"
+BUILD_ROOT="${LUMINA_BUILD_ROOT:-$(cd "$REPO_ROOT/.." && pwd)/lumina-build}"
+ROOT="$BUILD_ROOT/runtime/qemu-root"
 DEBS="$ROOT/debs"
 EXT="$ROOT/extracted"
-APTDIR="${LUMINA_APT_DIR:-/home/z/.apt}"
+APTDIR="${LUMINA_APT_DIR:-$BUILD_ROOT/runtime/apt}"
 # 包参数位（缺省 qemu-system-x86——xHCI/AHCI/USB 全谱拓扑承载；
 # LUMINA_QEMU_PKG 环境位同义。加装第二包：bash rebuild-qemu-user.sh <pkg>）。
 PKG="${1:-${LUMINA_QEMU_PKG:-qemu-system-x86}}"
@@ -33,16 +35,20 @@ if [ ! -s "$APTDIR/sources.list" ]; then
     done \
       | awk '
         /^URIs:/       {uri=$2}
-        /^Suites:/     {split($0, a, ": +"); suites=a[2]}
+        /^Suites:/     {split($0, a, ": +"); n=split(a[2], s, " ");
+                        for (i=1; i<=n; i++) suite[i]=s[i]}
         /^Components:/ {split($0, a, ": +"); comps=a[2];
-                        print "deb " uri " " suites " " comps}
+                        for (i=1; i in suite; i++) print "deb " uri " " suite[i] " " comps;
+                        delete suite}
       '
   } > "$APTDIR/sources.list"
   if [ ! -s "$APTDIR/sources.list" ]; then
-    # 终极回退：Debian trixie 默认域（沙盒发行版单事实源）。
-    echo 'deb http://deb.debian.org/debian trixie main' > "$APTDIR/sources.list"
-    echo 'deb http://deb.debian.org/debian trixie-updates main' >> "$APTDIR/sources.list"
-    echo 'deb http://deb.debian.org/debian-security trixie-security main' >> "$APTDIR/sources.list"
+    # 终极回退：Debian 系通用域（宿主发行版探测——trixie/bookworm/bullseye
+    # 由 /etc/debian_version 读出，非 Debian 系落 trixie 缺省域单事实源）。
+    DEB_REL="$(cat /etc/debian_version 2>/dev/null | awk -F/ '{print $1}' | grep -E '^(trixie|bookworm|bullseye|sid)$' || echo trixie)"
+    echo "deb http://deb.debian.org/debian $DEB_REL main" > "$APTDIR/sources.list"
+    echo "deb http://deb.debian.org/debian $DEB_REL-updates main" >> "$APTDIR/sources.list"
+    echo "deb http://deb.debian.org/debian-security $DEB_REL-security main" >> "$APTDIR/sources.list"
   fi
   echo "      源清单就位："
   sed 's/^/        /' "$APTDIR/sources.list"

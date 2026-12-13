@@ -12,7 +12,7 @@ set -eu
 
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$PATH"
-BUILD=/home/z/my-project/lumina-build
+BUILD="${LUMINA_BUILD_DIR:-$(cd "$(dirname "$0")/../.." && pwd)/lumina-build}"
 BIN="$BUILD/target/x86_64-unknown-none/release/lumina-kernel"
 
 echo "== [1/4] interactive 内核构建（--features boot,interactive）=="

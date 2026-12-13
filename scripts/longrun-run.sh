@@ -8,8 +8,8 @@ set -uo pipefail
 
 PANEL="${1:-}"
 SECS="${2:-}"
-ROOT="$(cd "$(dirname "$0")/.." && pwd)  # 仓库根（脚本位置推导）
-BUILD_ROOT="${LUMINA_BUILD_DIR:-$(dirname "$ROOT")/lumina-build}  # 产物根（源码树外，.cargo/config.toml 同域）
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"  # 仓库根（脚本位置推导）
+BUILD_ROOT="${LUMINA_BUILD_DIR:-$(dirname "$ROOT")/lumina-build}"  # 产物根（源码树外，.cargo/config.toml 同域）
 Q="$BUILD_ROOT/runtime/qemu-root/extracted"
 
 fail() { echo "[RUNBOOK-FAIL] $1"; exit 1; }

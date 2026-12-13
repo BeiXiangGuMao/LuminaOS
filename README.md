@@ -106,6 +106,25 @@ LUMINA_DISPLAY=none sh run-qemu.sh # 无显示环境
 
 镜像不依赖沙盒：QEMU 从 PATH 取（或 `LUMINA_QEMU` 指定），盘面首跑自动创建。
 
+## 一键可引导 ISO
+
+```bash
+cargo run -p xtask -- iso            # 构建 lumina-os-v0.52.0.iso
+cargo run -p xtask -- iso --boot-test # 构建 + QEMU -cdrom 引导实测
+```
+
+产物在 `lumina-build/artifacts/image/lumina-os-v0.52.0.iso`（约 6 MiB，
+CD/DVD 刻录 + USB dd 双引导形态——isohybrid MBR 随行）。ISO 内嵌
+multiboot1 内核 + module 四件（与 image 包同谱），引导器 = ISOLINUX
+`mboot.c32`（grub-mkrescue 形态自动回退）。引导链实测判据 = 串口
+`LUMINA-CENSUS` 首行显形（SeaBIOS→El Torito→mboot.c32→multiboot1 内核
+交接贯通；`logs/iso-boottest.log` 留串口全文）。
+
+ISO 工具链三级探测：xorriso→genisoimage/mkisofs→grub-mkrescue（系统
+PATH 与 `LUMINA_ISO_CLOSURE` 用户态闭包双域）。无 root 环境缺工具时
+`sh scripts/iso-closure.sh` 一次复原（apt 闭包下载 + dpkg 解包，与
+QEMU 闭包同谱）；`sh scripts/env-setup.sh` 的 iso 段自动回填。
+
 ## 工程纪律（为什么可信）
 
 - **零 panic 载体**：no_std 优先；clippy 全集 `-D warnings`；unwrap/expect 生产

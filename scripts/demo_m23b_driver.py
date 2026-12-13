@@ -22,6 +22,7 @@ halt → LUMINA-INIT-EXIT code=0x10 → QEMU 退出码 33。
       scripts/demo-m23b.sh 一键封装）
 """
 
+import os
 import socket
 import struct
 import subprocess
@@ -29,7 +30,9 @@ import sys
 import time
 import zlib
 
-BUILD = "/home/z/my-project/lumina-build"
+BUILD = os.environ.get("LUMINA_BUILD_DIR") or os.path.join(
+    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "lumina-build"
+)
 EXT = f"{BUILD}/runtime/qemu-root/extracted"
 # interactive 副本（demo-m23b.sh 步骤 1 产出）——共享 BIN 路径保持默认批跑内核
 BIN = f"{BUILD}/target/x86_64-unknown-none/release/lumina-kernel-m23b.bin"

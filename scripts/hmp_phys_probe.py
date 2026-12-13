@@ -14,7 +14,9 @@ import time
 subprocess.run(["pkill", "-f", "qemu-system-x86_64"], check=False)
 time.sleep(1.5)
 
-BUILD = "/home/z/my-project/lumina-build"
+BUILD = os.environ.get("LUMINA_BUILD_DIR") or os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lumina-build"
+)
 QEMU = BUILD + "/runtime/qemu-root/extracted/usr/bin/qemu-system-x86_64"
 QLIB = BUILD + "/runtime/qemu-root/extracted/usr/lib/x86_64-linux-gnu"
 SEABIOS = BUILD + "/runtime/qemu-root/extracted/usr/share/seabios"

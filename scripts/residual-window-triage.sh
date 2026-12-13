@@ -6,7 +6,7 @@
 # 零改码（撞窗不改码纪律保持）。
 set -uo pipefail
 
-BUILD="${LUMINA_BUILD:-/home/z/my-project/lumina-build}"
+BUILD="${LUMINA_BUILD_DIR:-${LUMINA_BUILD:-$(cd "$(dirname "$0")/../.." && pwd)/lumina-build}}"
 S8="$BUILD/logs/S8-smoke.log"
 BOOT="$BUILD/logs/boot-smoke.log"
 

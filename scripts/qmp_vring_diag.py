@@ -15,12 +15,13 @@ import time
 subprocess.run(["pkill", "-f", "qemu-system-x86_64"], check=False)
 time.sleep(1.5)
 
+BUILD = os.environ.get("LUMINA_BUILD_DIR") or os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lumina-build"
+)
 BIN = sys.argv[1] if len(sys.argv) > 1 else (
-    "/home/z/my-project/lumina-build/target/x86_64-unknown-none/release/"
-    "lumina-kernel-interactive.bin"
+    BUILD + "/target/x86_64-unknown-none/release/lumina-kernel-interactive.bin"
 )
 SOCK = sys.argv[2] if len(sys.argv) > 2 else "/tmp/qmon-c2.sock"
-BUILD = "/home/z/my-project/lumina-build"
 QEMU = BUILD + "/runtime/qemu-root/extracted/usr/bin/qemu-system-x86_64"
 QLIB = BUILD + "/runtime/qemu-root/extracted/usr/lib/x86_64-linux-gnu"
 SEABIOS = BUILD + "/runtime/qemu-root/extracted/usr/share/seabios"

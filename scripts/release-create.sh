@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# release-create.sh — GitHub Release 创建 + 五资产上传通用版（间歇面重试，
-# M65 续批通用化收口：逐版本 release-create-v0XXX.sh 复制件退役单文件承载
+# release-create.sh — GitHub Release 创建 + 六资产上传通用版（间歇面重试，
+# M65 续批通用化收口 + M66 六资产升格（+ISO）：逐版本 release-create-v0XXX.sh 复制件退役单文件承载
 # ——版本号/标题双参位）
 # 用法：GH_TOKEN=... V=v0.52.0 TITLE="..." sh scripts/release-create.sh
 set -u
@@ -26,7 +26,7 @@ else
   echo "release id=$REL_ID"
 fi
 
-for f in "artifacts.tar.gz" "src.tar.gz" "RELEASE_NOTES-$V.md" "SHA256SUMS" "lumina-os-image-$V.tar.gz"; do
+for f in "artifacts.tar.gz" "src.tar.gz" "RELEASE_NOTES-$V.md" "SHA256SUMS" "lumina-os-image-$V.tar.gz" "lumina-os-$V.iso"; do
   ok=0
   for i in 1 2 3 4 5; do
     r=$(curl -s -m 180 -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: application/octet-stream" \

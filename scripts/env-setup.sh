@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# env-setup.sh —— 开发环境一键复原（M59 三线批 DX 批次 → M65 通用化续批升格）
+# env-setup.sh —— 开发环境一键复原（M59 三线批 DX 批次 → M65 通用化续批升格 → M66 七段升格）
 #
-# 六段幂等流水（已在位域零动作快速跳过；段级自愈——media 缺件自动回填）：
+# 七段幂等流水（已在位域零动作快速跳过；段级自愈——media/iso 缺件自动回填）：
 #   [auth]   凭据在位自检（/tmp/gh_token 缺位时自 .git/config 静默回装
 #            ——零回显零外传，仅回装既有凭据；无凭据域可整批跳过）
 #   [rust]   Rust 工具链（rust-toolchain.toml 锁定；镜像链自动换源 +
@@ -12,10 +12,12 @@
 #            的手跑壳；xtask 三级 fallback 不依赖本段）
 #   [media]  真件介质四件（busybox 静态获取 + 动态链/解释器/矢量字体
 #            在位核验——缺件 fail-visible 提示回填源）
-#   [check]  cargo xtask doctor 六域预检（LUMINA-DOCTOR-OK 终判）
+#   [iso]    ISO 工具链（xorriso + ISOLINUX 系统 PATH 探测——缺位即
+#            scripts/iso-closure.sh 用户态闭包自动回填，xtask iso 随行）
+#   [check]  cargo xtask doctor 七域预检（LUMINA-DOCTOR-OK 终判）
 #
 # 用法：
-#   bash scripts/env-setup.sh                          # 全六段
+#   bash scripts/env-setup.sh                          # 全七段
 #   bash scripts/env-setup.sh --only rust,qemu         # 段级选择
 #   bash scripts/env-setup.sh --mirror ustc            # 镜像位（rust 段）
 #   bash scripts/env-setup.sh --label m65              # 日志名标签
@@ -45,10 +47,10 @@ mkdir -p "$LOGS"
 export PATH="$HOME/.cargo/bin:$PATH"
 LOG_FILE="$LOGS/env-setup-$LABEL-$(date +%s).log"
 exec > >(tee -a "$LOG_FILE") 2>&1
-echo "=== env-setup（M65 通用化续批六段幂等流水）——日志 $LOG_FILE ==="
+echo "=== env-setup（M66 通用化全量收口七段幂等流水）——日志 $LOG_FILE ==="
 
 want() {
-  # 段级选择判读（--only 缺省全要；段名 auth/rust/qemu/wrapper/media/check）
+  # 段级选择判读（--only 缺省全要；段名 auth/rust/qemu/wrapper/media/iso/check）
   [ -z "$ONLY" ] && return 0
   case ",$ONLY," in
     *",$1,"*) return 0 ;;
@@ -76,7 +78,7 @@ fi
 
 # ---- [rust] 工具链 ----
 if want rust; then
-  echo "=== [1/5] Rust 工具链 ==="
+  echo "=== [1/6] Rust 工具链 ==="
   if command -v rustc >/dev/null 2>&1 && rustc --version 2>/dev/null | grep -q "1.99.0"; then
     echo "[skip] rustc 1.99.0 已在位（$(rustc --version)）"
   else
@@ -87,7 +89,7 @@ fi
 
 # ---- [qemu] 用户态闭包 ----
 if want qemu; then
-  echo "=== [2/5] QEMU 用户态闭包 ==="
+  echo "=== [2/6] QEMU 用户态闭包 ==="
   QEMU_BIN="$BUILD_ROOT/runtime/qemu-root/extracted/usr/bin/qemu-system-x86_64"
   if [ -x "$QEMU_BIN" ] && "$QEMU_BIN" --version >/dev/null 2>&1; then
     echo "[skip] QEMU 已在位（$("$QEMU_BIN" --version 2>/dev/null | head -1)）"
@@ -98,7 +100,7 @@ fi
 
 # ---- [wrapper] qemu shim ----
 if want wrapper; then
-  echo "=== [3/5] qemu shim（~/bin 手跑壳） ==="
+  echo "=== [3/6] qemu shim（~/bin 手跑壳） ==="
   QEMU_BIN="$BUILD_ROOT/runtime/qemu-root/extracted/usr/bin/qemu-system-x86_64"
   QLIB="$BUILD_ROOT/runtime/qemu-root/extracted/usr/lib/x86_64-linux-gnu:$BUILD_ROOT/runtime/qemu-root/extracted/lib/x86_64-linux-gnu"
   mkdir -p "$HOME/bin"
@@ -115,7 +117,7 @@ fi
 
 # ---- [media] 真件介质四件 ----
 if want media; then
-  echo "=== [4/5] 真件介质 ==="
+  echo "=== [4/6] 真件介质 ==="
   BUSYBOX="$BUILD_ROOT/runtime/busybox/busybox"
   if [ -s "$BUSYBOX" ]; then
     echo "[skip] busybox 静态介质在位（$(wc -c <"$BUSYBOX") bytes）"
@@ -136,9 +138,23 @@ if want media; then
   [ "$OK_MEDIA" = "1" ] || { echo "真件介质缺件——回填后复跑"; exit 1; }
 fi
 
+# ---- [iso] ISO 工具链（M66 开工批 ISO 镜像批次——七段升格新段） ----
+if want iso; then
+  echo "=== [5/6] ISO 工具链 ==="
+  ISO_OK=0
+  for t in xorriso genisoimage mkisofs grub-mkrescue; do
+    command -v "$t" >/dev/null 2>&1 && ISO_OK=1 && break
+  done
+  if [ "$ISO_OK" = "1" ]; then
+    echo "[skip] ISO 工具链已在位（$(command -v xorriso || command -v genisoimage || command -v mkisofs || command -v grub-mkrescue)）"
+  else
+    bash "$HERE/iso-closure.sh" || { echo "ISO 工具链闭包复原失败"; exit 1; }
+  fi
+fi
+
 # ---- [check] 环境预检 ----
 if want check; then
-  echo "=== [5/5] 环境预检（doctor 六域） ==="
+  echo "=== [6/6] 环境预检（doctor 七域） ==="
   (cd "$(dirname "$HERE")" && cargo run -q -p xtask -- doctor) && echo "ENV-READY" || {
     echo "环境预检未全绿——按上方修复提示处理后复跑 sh scripts/env-setup.sh"
     exit 1

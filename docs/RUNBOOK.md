@@ -13,6 +13,7 @@
 | 5 | 11 阶段基线全绿 | `cargo run -p xtask -- ci` → CI-OK（冒烟 83/83 CENSUS n83 p83 f0） | 先修基线再开窗（禁止带病长跑） |
 | 6 | t73 粘滞窗口预判 | 基线 CI 若遇 193 撞窗：60–120s 冷却脱窗复跑（M33 起五度实证口径） | 撞窗不改码，冷却复跑 |
 | 7 | 磁盘余量 | 报告域 ≥1 GiB（24h 串口日志预算） | 清理 `lumina-build/logs` 旧轮次 |
+| 8 | ISO 工具链（可引导光盘镜像打包域，M66 随批） | `command -v xorriso` 或 `LUMINA_ISO_CLOSURE` 闭包在位（`lumina-build/runtime/iso-closure/extracted/usr/bin/xorriso`） | root 域 `apt install xorriso isolinux syslinux-common`；无 root 域 `sh scripts/iso-closure.sh`（用户态闭包，与 QEMU 闭包同谱）；`sh scripts/env-setup.sh` iso 段自动回填 |
 
 ## 二、正式窗口一键执行（scripts/longrun-run.sh）
 
