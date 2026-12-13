@@ -13,6 +13,9 @@ ROOT="${LUMINA_BUILD_ROOT:-$(cd "$REPO_ROOT/.." && pwd)/lumina-build}/runtime/qe
 DEBS="$ROOT/debs"
 EXT="$ROOT/extracted"
 APTDIR="${LUMINA_APT_DIR:-/home/z/.apt}"
+# 包参数位（缺省 qemu-system-x86——xHCI/AHCI/USB 全谱拓扑承载；
+# LUMINA_QEMU_PKG 环境位同义。加装第二包：bash rebuild-qemu-user.sh <pkg>）。
+PKG="${1:-${LUMINA_QEMU_PKG:-qemu-system-x86}}"
 
 mkdir -p "$DEBS" "$EXT" "$APTDIR/lists/partial" "$APTDIR/cache/archives/partial"
 
@@ -60,9 +63,9 @@ APT_OPTS=(
 echo "[1/3] apt-get update（用户态目录覆盖）"
 apt-get "${APT_OPTS[@]}" update -qq && echo "update OK" || { echo "update FAIL"; exit 1; }
 
-echo "[2/3] 计算依赖闭包并逐包下载 qemu-system-x86"
+echo "[2/3] 计算依赖闭包并逐包下载 $PKG"
 mapfile -t deps < <(apt-cache "${APT_OPTS[@]}" depends --recurse --no-recommends --no-suggests \
-  --no-conflicts --no-breaks --no-replaces --no-enhances qemu-system-x86 2>/dev/null \
+  --no-conflicts --no-breaks --no-replaces --no-enhances "$PKG" 2>/dev/null \
   | grep -E '^[a-zA-Z0-9]' | sed 's/:amd64//' | sort -u)
 echo "闭包条目数: ${#deps[@]}"
 

@@ -43,9 +43,9 @@ pub struct KlogEntry {
     pub seq: u64,
     /// 等级（KLOG_LEVEL_* 常量域）。
     pub level: u8,
-    /// 毫秒时间戳（now_ms 承接——同拍批粒度口径；行格式化出域消费
-    /// 面挂账随批——本批快照消费域暂未直读）。
-    #[allow(dead_code)]
+    /// 毫秒时间戳（now_ms 承接——同拍批粒度口径；M65-KLOGOUT 笔149
+    /// ts_ms 直读面兑现：format_line 行成像 + SYS_KLOG_CLOCK 同源
+    /// 直读——直读挂账摘牌）。
     pub ts_ms: u64,
     /// 域标签（静态零拷贝——"net"/"fs"/"gui"/…）。
     pub domain: &'static str,
@@ -188,4 +188,128 @@ pub fn snapshot_level(max_level: u8, out: &mut [KlogEntry]) -> usize {
         }
     }
     n
+}
+
+// ---- 出域消费面（M65-KLOGOUT 笔149——日志域续域：行格式化 + ts_ms
+// 直读 + ABI 两号 SYS_KLOG_SNAPSHOT(52)/SYS_KLOG_CLOCK(53) 承接）----
+
+/// 单行格式化承载上界（msg 96 B + 前缀/域/等级段预算 64 B——定容
+/// 零堆；域标签超预算段时 msg 尾截断如实承载，零半行契约保持）。
+pub const KLOG_LINE_CAP: usize = KLOG_MSG_CAP + 64;
+
+/// 等级名权威表（行格式化 `lvl=` 字段——ERR/WRN/INF/DBG 四域全谱；
+/// emit 界闸不变式保证 level ≤ [`KLOG_LEVEL_MAX`]，越界值按最严重
+/// 档 ERR 成像——快照域不出越界条目，防御口径如实记档）。
+pub fn lvl_name(level: u8) -> &'static str {
+    match level {
+        KLOG_LEVEL_WARN => "WRN",
+        KLOG_LEVEL_INFO => "INF",
+        KLOG_LEVEL_DEBUG => "DBG",
+        _ => "ERR",
+    }
+}
+
+/// 无堆十进制写入（ASCII 尾插——buf 容量由调用方前缀预算保证；
+/// 返回写入后位置）。
+fn put_dec(buf: &mut [u8], pos: &mut usize, mut v: u64) {
+    if v == 0 {
+        buf[*pos] = b'0';
+        *pos += 1;
+        return;
+    }
+    let mut tmp = [0u8; 20];
+    let mut n = 0;
+    while v > 0 {
+        tmp[n] = b'0' + (v % 10) as u8;
+        v /= 10;
+        n += 1;
+    }
+    for i in (0..n).rev() {
+        buf[*pos] = tmp[i];
+        *pos += 1;
+    }
+}
+
+fn put_bytes(buf: &mut [u8], pos: &mut usize, src: &[u8]) {
+    let room = buf.len() - *pos;
+    let n = src.len().min(room);
+    buf[*pos..*pos + n].copy_from_slice(&src[..n]);
+    *pos += n;
+}
+
+/// 行格式化（ts_ms 直读消费面——条目毫秒时戳在此首次出域成像）：
+/// `[ts=<ms> seq=<n> lvl=<LVL> dom=<d>] <msg>\n`。返回该行需要的
+/// 字节数；`out` 容得下时整行写入（**零半行契约**——容不下零写入，
+/// 调用方换更大缓冲重试即得整行）。msg 尾截断域：前缀 + 域 + 换行
+/// 预算超出 [`KLOG_LINE_CAP`] 时 msg 取余量（截断在行内如实显形
+/// ——证据行短行纪律同谱）。
+pub fn format_line(e: &KlogEntry, out: &mut [u8]) -> usize {
+    let mut line = [0u8; KLOG_LINE_CAP];
+    let mut n = 0;
+    put_bytes(&mut line, &mut n, b"[ts=");
+    put_dec(&mut line, &mut n, e.ts_ms);
+    put_bytes(&mut line, &mut n, b" seq=");
+    put_dec(&mut line, &mut n, e.seq);
+    put_bytes(&mut line, &mut n, b" lvl=");
+    put_bytes(&mut line, &mut n, lvl_name(e.level).as_bytes());
+    put_bytes(&mut line, &mut n, b" dom=");
+    put_bytes(&mut line, &mut n, e.domain.as_bytes());
+    put_bytes(&mut line, &mut n, b"] ");
+    put_bytes(&mut line, &mut n, e.text());
+    if n < line.len() {
+        line[n] = b'\n';
+        n += 1;
+    }
+    if out.len() >= n {
+        out[..n].copy_from_slice(&line[..n]);
+    }
+    n
+}
+
+/// 行格式化快照（出域消费核——全环 seq 序整行填充 `out`）：返回
+/// `(行数, 字节总数)`；`out` 容不下下一整行即停（行界齐整零半行）。
+pub fn snapshot_lines(out: &mut [u8]) -> (usize, usize) {
+    let mut snaps = [KlogEntry {
+        seq: 0,
+        level: 0,
+        ts_ms: 0,
+        domain: "",
+        len: 0,
+        msg: [0; KLOG_MSG_CAP],
+    }; KLOG_CAP];
+    let n = snapshot(&mut snaps);
+    let mut lines = 0;
+    let mut bytes = 0;
+    for e in snaps.iter().take(n) {
+        let need = format_line(e, &mut []);
+        if bytes + need > out.len() {
+            break; // 整行容不下——行界停（零半行）
+        }
+        let _ = format_line(e, &mut out[bytes..]);
+        bytes += need;
+        lines += 1;
+    }
+    (lines, bytes)
+}
+
+/// SYS_KLOG_SNAPSHOT(52) 慢路径（v0.27——出域消费面承接）：调用方
+/// 缓冲经用户域白名单校验后整行填充。EFAULT(14) = 缓冲域外 / 零长 /
+/// 连一行都容不下（fail-visible——零静默空读）。成功 = `(行数 << 32)
+/// | 字节数`。
+pub fn sys_klog_snapshot(buf: u64, buf_len: u64) -> u64 {
+    const EFAULT: u64 = 14;
+    let Some(dst) = crate::syscall::validate_user_slice_mut(buf, buf_len) else {
+        return EFAULT;
+    };
+    let (lines, bytes) = snapshot_lines(dst);
+    if lines == 0 {
+        return EFAULT; // 一行都容不下——fail-visible
+    }
+    ((lines as u64) << 32) | bytes as u64
+}
+
+/// SYS_KLOG_CLOCK(53) 慢路径（v0.27——ts_ms 直读面承接）：内核单调
+/// 毫秒时钟现值（条目 `ts_ms` 恰取本源——同钟同谱直读）。
+pub fn sys_klog_clock() -> u64 {
+    ostd::time::now_ms()
 }

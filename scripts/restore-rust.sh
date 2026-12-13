@@ -6,10 +6,18 @@ set -uo pipefail
 export PATH="$HOME/.cargo/bin:$PATH"
 
 TOOLCHAIN="${LUMINA_RUST_TOOLCHAIN:-1.99.0}"
-
+# 显式镜像位（LUMINA_RUST_MIRROR=rsproxy|ustc|tuna|official 或完整 URL——
+# 置位即跳过自动探测链；缺省自动探测 rsproxy → TUNA → 官方）。
 pick_mirror() {
+  case "${LUMINA_RUST_MIRROR:-}" in
+    rsproxy)  echo "https://rsproxy.cn"; return 0 ;;
+    ustc)     echo "https://mirrors.ustc.edu.cn/rust-static"; return 0 ;;
+    tuna)     echo "https://mirrors.tuna.tsinghua.edu.cn/rustup"; return 0 ;;
+    official) echo "https://static.rust-lang.org"; return 0 ;;
+    https://*|http://*) echo "$LUMINA_RUST_MIRROR"; return 0 ;;
+  esac
   # 逐镜像探测 channel 清单可达性（90 s 界）——首个命中者胜出。
-  for server in https://rsproxy.cn https://mirrors.tuna.tsinghua.edu.cn/rustup https://static.rust-lang.org; do
+  for server in https://rsproxy.cn https://mirrors.tuna.tsinghua.edu.cn/rustup https://mirrors.ustc.edu.cn/rust-static https://static.rust-lang.org; do
     if timeout 90 curl -sSf -o /dev/null "$server/dist/channel-rust-$TOOLCHAIN.toml.sha256" 2>/dev/null; then
       echo "$server"
       return 0

@@ -594,6 +594,27 @@ pub const SYS_GETPGRP: u64 = 50;
 /// 调用方已为组长 = EPERM；成功 = sid = pgid = 调用方 pid。
 pub const SYS_SETSID: u64 = 51;
 
+/// klog 出域消费面（v0.27，M65-KLOGOUT 笔149；a0 = 消费缓冲指针 /
+/// a1 = 缓冲字节数）：内核结构化日志环形账面（`kernel::klog`）行
+/// 格式化快照出域——整行序填充调用方缓冲（零半行契约：行界齐整，
+/// 容不下整行即停），返回 `(行数 << 32) | 字节数`。行格式
+/// `[ts=<ms> seq=<n> lvl=<LVL> dom=<d>] <msg>`（LVL ∈
+/// ERR/WRN/INF/DBG——等级四域同谱；ts_ms 直读在行内首字段）。
+/// 结构域：a0 ≠ 0 + a1 ≤ [`KLOG_CONS_BUDGET`]（拷贝预算面）；域
+/// 白名单/整行可容判读由慢路径 [`SYS_KLOG_SNAPSHOT`] 语义域承
+/// （EFAULT(14) fail-visible）。
+pub const SYS_KLOG_SNAPSHOT: u64 = 52;
+
+/// klog 时钟直读面（v0.27，M65-KLOGOUT 笔149；零参）：返回内核单调
+/// 毫秒时钟现值（`ostd::time::now_ms` 同源——klog 条目 `ts_ms` 字段
+/// 恰取本源）。消费方自此免经日志行间接读钟（ts_ms 直读面出域主证
+/// ——t222 TSMS 段括弧判据在环）。
+pub const SYS_KLOG_CLOCK: u64 = 53;
+
+/// klog 出域消费拷贝预算（v0.27；validate_user_slice 64 KiB 域预算
+/// 同谱——M34-B2 防拷贝预算口径一致，parse 层结构域先闸）。
+pub const KLOG_CONS_BUDGET: u64 = 0x1_0000;
+
 /// 套接字名词法校验（fail-visible 注册面）：1..=[`USOCK_NAME_MAX`]
 /// 字节，ASCII 可打印域（0x21..=0x7E——空格/控制域拒收；平名命名域
 /// v0 无路径解析，斜杠词法域放行如实记档）。宿主可测纯函数
@@ -711,14 +732,16 @@ pub const SYS_EXEC: u64 = 17;
 /// v0.16 = M15：目录面五落点 MKDIR/REMOVE/READDIR/MOUNT/UMOUNT +
 /// 句柄面深化 DUP/FCNTL（CLOEXEC）+ NANOSLEEP 参数语义升级为 TSC 纳秒。
 /// v0.8 = SYS_QUOTA；v0.7 = 文件面六落点 + NANOSLEEP + 统一句柄面）。
-/// 系统调用 ABI 版本（v0.26 = M50-EEXEC65 笔75：ERR_ACCES(16) 单码追加——
+/// 系统调用 ABI 版本（v0.27 = M65-KLOGOUT 笔149：新增 SYS_KLOG_SNAPSHOT(52)
+/// klog 行格式化出域消费面 + SYS_KLOG_CLOCK(53) 时钟直读面——日志域
+/// 出域消费两号；v0.26 = M50-EEXEC65 笔75：ERR_ACCES(16) 单码追加——
 /// exec 后进程组迁移禁令域（Linux setpgid EACCES 语义面——纯 err 码追加
 /// 零新号，M49 先例同谱“编号冻结只增不改”）；v0.25 = M49-PGRP62 笔71：新增 SYS_SETPGID(48)/
 /// SYS_GETPGID(49)/SYS_GETPGRP(50)/SYS_SETSID(51) 进程组/会话域四号 +
 /// ERR_SRCH(14)/ERR_PERM(15) 双码——多用户纵深三批余项；v0.24 =
 /// M47-LDCONS53 笔60：新增 SYS_MMAP(46) native 匿名映射面 +
 /// SYS_MPROTECT(47) 页保护改旗面——装载计划消费面电气域。
-pub const ABI_VERSION: (u16, u16) = (0, 26);
+pub const ABI_VERSION: (u16, u16) = (0, 27);
 
 /// ---------------------------------------------------------------------------
 /// LXE1 v0 错误码表（具名化事实源，M25-C1）：
@@ -1141,6 +1164,18 @@ pub enum Syscall {
     GetPgrp,
     /// 会话铸造（M49-PGRP62 笔71——Linux setsid 同谱；组长 = EPERM）。
     Setsid,
+    /// klog 出域消费面（v0.27，M65-KLOGOUT 笔149；见
+    /// [`SYS_KLOG_SNAPSHOT`]）。指针类参数（消费缓冲）属慢路径语义
+    /// （结构域仅零指针/预算闸）。
+    KlogSnapshot {
+        /// 消费缓冲指针（用户域白名单慢路径承——非零结构闸）。
+        buf: u64,
+        /// 缓冲字节数（≤ [`KLOG_CONS_BUDGET`]）。
+        buf_len: u64,
+    },
+    /// klog 时钟直读面（v0.27，M65-KLOGOUT 笔149；见
+    /// [`SYS_KLOG_CLOCK`]——零参单调毫秒钟）。
+    KlogClock,
 }
 
 /// 从寄存器快照解析调用意图。只做结构校验，不做内存访问（由慢路径完成）。
@@ -1339,6 +1374,12 @@ pub fn parse(regs: SyscallRegs) -> Result<Syscall, AbiError> {
         }
         SYS_GETPGRP => Ok(Syscall::GetPgrp),
         SYS_SETSID => Ok(Syscall::Setsid),
+        SYS_KLOG_SNAPSHOT if a0 != 0 && a1 <= KLOG_CONS_BUDGET => Ok(Syscall::KlogSnapshot {
+            buf: a0,
+            buf_len: a1,
+        }),
+        SYS_KLOG_SNAPSHOT => Err(AbiError::BadArgs),
+        SYS_KLOG_CLOCK => Ok(Syscall::KlogClock),
         _ => Err(AbiError::UnknownSyscall),
     }
 }
@@ -1750,7 +1791,7 @@ mod tests {
         assert_eq!(super::SYS_DUP, 31);
         assert_eq!(super::SYS_FCNTL, 32);
         assert_eq!(super::SYS_IMAGE_ENUM, 33);
-        assert_eq!(super::ABI_VERSION, (0, 26));
+        assert_eq!(super::ABI_VERSION, (0, 27));
         assert_eq!(super::SYS_TTY_GETCH, 34);
         assert_eq!(
             super::parse(super::SyscallRegs {
@@ -2349,11 +2390,11 @@ mod svc_abi_tests {
             "op 2 越域拒收"
         );
         assert_eq!(
-            super::parse(r(super::SYS_SETSID + 1, [0; 5])),
+            super::parse(r(super::SYS_KLOG_CLOCK + 1, [0; 5])),
             Err(super::AbiError::UnknownSyscall),
-            "号域 52 未注册拒收（编号冻结只增不改域探针——48..=51 = \
-             M49-PGRP62 SYS_SETPGID/SYS_GETPGID/SYS_GETPGRP/SYS_SETSID \
-             收录后探针顺延）"
+            "号域 54 未注册拒收（编号冻结只增不改域探针——48..=53 = \
+             M49-PGRP62 SYS_SETPGID/SYS_GETPGID/SYS_GETPGRP/SYS_SETSID + \
+             M65-KLOGOUT SYS_KLOG_SNAPSHOT/SYS_KLOG_CLOCK 收录后探针顺延）"
         );
         // M49-PGRP62 笔71：进程组/会话域四号 parse 金值 + 负例
         assert_eq!(
@@ -2395,6 +2436,55 @@ mod svc_abi_tests {
             super::parse(r(super::SYS_SETSID, [0; 5])),
             Ok(super::Syscall::Setsid),
             "setsid 零参金值"
+        );
+    }
+
+    /// SYS_KLOG_SNAPSHOT(52)/SYS_KLOG_CLOCK(53) parse 域（v0.27，
+    /// M65-KLOGOUT 笔149）：消费缓冲结构闸（零指针/预算域）+ 零参
+    /// 金值 + 负例矩阵（出域消费面结构域）。
+    #[test]
+    fn parse_klog_out() {
+        let r = |num: u64, args: [u64; 5]| super::SyscallRegs { num, args };
+        // KLOG_SNAPSHOT 金值：非零 buf + 预算内 buf_len → 结构域成像
+        assert_eq!(
+            super::parse(r(super::SYS_KLOG_SNAPSHOT, [0x2000, 4096, 0, 0, 0])),
+            Ok(super::Syscall::KlogSnapshot {
+                buf: 0x2000,
+                buf_len: 4096
+            }),
+            "klog snapshot 结构金值"
+        );
+        // 零指针 → BadArgs（结构域先闸）
+        assert_eq!(
+            super::parse(r(super::SYS_KLOG_SNAPSHOT, [0, 4096, 0, 0, 0])),
+            Err(super::AbiError::BadArgs),
+            "klog snapshot 零指针拒收"
+        );
+        // 预算越界（0x1_0000 + 1）→ BadArgs
+        assert_eq!(
+            super::parse(r(
+                super::SYS_KLOG_SNAPSHOT,
+                [0x2000, super::KLOG_CONS_BUDGET + 1, 0, 0, 0]
+            )),
+            Err(super::AbiError::BadArgs),
+            "klog snapshot 预算越界拒收"
+        );
+        // 预算边界恰容 → 成像
+        assert!(
+            matches!(
+                super::parse(r(
+                    super::SYS_KLOG_SNAPSHOT,
+                    [0x2000, super::KLOG_CONS_BUDGET, 0, 0, 0]
+                )),
+                Ok(super::Syscall::KlogSnapshot { .. })
+            ),
+            "klog snapshot 预算边界成像"
+        );
+        // KLOG_CLOCK 零参金值
+        assert_eq!(
+            super::parse(r(super::SYS_KLOG_CLOCK, [0; 5])),
+            Ok(super::Syscall::KlogClock),
+            "klog clock 零参金值"
         );
     }
 

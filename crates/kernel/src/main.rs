@@ -52,6 +52,7 @@ mod klog;
 mod linux;
 mod mmap;
 mod multiboot1;
+mod pmwin;
 mod procs;
 mod selftest;
 mod shell;
@@ -97,8 +98,8 @@ const HEAP_SIZE: usize = 16 * 1024 * 1024;
 /// **M64 续批一笔**（笔147 ANNOUNCE t220 lumina_window 常驻公告面翻账 + 真客户端
 /// bind 车道——常驻公告 156→192 B 六目 + WC_SVC/INPUT 双 ELF gen 同源随行——标记五件
 /// T220-ANN/BIND/STACK/NEG/OK，双面板 532→537〔S8 required 485→490 + longrun 493→498〕）
-/// + SELFTEST 219→220/220。
-const SELFTEST_TOTAL: usize = 220;
+/// + SELFTEST 219→220/220。**M65 开工批两笔**（笔148 PMWIN t221 物理机专属窗六项——R1 bit24 物理判读 + R3 24h-72h + R1′ 真机电域 + R4 真 ICD + R6 人手真件 + R8 真损域六窗，真机窗六窗齐现 + 记录式锚窗全缺专属语义 + boot 闸；笔149 KLOGOUT t222 klog 出域消费面——SYS_KLOG_SNAPSHOT(52) 行格式化出域 + SYS_KLOG_CLOCK(53) ts_ms 直读，ABI v0.26→v0.27；双面板 537→548〔S8 required 490→501 + longrun 498→509——十一标记双面入列〕）+ SELFTEST 220→222/222。
+const SELFTEST_TOTAL: usize = 222;
 
 /// M60-SLIRPEXT 外部真会话承接引导旗标（multiboot1 cmdline 含
 /// "netecho" 置位——批跑收口域分流闸）。
@@ -995,6 +996,18 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
             waycomp::WLCOMP_LISTENER.load(Ordering::Acquire)
         );
     }
+
+    // M65-PMWIN（笔148）物理机专属窗六项 boot 闸：三源判定核现值驱动
+    // （t146 ReconWindow 同源——真机窗 bit24=1 六窗齐现；记录式锚窗
+    // QEMU TCG / 判定存疑域全缺——专属语义主证随 boot 证据行）。像素
+    // 级渲染接线挂账随批如实（窗槽语义核 + 标题带消费名 + 保留 z 秩
+    // 14..19 在环）。
+    let pmwin_n = pmwin::boot_gate();
+    let _ = writeln!(
+        log,
+        "LUMINA-PMWIN-BOOT verdict={} windows={pmwin_n} (物理机专属窗六项 boot 闸——真机窗成像/锚窗全缺专属语义)",
+        pmwin::verdict_name(pmwin::gate_verdict())
+    );
 
     // M42-WAYCOMP10（笔⑩）boot 面切换（kmain spawn 换防）：WAYCOMP_SVC_ELF
     // boot 常驻（ring3 合成器守备面 boot 化——M42-WAYCOMP11 起 boot
@@ -13757,6 +13770,328 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
         ok
     }
 
+    /// t221 物理机专属窗六项活体（M65-PMWIN 笔148——REALHW-WINDOW
+    /// v1.4 物理机专属窗挂账兑现：车道面全部在环 → 窗面成像）。四
+    /// 相位：〔LANE：六车道金值表——名/标题/协议档/保留 z 秩逐项对
+    /// 账〕→〔GATE：三源判定核现值驱动期望窗数对账——TCG 记录式锚
+    /// 窗全缺 / 真机窗六窗齐现（域可移植判据——真机域同代码恒绿）〕
+    /// →〔MATER：探针成像——合成真机裁决补齐差额窗 + 时戳单调 +
+    /// 幂等零增 + 世代记账 + 收场清场〕→〔NEG：判定存疑域零成像 +
+    /// 双收场幂等 + 裁决复归一致性收口〕——标记四件 T221-LANE/GATE/
+    /// MATER/NEG + OK 收口（boot 取证行 LUMINA-PMWIN-BOOT 双面入列）。
+    fn t221_run(log: &mut DualLog) -> bool {
+        let mut ok = true;
+        // (a) LANE——六车道金值表（名/标题/协议档/保留 z 秩）
+        let mut lane_ok = pmwin::LANE_NAMES
+            == [
+                "pm-recon",
+                "pm-longrun",
+                "pm-elec",
+                "pm-icd",
+                "pm-hid",
+                "pm-loss",
+            ];
+        lane_ok &= pmwin::LANE_TITLES
+            == [
+                "PM-RECON",
+                "PM-LONGRUN",
+                "PM-ELEC",
+                "PM-ICD",
+                "PM-HID",
+                "PM-LOSS",
+            ];
+        lane_ok &= pmwin::LANE_PROTOCOL
+            == [
+                "R1-bit24",
+                "R3-24h72h",
+                "R1P-ELEC",
+                "R4-ICD",
+                "R6-HID",
+                "R8-LOSS",
+            ];
+        for (i, name) in pmwin::LANE_NAMES.iter().enumerate() {
+            let s = pmwin::PmWinSlot {
+                lane: i,
+                state: pmwin::PMWIN_VACANT,
+                ts_ms: 0,
+                gen: 0,
+            };
+            // 保留 z 秩诊断层金值（POLICY_Z_BASE=20 → 19..14——低于
+            // 政策 tiling 回退域、高于 stage 底层）
+            lane_ok &= s.z_reserved() == 19 - i as i32;
+            lane_ok &= s.name() == *name;
+            lane_ok &= s.title() == pmwin::LANE_TITLES[i];
+            lane_ok &= !pmwin::LANE_PROTOCOL[i].is_empty(); // 协议档名非空探针
+        }
+        ok &= lane_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T221-LANE lane={lane_ok} cap=6 z=(19,18,17,16,15,14)（lane 段——六车道金值表：R1/R3/R1′/R4/R6/R8 + 保留 z 秩诊断层）"
+        );
+        // (b) GATE——三源判定核现值驱动期望窗数（域可移植判据）
+        let verdict = pmwin::gate_verdict();
+        let expect = pmwin::expected_for_verdict(verdict);
+        let boot_new = pmwin::boot_gate();
+        let mut snaps = [pmwin::PmWinSlot {
+            lane: 0,
+            state: pmwin::PMWIN_VACANT,
+            ts_ms: 0,
+            gen: 0,
+        }; pmwin::PMWIN_CAP];
+        pmwin::snapshot(&mut snaps);
+        let mater_cnt = snaps
+            .iter()
+            .filter(|s| s.state == pmwin::PMWIN_MATERIALIZED)
+            .count();
+        let gate_ok = boot_new == 0
+            && pmwin::pmwin_count() == expect
+            && pmwin::pmwin_absent() == pmwin::PMWIN_CAP - expect
+            && mater_cnt == expect;
+        ok &= gate_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T221-GATE gate={gate_ok} verdict={} expect={expect} absent={}（gate 段——三源判定核驱动：真机窗六窗齐现/记录式锚窗全缺，域可移植同码恒绿）",
+            pmwin::verdict_name(verdict),
+            pmwin::pmwin_absent()
+        );
+        // (c) MATER——探针成像（合成真机裁决补齐差额窗）
+        let pre = pmwin::pmwin_count();
+        let new1 = pmwin::probe_materialize();
+        let cnt1 = pmwin::pmwin_count();
+        let idem = pmwin::probe_materialize(); // 幂等——再探零新增
+        pmwin::snapshot(&mut snaps);
+        let mut ts_ok = true;
+        for pair in snaps.windows(2) {
+            ts_ok &= pair[1].ts_ms >= pair[0].ts_ms; // 成像时戳单调
+        }
+        let mut gen_ok = true;
+        for s in snaps.iter() {
+            gen_ok &= s.gen >= 1; // 世代记账（真机 boot 成像 gen=1 同谱）
+        }
+        let retired = pmwin::probe_retire();
+        let cnt_after = pmwin::pmwin_count();
+        let mat_ok = new1 == pmwin::PMWIN_CAP - pre
+            && cnt1 == pmwin::PMWIN_CAP
+            && idem == 0
+            && ts_ok
+            && gen_ok
+            && retired == pmwin::PMWIN_CAP
+            && cnt_after == 0;
+        ok &= mat_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T221-MATER mater={mat_ok} new={new1} cnt={cnt1} idem={idem} retire={retired}（mater 段——探针成像六窗齐现 + 时戳单调 + 幂等零增 + 世代记账 + 收场清场）"
+        );
+        // (d) NEG——判定存疑零成像 + 双收场幂等 + 裁决复归一致性
+        let none_new = pmwin::probe_undetermined(); // None 裁决 → 零成像
+        let retire2 = pmwin::probe_retire(); // 双收场幂等 → 0
+        let final_n = pmwin::boot_gate(); // 裁决复归（真机重成像/锚窗恒缺）
+        let neg_ok =
+            none_new == 0 && retire2 == 0 && final_n == expect && pmwin::pmwin_count() == expect;
+        ok &= neg_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T221-NEG neg={neg_ok} none={none_new} retire2={retire2} final={final_n}（neg 段——判定存疑域零成像 fail-visible + 双收场幂等 + 裁决复归一致性收口）"
+        );
+        if ok {
+            let _ = writeln!(log, "LUMINA-T221-OK");
+        }
+        ok
+    }
+
+    /// t222 klog 出域消费面活体（M65-KLOGOUT 笔149——M64 开工批挂账
+    /// 兑现：行格式化出域消费面 + ts_ms 直读面，ABI v0.26→v0.27）。
+    /// 四相位：〔LINE：行格式化金值——`[ts=.. seq=.. lvl=.. dom=..]
+    /// msg` 字节级对账 + 零半行契约（短缓冲零写入）+ 等级名四域〕→
+    /// 〔CONS：出域真消费——SYS_KLOG_SNAPSHOT 慢路径经静态消费缓冲
+    /// 整行序填充 + 混域发射序保真 + seq 连续 +1〕→〔TSMS：时钟直读
+    /// 面——SYS_KLOG_CLOCK 单调 + 探针行 ts 括弧判据〔t0 ≤ ts ≤ t1〕
+    /// ——条目时戳出域直读主证〕→〔NEG：EFAULT 三目（零长/零指针/
+    /// 一行不容）+ parse 结构域四目〕——标记四件 T222-LINE/CONS/TSMS/
+    /// NEG + OK 收口。
+    fn t222_run(log: &mut DualLog) -> bool {
+        use bedrock::abi::{parse, Syscall, SyscallRegs, SYS_KLOG_CLOCK, SYS_KLOG_SNAPSHOT};
+        // 行内字段十进制取值（keys "ts="/"seq="——消费侧解析取证）
+        fn field_num(line: &[u8], key: &[u8]) -> u64 {
+            let mut i = 0;
+            while i + key.len() <= line.len() {
+                if &line[i..i + key.len()] == key {
+                    let mut v = 0u64;
+                    let mut j = i + key.len();
+                    while j < line.len() && line[j].is_ascii_digit() {
+                        v = v * 10 + (line[j] - b'0') as u64;
+                        j += 1;
+                    }
+                    return v;
+                }
+                i += 1;
+            }
+            0
+        }
+        let mut ok = true;
+        klog::set_floor(klog::KLOG_LEVEL_DEBUG);
+        // (a) LINE——行格式化金值（ts_ms 直读成像 + 零半行契约）
+        let mut msg = [0u8; klog::KLOG_MSG_CAP];
+        msg[..11].copy_from_slice(b"klog-out-00");
+        let e = klog::KlogEntry {
+            seq: 1,
+            level: klog::KLOG_LEVEL_INFO,
+            ts_ms: 1234,
+            domain: "net",
+            len: 11,
+            msg,
+        };
+        let mut lbuf = [0u8; klog::KLOG_LINE_CAP];
+        let need = klog::format_line(&e, &mut lbuf);
+        const GOLD: &[u8] = b"[ts=1234 seq=1 lvl=INF dom=net] klog-out-00\n";
+        let line_ok = need == GOLD.len() && &lbuf[..need] == GOLD;
+        let mut short = [0xA5u8; 20];
+        let need2 = klog::format_line(&e, &mut short);
+        let zero_half = need2 == need && short[0] == 0xA5; // 容不下零写入
+        let lvl_ok = klog::lvl_name(klog::KLOG_LEVEL_ERROR) == "ERR"
+            && klog::lvl_name(klog::KLOG_LEVEL_WARN) == "WRN"
+            && klog::lvl_name(klog::KLOG_LEVEL_INFO) == "INF"
+            && klog::lvl_name(klog::KLOG_LEVEL_DEBUG) == "DBG";
+        let ok_a = line_ok && zero_half && lvl_ok;
+        ok &= ok_a;
+        let _ = writeln!(
+            log,
+            "LUMINA-T222-LINE line={line_ok} need={need} zero_half={zero_half} lvl={lvl_ok}（line 段——行格式化金值 + ts_ms 直读成像 + 零半行契约 + 等级名四域）"
+        );
+        // (b) CONS——出域真消费（SYS_KLOG_SNAPSHOT 慢路径 + 静态消费
+        // 缓冲整行序填充；混域发射序保真 + seq 连续）
+        let _ = klog::emit(klog::KLOG_LEVEL_INFO, "out", "kout-a");
+        let _ = klog::emit(klog::KLOG_LEVEL_WARN, "out", "kout-b");
+        let _ = klog::emit(klog::KLOG_LEVEL_INFO, "out", "kout-c");
+        let _ = klog::emit(klog::KLOG_LEVEL_DEBUG, "misc", "kout-noise");
+        let _ = klog::emit(klog::KLOG_LEVEL_INFO, "out", "kout-d");
+        let _ = klog::emit(klog::KLOG_LEVEL_ERROR, "out", "kout-e");
+        let _ = klog::emit(klog::KLOG_LEVEL_INFO, "out", "kout-f");
+        // SAFETY: 静态消费缓冲单核自检上下文串行访问（M17_BUF 同款
+        // 纪律——借出安全切片后全程零 raw 访问）。
+        let kout: &mut [u8; 4096] = unsafe { &mut *core::ptr::addr_of_mut!(KOUT_BUF) };
+        let r = klog::sys_klog_snapshot(kout_buf_addr(), KOUT_BUF_LEN);
+        let lines = (r >> 32) as usize;
+        let bytes = (r & 0xFFFF_FFFF) as usize;
+        let keys = [
+            b"kout-a" as &[u8],
+            b"kout-b",
+            b"kout-c",
+            b"kout-noise",
+            b"kout-d",
+            b"kout-e",
+            b"kout-f",
+        ];
+        let mut pos_ok = true;
+        let mut cursor = 0usize;
+        let mut seqs = [0u64; 7];
+        for (k, key) in keys.iter().enumerate() {
+            let mut hit = None;
+            let mut i = cursor;
+            while i + key.len() <= bytes {
+                if kout[i..i + key.len()] == **key {
+                    hit = Some(i);
+                    break;
+                }
+                i += 1;
+            }
+            match hit {
+                Some(p) => {
+                    pos_ok &= p >= cursor;
+                    // 行界定位（回扫行首——键命中行内必含完整行）
+                    let mut ls = p;
+                    while ls > 0 && kout[ls - 1] != b'\n' {
+                        ls -= 1;
+                    }
+                    seqs[k] = field_num(&kout[ls..p], b"seq=");
+                    cursor = p + 1;
+                }
+                None => {
+                    pos_ok = false;
+                }
+            }
+        }
+        let mut seq_ok = pos_ok;
+        for w in seqs.windows(2) {
+            seq_ok &= w[1] == w[0] + 1; // 发射序 = seq 连续 +1（混域保真）
+        }
+        let cons_ok = r >> 63 == 0 && lines == klog::KLOG_CAP && bytes > 0 && pos_ok && seq_ok;
+        ok &= cons_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T222-CONS cons={cons_ok} lines={lines} bytes={bytes} seq=(..{})（cons 段——SYS_KLOG_SNAPSHOT 慢路径真消费：整行序填充 + 混域发射序保真 + seq 连续 +1）",
+            seqs[6]
+        );
+        // (c) TSMS——时钟直读面（SYS_KLOG_CLOCK 单调 + 探针行括弧判据）
+        let c1 = klog::sys_klog_clock();
+        let t0 = klog::sys_klog_clock();
+        let _ = klog::emit(klog::KLOG_LEVEL_INFO, "out", "ts-probe");
+        let t1 = klog::sys_klog_clock();
+        let r2 = klog::sys_klog_snapshot(kout_buf_addr(), KOUT_BUF_LEN);
+        let bytes2 = (r2 & 0xFFFF_FFFF) as usize;
+        let mut ts_val = 0u64;
+        let mut i = 0usize;
+        while i + 8 <= bytes2 {
+            if kout[i..i + 8] == *b"ts-probe" {
+                let mut ls = i;
+                while ls > 0 && kout[ls - 1] != b'\n' {
+                    ls -= 1;
+                }
+                ts_val = field_num(&kout[ls..i], b"ts=");
+                break;
+            }
+            i += 1;
+        }
+        let tsms_ok = c1 > 0 && t1 >= t0 && ts_val >= t0 && ts_val <= t1;
+        ok &= tsms_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T222-TSMS tsms={tsms_ok} c1={c1} ts={ts_val} t0={t0} t1={t1}（tsms 段——时钟直读面：SYS_KLOG_CLOCK 同源单调 + 探针行 ts 括弧判据〔t0≤ts≤t1〕出域直读主证）"
+        );
+        // (d) NEG——EFAULT 三目 + parse 结构域四目
+        let neg1 = klog::sys_klog_snapshot(kout_buf_addr(), 0); // 零长
+        let neg2 = klog::sys_klog_snapshot(0, 4096); // 零指针
+        let neg3 = klog::sys_klog_snapshot(kout_buf_addr(), 8); // 一行不容
+        let p_ok = matches!(
+            parse(SyscallRegs {
+                num: SYS_KLOG_SNAPSHOT,
+                args: [0, 4096, 0, 0, 0],
+            }),
+            Err(bedrock::abi::AbiError::BadArgs)
+        ) && matches!(
+            parse(SyscallRegs {
+                num: SYS_KLOG_SNAPSHOT,
+                args: [0x2000, bedrock::abi::KLOG_CONS_BUDGET + 1, 0, 0, 0],
+            }),
+            Err(bedrock::abi::AbiError::BadArgs)
+        ) && matches!(
+            parse(SyscallRegs {
+                num: SYS_KLOG_SNAPSHOT,
+                args: [0x2000, 4096, 0, 0, 0],
+            }),
+            Ok(Syscall::KlogSnapshot {
+                buf: 0x2000,
+                buf_len: 4096
+            })
+        ) && matches!(
+            parse(SyscallRegs {
+                num: SYS_KLOG_CLOCK,
+                args: [0; 5],
+            }),
+            Ok(Syscall::KlogClock)
+        );
+        let neg_ok = neg1 == 14 && neg2 == 14 && neg3 == 14 && p_ok;
+        ok &= neg_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T222-NEG neg={neg_ok} e1={neg1} e2={neg2} e3={neg3} parse={p_ok}（neg 段——EFAULT 三目 fail-visible 零静默空读 + parse 结构域四目：零指针/预算越界拒收 + 双号成像）"
+        );
+        if ok {
+            let _ = writeln!(log, "LUMINA-T222-OK");
+        }
+        ok
+    }
+
     let t197 = t197_run(&mut log);
     report(&mut log, t197, "tcp-fast-rtx");
 
@@ -13827,6 +14162,12 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
 
     let t220 = t220_run(&mut log);
     report(&mut log, t220, "waycomp-globals-announce");
+
+    let t221 = t221_run(&mut log);
+    report(&mut log, t221, "pmwin-physical-windows");
+
+    let t222 = t222_run(&mut log);
+    report(&mut log, t222, "klog-out-consumer");
 
     // t95) ash 启动链标本流程活体（M40-ASH2 备置 → **M41-笔① 转正**）
     //      ——栈 grow 缺陷族 × syscall entry 致命域修复落域（vmm.rs
@@ -14115,6 +14456,12 @@ static mut DIR_ACC: [u8; 256] = [0u8; 256];
 static mut OC_BUF: [u8; 64] = [0u8; 64];
 /// t56 持久化面写读缓冲（"LUMINA-PERSIST" 14B + 读回对账 + 对齐余量）。
 static mut M17_BUF: [u8; 64] = [0u8; 64];
+/// t222 klog 出域消费缓冲（SYS_KLOG_SNAPSHOT 慢路径真消费目标——
+/// 4 KiB = 全环 32 行整行序承载预算；M17_BUF 同款静态白名单域）。
+static mut KOUT_BUF: [u8; 4096] = [0u8; 4096];
+/// KOUT_BUF 长度常量（静态缓冲长度单事实源——static mut len 读规
+/// 避 static_mut_refs 域）。
+const KOUT_BUF_LEN: u64 = 4096;
 
 /// OC_BUF 缓冲地址（raw 指针形态，避开 static_mut_refs 语义）。
 fn oc_buf_addr() -> u64 {
@@ -14124,6 +14471,11 @@ fn oc_buf_addr() -> u64 {
 /// M17_BUF 缓冲地址（raw 指针形态，避开 static_mut_refs 语义）。
 fn m17_buf_addr() -> u64 {
     (&raw mut M17_BUF) as *mut u8 as u64
+}
+
+/// KOUT_BUF 缓冲地址（raw 指针形态——t222 出域消费真车道目标）。
+fn kout_buf_addr() -> u64 {
+    (&raw mut KOUT_BUF) as *mut u8 as u64
 }
 
 /// DIR_PAGE 缓冲地址（raw 指针形态，避开 static_mut_refs 语义）。

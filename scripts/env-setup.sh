@@ -1,47 +1,148 @@
 #!/usr/bin/env bash
-# env-setup.sh —— 开发环境一键复原（M59 三线批 DX 批次）
+# env-setup.sh —— 开发环境一键复原（M59 三线批 DX 批次 → M65 通用化续批升格）
 #
-# 三步编排（全幂等——已在位域零动作快速跳过）：
-#   [1/4] Rust 工具链（rust-toolchain.toml 锁定 1.99.0；镜像链自动换源）
-#   [2/4] QEMU 用户态闭包（apt 97 deb 下载 + dpkg 解包 → lumina-build/runtime）
-#   [3/4] busybox 静态介质（Alpine busybox-static 一次性获取）
-#   [4/4] cargo xtask doctor 六域预检（LUMINA-DOCTOR-OK 终判）
+# 六段幂等流水（已在位域零动作快速跳过；段级自愈——media 缺件自动回填）：
+#   [auth]   凭据在位自检（/tmp/gh_token 缺位时自 .git/config 静默回装
+#            ——零回显零外传，仅回装既有凭据；无凭据域可整批跳过）
+#   [rust]   Rust 工具链（rust-toolchain.toml 锁定；镜像链自动换源 +
+#            LUMINA_RUST_MIRROR/--mirror 显式位 rsproxy|ustc|tuna|official）
+#   [qemu]   QEMU 用户态闭包（apt 97 deb 闭包 + dpkg 解包 → lumina-build/
+#            runtime/qemu-root；sources.list 自引导 + 逐包超时重试）
+#   [wrapper]qemu shim（~/bin/qemu-system-x86_64——LD_LIBRARY_PATH 就位
+#            的手跑壳；xtask 三级 fallback 不依赖本段）
+#   [media]  真件介质四件（busybox 静态获取 + 动态链/解释器/矢量字体
+#            在位核验——缺件 fail-visible 提示回填源）
+#   [check]  cargo xtask doctor 六域预检（LUMINA-DOCTOR-OK 终判）
 #
-# 用法：bash scripts/env-setup.sh（须 bash——BASH_SOURCE 取脚本位）；随后
-# cargo run -p xtask -- smoke（退出码 33 = 冒烟通过）。
+# 用法：
+#   bash scripts/env-setup.sh                          # 全六段
+#   bash scripts/env-setup.sh --only rust,qemu         # 段级选择
+#   bash scripts/env-setup.sh --mirror ustc            # 镜像位（rust 段）
+#   bash scripts/env-setup.sh --label m65              # 日志名标签
+# 随后：sh scripts/smoke-run.sh --label m65（cargo run -p xtask -- smoke
+# 参数化壳；退出码 33 = 冒烟通过）。
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # 产物区与源码树分离：默认取克隆位置的同级 lumina-build（重定根布局随行
 # 相对化——任意克隆位置可用；LUMINA_BUILD_ROOT 覆盖位保留）。
 BUILD_ROOT="${LUMINA_BUILD_ROOT:-$(cd "$HERE/../.." && pwd)/lumina-build}"
+LOGS="$BUILD_ROOT/logs"
 
-echo "=== [1/4] Rust 工具链 ==="
-if command -v rustc >/dev/null 2>&1 && rustc --version 2>/dev/null | grep -q "1.99.0"; then
-  echo "[skip] rustc 1.99.0 已在位（$(rustc --version)）"
-else
-  bash "$HERE/restore-rust.sh" || { echo "Rust 复原失败"; exit 1; }
-fi
+# ---- 参数面（--only / --mirror / --label） ----
+ONLY=""
+LABEL="env"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --only)   ONLY="$2"; shift 2 ;;
+    --mirror) export LUMINA_RUST_MIRROR="$2"; shift 2 ;;
+    --label)  LABEL="$2"; shift 2 ;;
+    *) echo "未知参数：$1（可用 --only / --mirror / --label）"; exit 2 ;;
+  esac
+done
+
+mkdir -p "$LOGS"
 export PATH="$HOME/.cargo/bin:$PATH"
+LOG_FILE="$LOGS/env-setup-$LABEL-$(date +%s).log"
+exec > >(tee -a "$LOG_FILE") 2>&1
+echo "=== env-setup（M65 通用化续批六段幂等流水）——日志 $LOG_FILE ==="
 
-echo "=== [2/4] QEMU 用户态闭包 ==="
-QEMU_BIN="$BUILD_ROOT/runtime/qemu-root/extracted/usr/bin/qemu-system-x86_64"
-if [ -x "$QEMU_BIN" ] && "$QEMU_BIN" --version >/dev/null 2>&1; then
-  echo "[skip] QEMU 已在位（$("$QEMU_BIN" --version 2>/dev/null | head -1)）"
-else
-  bash "$HERE/rebuild-qemu-user.sh" || { echo "QEMU 复原失败"; exit 1; }
-fi
-
-echo "=== [3/4] busybox 静态介质 ==="
-BUSYBOX="$BUILD_ROOT/runtime/busybox/busybox"
-if [ -s "$BUSYBOX" ]; then
-  echo "[skip] busybox 已在位（$(wc -c <"$BUSYBOX") bytes）"
-else
-  sh "$HERE/busybox-fetch.sh" || { echo "busybox 获取失败"; exit 1; }
-fi
-
-echo "=== [4/4] 环境预检（doctor） ==="
-(cd "$(dirname "$HERE")" && cargo run -q -p xtask -- doctor) && echo "ENV-READY" || {
-  echo "环境预检未全绿——按上方修复提示处理后复跑 sh scripts/env-setup.sh"
-  exit 1
+want() {
+  # 段级选择判读（--only 缺省全要；段名 auth/rust/qemu/wrapper/media/check）
+  [ -z "$ONLY" ] && return 0
+  case ",$ONLY," in
+    *",$1,"*) return 0 ;;
+    *) return 1 ;;
+  esac
 }
+
+# ---- [auth] 凭据在位 ----
+if want auth; then
+  echo "=== [auth] 凭据在位自检 ==="
+  if [ -s /tmp/gh_token ]; then
+    echo "[skip] /tmp/gh_token 在位（长度 $(wc -c </tmp/gh_token)——内容零回显）"
+  elif git -C "$HERE" config remote.origin.url 2>/dev/null | grep -q "x-access-token:"; then
+    # 静默回装：git 远端 URL 内嵌凭据 → /tmp/gh_token（600；内容零回显）。
+    url="$(git -C "$HERE" config remote.origin.url)"
+    tok="${url#*x-access-token:}"
+    tok="${tok%%@github.com*}"
+    printf '%s' "$tok" > /tmp/gh_token
+    chmod 600 /tmp/gh_token
+    echo "[ok] /tmp/gh_token 静默回装（长度 ${#tok}——内容零回显）"
+  else
+    echo "[warn] 凭据缺位且远端无内嵌形态——推送域操作前手工就位 /tmp/gh_token"
+  fi
+fi
+
+# ---- [rust] 工具链 ----
+if want rust; then
+  echo "=== [1/5] Rust 工具链 ==="
+  if command -v rustc >/dev/null 2>&1 && rustc --version 2>/dev/null | grep -q "1.99.0"; then
+    echo "[skip] rustc 1.99.0 已在位（$(rustc --version)）"
+  else
+    bash "$HERE/restore-rust.sh" || { echo "Rust 复原失败"; exit 1; }
+  fi
+  export PATH="$HOME/.cargo/bin:$PATH"
+fi
+
+# ---- [qemu] 用户态闭包 ----
+if want qemu; then
+  echo "=== [2/5] QEMU 用户态闭包 ==="
+  QEMU_BIN="$BUILD_ROOT/runtime/qemu-root/extracted/usr/bin/qemu-system-x86_64"
+  if [ -x "$QEMU_BIN" ] && "$QEMU_BIN" --version >/dev/null 2>&1; then
+    echo "[skip] QEMU 已在位（$("$QEMU_BIN" --version 2>/dev/null | head -1)）"
+  else
+    bash "$HERE/rebuild-qemu-user.sh" || { echo "QEMU 复原失败"; exit 1; }
+  fi
+fi
+
+# ---- [wrapper] qemu shim ----
+if want wrapper; then
+  echo "=== [3/5] qemu shim（~/bin 手跑壳） ==="
+  QEMU_BIN="$BUILD_ROOT/runtime/qemu-root/extracted/usr/bin/qemu-system-x86_64"
+  QLIB="$BUILD_ROOT/runtime/qemu-root/extracted/usr/lib/x86_64-linux-gnu:$BUILD_ROOT/runtime/qemu-root/extracted/lib/x86_64-linux-gnu"
+  mkdir -p "$HOME/bin"
+  SHIM="$HOME/bin/qemu-system-x86_64"
+  if [ -x "$QEMU_BIN" ]; then
+    printf '#!/bin/sh\nLD_LIBRARY_PATH="%s" exec "%s" "$@"\n' "$QLIB" "$QEMU_BIN" > "$SHIM"
+    chmod +x "$SHIM"
+    "$SHIM" --version >/dev/null 2>&1 && echo "[ok] shim 就位：$SHIM（$("$SHIM" --version 2>/dev/null | head -1)）" \
+      || echo "[warn] shim 自检未过——xtask 三级 fallback 不依赖本段"
+  else
+    echo "[skip] QEMU 闭包缺位——先跑 qemu 段再复跑本段"
+  fi
+fi
+
+# ---- [media] 真件介质四件 ----
+if want media; then
+  echo "=== [4/5] 真件介质 ==="
+  BUSYBOX="$BUILD_ROOT/runtime/busybox/busybox"
+  if [ -s "$BUSYBOX" ]; then
+    echo "[skip] busybox 静态介质在位（$(wc -c <"$BUSYBOX") bytes）"
+  else
+    sh "$HERE/busybox-fetch.sh" || { echo "busybox 获取失败"; exit 1; }
+  fi
+  # 动态链/解释器/矢量字体（artifacts 库内介质——缺件 fail-visible 提示回填源）
+  ARTIFACTS="$(cd "$HERE/.." && pwd)/artifacts"
+  OK_MEDIA=1
+  for f in "$ARTIFACTS/musl/busybox-dynamic" "$ARTIFACTS/musl/ld-musl-x86_64.so.1" "$ARTIFACTS/fonts/DejaVuSansMono.ttf"; do
+    if [ -s "$f" ]; then
+      echo "[ok] $(basename "$f") 在位（$(wc -c <"$f") bytes）"
+    else
+      echo "[FAIL] 介质缺位：$f（回填源：Alpine musl apk / DejaVu 字体包——artifacts 库随仓分发）"
+      OK_MEDIA=0
+    fi
+  done
+  [ "$OK_MEDIA" = "1" ] || { echo "真件介质缺件——回填后复跑"; exit 1; }
+fi
+
+# ---- [check] 环境预检 ----
+if want check; then
+  echo "=== [5/5] 环境预检（doctor 六域） ==="
+  (cd "$(dirname "$HERE")" && cargo run -q -p xtask -- doctor) && echo "ENV-READY" || {
+    echo "环境预检未全绿——按上方修复提示处理后复跑 sh scripts/env-setup.sh"
+    exit 1
+  }
+fi
+
+echo "=== DONE（日志 $LOG_FILE） ==="

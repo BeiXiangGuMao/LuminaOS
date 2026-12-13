@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
 # rebuild_qemu_runtime.sh — QEMU 用户态运行时复原（apt 闭包下载 → dpkg -x 解包）
 # 依据：devlog S46-M12 预备 / S50（apt 闭包 96-97 deb；路径与 xtask QEMU_BIN 常量吻合）
-# 产物区纪律：全部落在 lumina-build/runtime/qemu-root/（源码树外）
+# 注：**主路径 = rebuild-qemu-user.sh**（sources.list 自引导 + 逐包超时
+#     重试 + 用户态 apt 目录覆盖——M65 通用化续批正名随批）；本件保留
+#     为系统 apt 直呼变体（root/容器域）+ 相对化落位随行。
+# 产物区纪律：全部落在 lumina-build/runtime/qemu-root/（源码树外）。
 set -uo pipefail
 
-ROOT="/home/z/my-project/lumina-build/runtime/qemu-root"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="${LUMINA_BUILD_ROOT:-$(cd "$REPO_ROOT/.." && pwd)/lumina-build}/runtime/qemu-root"
 DEBS="$ROOT/debs"
 EXT="$ROOT/extracted"
 PKG="${1:-qemu-system-x86}"

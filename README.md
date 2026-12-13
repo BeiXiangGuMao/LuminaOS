@@ -1,11 +1,11 @@
 # Lumina OS · 曜光系统
 
 > **100% Rust 打造的桌面操作系统，从裸机引导到 Wayland 桌面，一条工具链直达。**
-> 无 Linux 内核、无 C 运行时依赖、无第三方 OS 组件——220 项裸机自检逐项验尸，
+> 无 Linux 内核、无 C 运行时依赖、无第三方 OS 组件——222 项裸机自检逐项验尸，
 > 每一行金值都有串口证据可查。
 
-[![selftest](https://img.shields.io/badge/selftest-220%2F220-brightgreen)](docs/MATURITY.md)
-[![abi](https://img.shields.io/badge/ABI-v0.26-blue)](crates/bedrock/src/abi.rs)
+[![selftest](https://img.shields.io/badge/selftest-222%2F222-brightgreen)](docs/MATURITY.md)
+[![abi](https://img.shields.io/badge/ABI-v0.27-blue)](crates/bedrock/src/abi.rs)
 [![rust](https://img.shields.io/badge/rust-1.99.0%20%2B%20no__std-orange)](rust-toolchain.toml)
 [![qemu](https://img.shields.io/badge/boot-QEMU%20%7C%20multiboot1-9cf)](#快速开始)
 
@@ -25,7 +25,7 @@ PLT-GOT 全链）。存储走 AHCI NCQ、网络走 e1000 真件、输入走 xHCI
 │  waycomp 合成器   prism Wayland 协议   glyph 矢量字体   morse 键鼠翻译    │
 │  busybox / musl 真件  ·  ld-lumina.so 动态链接器（dlopen/TLS/PLT-GOT）    │
 │  lumina_window 堆叠序扩展协议（真公告 global + 客户端 raise/lower/activate）  │
-├────────────────────────── 系统调用边界 · ABI v0.26 ────────────────────────┤
+├────────────────────────── 系统调用边界 · ABI v0.27 ────────────────────────┤
 │  crystal 文件系统(WAL)   loom 工作区/平铺   cascade 布局政策   pulse TCP/IP │
 ├────────────────────────── ring 0 · 内核基座 ───────────────────────────────┤
 │  ostd 硬件抽象   bedrock ABI/IPC   harbor 装载器   vmm 四级页表+swap      │
@@ -45,10 +45,10 @@ PLT-GOT 全链）。存储走 AHCI NCQ、网络走 e1000 真件、输入走 xHCI
 
 | 指标 | 值 | 证据面 |
 |---|---|---|
-| 裸机自检 | **220/220**（QEMU 退出码 33 自动验收） | census 逐件账单 + 串口短行内化 |
-| CI 冒烟标记 | S8 required **490** + longrun **498** 双面板 | xtask 逐标记串口断言 |
+| 裸机自检 | **222/222**（QEMU 退出码 33 自动验收） | census 逐件账单 + 串口短行内化 |
+| CI 冒烟标记 | S8 required **501** + longrun **509** 双面板 | xtask 逐标记串口断言 |
 | 宿主单元测试 | 全 workspace 绿（prism 76 / kernel 108 / …） | `cargo test` S4 门禁 |
-| 系统调用 ABI | v0.26 | bedrock::abi 契约表 |
+| 系统调用 ABI | v0.27 | bedrock::abi 契约表 |
 | 一轮冒烟 | 约 7 分钟（11 阶段 fail-fast） | `cargo run -p xtask -- smoke` |
 | 真机窗口批次 | **R1-R8 实测回填在环**（协议档 v1.4） | docs/REALHW-WINDOW-M48.md |
 

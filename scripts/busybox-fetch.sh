@@ -2,13 +2,16 @@
 # busybox-fetch.sh —— Linux 静态 busybox 介质一次性获取（M33-F1 契约）
 # 介质：Alpine busybox-static（musl 链接，静态 PIE——arch_prctl TLS 面
 #       在 musl 口径内；Debian glibc 版超 musl 口径裁决弃用，F1 实录）
-# 落位：/home/z/my-project/lumina-build/runtime/busybox/busybox
-#       （xtask S8 BUSYBOX_MEDIA 硬编码契约路径）
+# 落位：<克隆位置同级>/lumina-build/runtime/busybox/busybox
+#       （xtask S8 BUSYBOX_MEDIA 契约路径——重定根布局随行相对化，
+#        LUMINA_BUILD_ROOT 覆盖位保留）
 # 注：apk = tar.gz（data.tar.gz 内 ./bin/busybox 静态本体）
 set -e
 MIRROR_BASE="${BUSYBOX_MIRROR:-https://dl-cdn.alpinelinux.org/alpine}"
 REPO="v3.19/main/x86_64"
-DEST_DIR="/home/z/my-project/lumina-build/runtime/busybox"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+BUILD_ROOT="${LUMINA_BUILD_ROOT:-$(cd "$HERE/../.." && pwd)/lumina-build}"
+DEST_DIR="$BUILD_ROOT/runtime/busybox"
 DEST="$DEST_DIR/busybox"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
