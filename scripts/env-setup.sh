@@ -12,8 +12,9 @@
 #            的手跑壳；xtask 三级 fallback 不依赖本段）
 #   [media]  真件介质四件（busybox 静态获取 + 动态链/解释器/矢量字体
 #            在位核验——缺件 fail-visible 提示回填源）
-#   [iso]    ISO 工具链（xorriso + ISOLINUX 系统 PATH 探测——缺位即
-#            scripts/iso-closure.sh 用户态闭包自动回填，xtask iso 随行）
+#   [iso]    ISO 工具链（BIOS+UEFI 双域全谱完整性探针——缺件即
+#            scripts/iso-closure.sh 用户态闭包自动回填〔xorriso +
+#            ISOLINUX + grub EFI 三件套 + mtools + OVMF〕，xtask iso 随行）
 #   [check]  cargo xtask doctor 七域预检（LUMINA-DOCTOR-OK 终判）
 #
 # 用法：
@@ -138,18 +139,15 @@ if want media; then
   [ "$OK_MEDIA" = "1" ] || { echo "真件介质缺件——回填后复跑"; exit 1; }
 fi
 
-# ---- [iso] ISO 工具链（M66 开工批 ISO 镜像批次——七段升格新段） ----
+# ---- [iso] ISO 工具链（M66 开工批 → M67 双固件升格——BIOS+UEFI 全谱） ----
 if want iso; then
-  echo "=== [5/6] ISO 工具链 ==="
-  ISO_OK=0
-  for t in xorriso genisoimage mkisofs grub-mkrescue; do
-    command -v "$t" >/dev/null 2>&1 && ISO_OK=1 && break
-  done
-  if [ "$ISO_OK" = "1" ]; then
-    echo "[skip] ISO 工具链已在位（$(command -v xorriso || command -v genisoimage || command -v mkisofs || command -v grub-mkrescue)）"
-  else
-    bash "$HERE/iso-closure.sh" || { echo "ISO 工具链闭包复原失败"; exit 1; }
-  fi
+  echo "=== [5/6] ISO 工具链（完整性探针——BIOS+UEFI 双域全谱） ==="
+  # M67 翻账：旧「任一工具在位即跳过」探针放过 grub-mkrescue 半残域
+  # （实机揭雷——ISOLINUX/xorriso 全缺域链落 grub-mkrescue：normal.mod
+  # 缺失 rescue 态 + 零 UEFI 引导件）。探针单一事实源委托 iso-closure
+  # （全谱逐件判读，完整即幂等跳过，缺件即回填 xorriso+ISOLINUX+grub
+  # EFI 三件套+mtools+OVMF）。
+  bash "$HERE/iso-closure.sh" || { echo "ISO 工具链闭包复原失败"; exit 1; }
 fi
 
 # ---- [check] 环境预检 ----

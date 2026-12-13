@@ -13,6 +13,10 @@ SECTIONS {
 
     .boot : ALIGN(4096) {
         KEEP(*(.multiboot))
+        /* M67 双协议头：multiboot2 头随行（GRUB EFI multiboot2 命令承载
+         * ——UEFI x64 域；MB2 头须在映像前 32 KiB 内，.multiboot 之后
+         * 紧随即达）。BIOS 域 mboot.c32/QEMU -kernel 仍取 MB1 头。 */
+        KEEP(*(.multiboot2))
         KEEP(*(.boot.text))
         *(.boot.rodata)
     }

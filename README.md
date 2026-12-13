@@ -110,20 +110,25 @@ LUMINA_DISPLAY=none sh run-qemu.sh # 无显示环境
 
 ```bash
 cargo run -p xtask -- iso            # 构建 lumina-os-v0.52.0.iso
-cargo run -p xtask -- iso --boot-test # 构建 + QEMU -cdrom 引导实测
+cargo run -p xtask -- iso --boot-test # 构建 + QEMU 双固件引导实测（BIOS+UEFI）
 ```
 
-产物在 `lumina-build/artifacts/image/lumina-os-v0.52.0.iso`（约 6 MiB，
-CD/DVD 刻录 + USB dd 双引导形态——isohybrid MBR 随行）。ISO 内嵌
-multiboot1 内核 + module 四件（与 image 包同谱），引导器 = ISOLINUX
-`mboot.c32`（grub-mkrescue 形态自动回退）。引导链实测判据 = 串口
-`LUMINA-CENSUS` 首行显形（SeaBIOS→El Torito→mboot.c32→multiboot1 内核
-交接贯通；`logs/iso-boottest.log` 留串口全文）。
+产物在 `lumina-build/artifacts/image/lumina-os-v0.52.0.iso`（约 11 MiB，
+CD/DVD 刻录 + USB dd 双引导形态——BIOS + UEFI x64 双域：isohybrid MBR +
+GPT ESP 随行）。ISO 内嵌 multiboot1 裸映像 + multiboot2 内核 ELF +
+module 四件（与 image 包同谱），BIOS 引导器 = ISOLINUX `mboot.c32`，
+UEFI 引导器 = GRUB EFI `multiboot2`（`EFI/BOOT/BOOTX64.EFI` memdisk cfg
+内嵌 desktop 旗标）。`--boot-test` 判据三阶 = 串口 `LUMINA-CENSUS`（引导
+链贯通）+ `LUMINA-BOOTPERF`（桌面常驻域抵达）+ `LUMINA-DESKTOP-BEAT`×2
+（GUI 活体心跳）；性能/运行参数落 `logs/iso-bootperf-{bios,efi}.log`，
+串口全文落 `logs/iso-boottest-{bios,efi}.log`。
 
-ISO 工具链三级探测：xorriso→genisoimage/mkisofs→grub-mkrescue（系统
-PATH 与 `LUMINA_ISO_CLOSURE` 用户态闭包双域）。无 root 环境缺工具时
-`sh scripts/iso-closure.sh` 一次复原（apt 闭包下载 + dpkg 解包，与
-QEMU 闭包同谱）；`sh scripts/env-setup.sh` 的 iso 段自动回填。
+ISO 工具链 = xorriso 单一构建器（完整性闸 fail-visible——ISOLINUX 件闸 +
+EFI 模块闸 + mtools 闸，零静默回退）。系统 PATH 与 `LUMINA_ISO_CLOSURE`
+用户态闭包双域。无 root 环境缺工具时 `sh scripts/iso-closure.sh` 一次复原
+（apt 闭包下载 + dpkg 解包，与 QEMU 闭包同谱——BIOS+UEFI 全谱：xorriso +
+ISOLINUX + grub EFI 三件套 + mtools + OVMF）；`sh scripts/env-setup.sh`
+的 iso 段自动回填。
 
 ## 工程纪律（为什么可信）
 

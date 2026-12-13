@@ -52,6 +52,7 @@ mod klog;
 mod linux;
 mod mmap;
 mod multiboot1;
+mod multiboot2;
 mod pmwin;
 mod procs;
 mod selftest;
@@ -104,6 +105,10 @@ const SELFTEST_TOTAL: usize = 223;
 /// M60-SLIRPEXT 外部真会话承接引导旗标（multiboot1 cmdline 含
 /// "netecho" 置位——批跑收口域分流闸）。
 static NETECHO_BOOT: AtomicU64 = AtomicU64::new(0);
+/// M67 桌面常驻域引导旗标：cmdline 含 "desktop" → census 全绿后不退场，
+/// 进桌面常驻环（合成拍 + 心跳显形——ISO 引导默认口径；S8/回归域
+/// 零 cmdline 零扰动）。
+static DESKTOP_BOOT: AtomicU64 = AtomicU64::new(0);
 
 /// 内核堆后备区域：静态 4 MiB、4 KiB 对齐（段放置见 KERNEL_HEAP）。
 #[repr(align(4096))]
@@ -256,24 +261,44 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
     }
 
     // ---- 引导信息解析 ----
-    let summary = multiboot1::summarize(info);
+    // M67 双协议信息块分派位（MB1 = QEMU -kernel / mboot.c32 BIOS 域；
+    // MB2 = GRUB EFI UEFI 域——multiboot2.rs 同谱 API，EAX 魔数单事实源）。
+    let mb2 = crate::multiboot2::is_boot_magic(magic);
+    let summary = if mb2 {
+        crate::multiboot2::summarize(info)
+    } else {
+        multiboot1::summarize(info)
+    };
     let _ = writeln!(
         log,
         "mem: lower={}KiB upper={}KiB info-flags={:#x}",
         summary.lower_kib,
         summary.upper_kib,
-        multiboot1::info_flags(info)
+        if mb2 {
+            crate::multiboot2::info_flags(info)
+        } else {
+            multiboot1::info_flags(info)
+        }
     );
     // M60-SLIRPEXT 引导旗标域：cmdline 含 "netecho" → 批跑收口不退，
     // spawn tcp-echo 常驻服务（slirp 外部真会话承接面——bootrun4 实测
     // 轮专用引导口径；缺省批跑/回归零扰动）。
     {
         let mut cmdline = [0u8; 128];
-        let n = multiboot1::cmdline_bytes(info, &mut cmdline);
+        let n = if mb2 {
+            crate::multiboot2::cmdline_bytes(info, &mut cmdline)
+        } else {
+            multiboot1::cmdline_bytes(info, &mut cmdline)
+        };
         let has_flag = n >= 7 && cmdline[..n].windows(7).any(|w| w == b"netecho");
         if has_flag {
             NETECHO_BOOT.store(1, Ordering::Release);
             let _ = writeln!(log, "boot: netecho flag armed (cmdline {} bytes)", n);
+        }
+        // M67 桌面常驻域旗标（ISO 引导默认口径——grub/isolinux cfg 随行）。
+        if n >= 7 && cmdline[..n].windows(7).any(|w| w == b"desktop") {
+            DESKTOP_BOOT.store(1, Ordering::Release);
+            let _ = writeln!(log, "boot: desktop flag armed (cmdline {} bytes)", n);
         }
     }
     if let Some(r) = summary.largest_usable {
@@ -287,7 +312,11 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
 
     // ---- M3 物理面：完整 mmap → 帧分配器（保留内核足迹）----
     let mut usable_mb: Vec<multiboot1::Region> = Vec::new();
-    multiboot1::usable_regions(info, &mut usable_mb);
+    if mb2 {
+        crate::multiboot2::usable_regions(info, &mut usable_mb);
+    } else {
+        multiboot1::usable_regions(info, &mut usable_mb);
+    }
     let kernel_size = (core::ptr::addr_of!(kern_end) as usize) - 0x10_0000;
     let kernel_span_end = ((0x10_0000 + kernel_size) as u64).next_multiple_of(FRAME_SIZE);
     let info_page = (info as u64) & !0xFFF;
@@ -337,7 +366,14 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
     // QEMU `-initrd` 在 multiboot1 装载面即首 module（busybox 介质契约，
     // xtask S8 参数面注入）。拷贝经 phys::read_u64 步进（低 1 GiB 恒等
     // 映射域）；无 module 防御式降级（t82 路径探针 fail-visible 兑底）。
-    match multiboot1::module_span(info, 0) {
+    let module_span = |idx: u32| {
+        if mb2 {
+            crate::multiboot2::module_span(info, idx)
+        } else {
+            multiboot1::module_span(info, idx)
+        }
+    };
+    match module_span(0) {
         Some((start, end)) => {
             let mut media = Vec::with_capacity((end - start) as usize);
             let mut p = start;
@@ -376,7 +412,7 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
         (2u32, "ld-musl-x86_64.so.1", 2u8),
         (3u32, "DejaVuSansMono.ttf", 3u8),
     ] {
-        match multiboot1::module_span(info, idx) {
+        match module_span(idx) {
             Some((start, end)) => {
                 let mut media = Vec::with_capacity((end - start) as usize);
                 let mut p = start;
@@ -476,7 +512,8 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
     };
 
     // 1) 引导魔数与内存面
-    let t1 = magic == BOOT_MAGIC && summary.upper_kib > 0;
+    let t1 =
+        (magic == BOOT_MAGIC || crate::multiboot2::is_boot_magic(magic)) && summary.upper_kib > 0;
     report(&mut log, t1, "multiboot-magic+mem");
 
     // 2) BootInfo 结构不变式（用真实链接基址与映像大小）
@@ -14593,6 +14630,38 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
                         core::hint::spin_loop();
                     }
                 }
+                // ---- M67 桌面常驻域（cmdline desktop 旗标——ISO 引导默认口径）----
+                // census 全绿后让位常驻环：性能参数 + 运行参数双行自报 →
+                // 桌面拍心跳流（合成拍 500ms 节流——ISO 引导域 GUI 活体取证）。
+                if crate::DESKTOP_BOOT.load(Ordering::Acquire) == 1 {
+                    let _ = writeln!(log, "LUMINA-DESKTOP-ON mode=resident");
+                    let boot_ms = ostd::time::now_ms();
+                    let (kl_emit, kl_supp, kl_wrap) = crate::klog::stats();
+                    let gate = crate::pmwin::gate_verdict();
+                    // 性能参数面（内核自报——PIT 时基 ms + 引导资源总账）。
+                    let _ = writeln!(
+                        log,
+                        "LUMINA-BOOTPERF boot_ms={boot_ms} fb={}x{}x32 mem_upper={}KiB frames={} heap={} klog={kl_emit} compose_ticks={} waycomp={} pmwin_gate={}",
+                        crate::fb::WIDTH,
+                        crate::fb::HEIGHT,
+                        summary.upper_kib,
+                        fs.total,
+                        HEAP_SIZE,
+                        crate::fb::fb_compose_ticks(),
+                        if crate::waycomp::WLCOMP_BOUND.load(Ordering::Acquire) { "up" } else { "down" },
+                        if gate.is_some() { "windows" } else { "none" },
+                    );
+                    // 运行参数面（桌面拍零点快照——分辨率/窗数/klog 计账/AP）。
+                    let _ = writeln!(
+                        log,
+                        "LUMINA-RUNTIME res={}x{}x32 windows={} klog_emit={kl_emit} klog_supp={kl_supp} klog_wrap={kl_wrap} ap={}",
+                        crate::fb::WIDTH,
+                        crate::fb::HEIGHT,
+                        crate::pmwin::expected_for_verdict(gate),
+                        smp::online_ap_id(),
+                    );
+                    desktop_resident_loop(&mut log);
+                }
                 interrupts::disable();
                 kernel_exit(EXIT_SUCCESS);
             }
@@ -14614,6 +14683,29 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
         }
         interrupts::disable();
         kernel_exit(EXIT_FAILURE);
+    }
+}
+
+/// M67 桌面常驻域执行体：census 全绿 + desktop 旗标武装后让位常驻环——
+/// 每拍 fb_compose_tick 损伤仲裁随行（静息零写）+ LUMINA-DESKTOP-BEAT
+/// 心跳行串口取证（500ms 拍距；宿主 boot-test 到时强杀——BEAT 单调/
+/// 连续/零故障判定）。裸机同谱：常驻环永续，GUI 活体不退场。
+fn desktop_resident_loop(log: &mut DualLog) -> ! {
+    let mut beat: u64 = 0;
+    loop {
+        let _ = crate::fb::fb_compose_tick();
+        beat += 1;
+        let (emit, supp, wrap) = crate::klog::stats();
+        let _ = writeln!(
+            log,
+            "LUMINA-DESKTOP-BEAT n={beat} ms={} ticks={} klog={emit} supp={supp} wrap={wrap}",
+            ostd::time::now_ms(),
+            crate::fb::fb_compose_ticks()
+        );
+        let dl = ostd::time::now_ms() + 500;
+        while ostd::time::now_ms() < dl {
+            core::hint::spin_loop();
+        }
     }
 }
 

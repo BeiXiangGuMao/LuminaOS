@@ -43,6 +43,25 @@ global_asm! {
     ".long 0",                        // bss_end_addr：0 = 无需清零（页表自清、堆栈免初始化）
     ".long _start",                   // entry_addr：32 位入口（.multiboot 紧随其后）
 
+    // ---- multiboot2 头（M67 UEFI x64 域——GRUB EFI multiboot2 命令承载）----
+    // 揭雷翻账（M67 boot-test EFI 域首割）：GRUB EFI 的 multiboot1 命令
+    // 在 UEFI 域静默断链（-d int 取证：零异常、零 0x100000 域执行——
+    // GRUB 从未跳转入内核入口）。multiboot2 的 EFI 交接路径（ExitBootServices
+    // 由引导器收口 + 32 位保护模式入口）系 Xen/Linux 系验证过的标准通道。
+    // 双头共存域：MB2 头须在映像前 32 KiB（linker.ld .multiboot 之后紧随）；
+    // mboot.c32/QEMU -kernel 扫描域只取 MB1 头，零互扰。最小头 = 魔数
+    // 0xE85250D6 + arch i386 + 长度 + 校验和 + end tag（v0 无信息请求 tag
+    // ——mmap/cmdline/module 均由引导器默认集提供）。
+    ".section .multiboot2, \"a\", @progbits",
+    ".balign 8",
+    "mb2_header_start:",
+    ".long 0xE85250D6",               // 魔数
+    ".long 0",                        // arch：i386 保护模式
+    ".long mb2_header_end - mb2_header_start", // 头总长（含 end tag）
+    ".long -(0xE85250D6 + 0 + (mb2_header_end - mb2_header_start))", // 校验和 = -(魔数+arch+头长)
+    ".short 0", ".short 0", ".long 8", // end tag：type=0 flags=0 size=8
+    "mb2_header_end:",
+
     // ---- 栈底哨兵区 + 启动栈 + 页表：并入主 .bss（NOLOAD）----
     // 挂账⑦ 布局根治：序 = 哨兵区〔栈下行火线第一站〕→ boot 栈 256 KiB
     // （64→256：自检深链 + t87 级批次阈值余量 ×4）→ 页表三张（栈上方

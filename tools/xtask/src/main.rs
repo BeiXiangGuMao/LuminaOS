@@ -538,8 +538,17 @@ fn initrd_media() -> String {
     )
 }
 
-/// S8 实体；返回是否全部断言通过。
+/// S8 批跑域实体（smoke_inner_ex None 域委托——判据 exit 33 + 面板）。
 fn smoke_inner() -> bool {
+    smoke_inner_ex(None, None)
+}
+
+/// S8/ISO 引导实测统一实体（M67 boot 源参数化）：`iso_boot = None` =
+/// S8 `-kernel`/`-initrd` 批跑域（判据 exit 33 + required 面板）；
+/// `Some(iso)` = ISO `-cdrom` 引导实测域（S8 拓扑全复刻 + 判据三阶
+/// census/BOOTPERF/BEAT×2——桌面常驻域抵达即收，QEMU 杀进程零孤儿）；
+/// `fw` = UEFI 域固件注入（OVMF 单件 -bios / 配对 pflash）。
+fn smoke_inner_ex(iso_boot: Option<&str>, fw: Option<&BootDomain>) -> bool {
     // 0) swap 盘就位（M7-B 自检 27 的 ATA PIO 探测/读写对象；每次重建）
     let swap = swap_img();
     let disk = disk_img();
@@ -643,65 +652,84 @@ fn smoke_inner() -> bool {
     let ahci_trace = std::env::var("LUMINA_S8_AHCITRACE").as_deref() == Ok("1");
     let seabios = qemu_bios_seabios();
     let qbios = qemu_bios_data();
-    let mut qemu_args: Vec<String> = vec![
-        "-L",
-        seabios.as_str(),
-        "-L",
-        qbios.as_str(),
-        "-kernel",
-        kbin.as_str(),
-        "-initrd",
-        initrd.as_str(),
-        "-drive",
-        disk_drive.as_str(),
-        "-drive",
-        swap_drive.as_str(),
-        "-device",
-        "ich9-ahci,id=ahci0",
-        "-drive",
-        sata_drive.as_str(),
-        "-device",
-        sata_dev,
-        // M61-AHCI2P：第二盘（AHCI 端口 1——加法不扰既有车道）。
-        "-drive",
-        &sata2_drive,
-        "-device",
-        sata2_dev,
-        "-m",
-        "256M",
-        "-cpu",
-        "qemu64,+tsc-deadline", // M43-TSC39 笔㊹：TSC-Deadline 特性位（CPUID.01H:ECX bit24）
-        "-smp",
-        "2",
-        "-display",
-        "none",
-        "-no-reboot",
-        "-serial",
-        "stdio",
-        "-device",
-        "isa-debug-exit,iobase=0xf4,iosize=0x04",
-        // M24-⓪ 对账：网络面自检（t68-t71）需 virtio-net-pci 在场，
-        // 参数与 demo_m23b_driver.py 批跑面对齐；缺设备时 net 三项恒
-        // FAIL，ci 门禁面失真（本先例 71/71 全绿后才可提交）。
-        "-device",
-        "virtio-net-pci,netdev=n0,disable-legacy=on",
-        "-netdev",
-        "user,id=n0",
-        // M51-NIC76 笔87：真实 NIC 驱动面自检（t165）需 e1000 在场——
-        // Intel 82540EM 真硬件件（第二 netdev 独立 slirp 网段），
-        // mac=52:54:00:ab:cd:e1 定值金值锚（E1K_MAC_GOLD 同源）。
-        "-device",
-        "e1000,netdev=n1,mac=52:54:00:ab:cd:e1",
-        "-netdev",
-        "user,id=n1",
-        // M55-XHCIRE97 笔102：xHCI 电气域真车道设备（nec-usb-xhci 主控
-        // + usb-kbd 挂根口 1——t178/t179 真件字节流击发域；参数面增
-        // 量，既有 IDE/SATA/网卡域零扰）。QMP socket：宿主侧注入臂
-        // （input-send-event 'a' 按下/释放——真件报告字节源）。
-    ]
-    .into_iter()
-    .map(String::from)
-    .collect();
+    let mut qemu_args: Vec<String> = vec![("-L", seabios.as_str()), ("-L", qbios.as_str())]
+        .into_iter()
+        .flat_map(|(a, b)| [a.to_string(), b.to_string()])
+        .collect();
+    // M67 boot 源参数化：S8 批跑域 = -kernel/-initrd；ISO 引导实测域 =
+    // -cdrom/-boot d（S8 拓扑全复刻——223 件自检拓扑依赖域同谱）。
+    match iso_boot {
+        Some(iso) => {
+            // M67 翻账：`-cdrom` 速记形态 = if=ide,index=2 域——与 S8 swap
+            // 盘 index=2 冲突（QEMU exit=1「drive with bus=1 unit=0 exists」
+            // 首割揭雷）；显式 drive 域改挂 index=0（主通道主盘——S8 拓扑
+            // 空槽）+ -boot d 首光驱引导。
+            qemu_args.push("-drive".into());
+            qemu_args.push(format!(
+                "file={iso},format=raw,if=ide,index=0,media=cdrom,readonly=on"
+            ));
+            qemu_args.push("-boot".into());
+            qemu_args.push("d".into());
+        }
+        None => {
+            qemu_args.push("-kernel".into());
+            qemu_args.push(kbin.clone());
+            qemu_args.push("-initrd".into());
+            qemu_args.push(initrd.clone());
+        }
+    }
+    qemu_args.extend(
+        [
+            "-drive",
+            disk_drive.as_str(),
+            "-drive",
+            swap_drive.as_str(),
+            "-device",
+            "ich9-ahci,id=ahci0",
+            "-drive",
+            sata_drive.as_str(),
+            "-device",
+            sata_dev,
+            // M61-AHCI2P：第二盘（AHCI 端口 1——加法不扰既有车道）。
+            "-drive",
+            &sata2_drive,
+            "-device",
+            sata2_dev,
+            "-m",
+            "256M",
+            "-cpu",
+            "qemu64,+tsc-deadline", // M43-TSC39 笔㊹：TSC-Deadline 特性位（CPUID.01H:ECX bit24）
+            "-smp",
+            "2",
+            "-display",
+            "none",
+            "-no-reboot",
+            "-serial",
+            "stdio",
+            "-device",
+            "isa-debug-exit,iobase=0xf4,iosize=0x04",
+            // M24-⓪ 对账：网络面自检（t68-t71）需 virtio-net-pci 在场，
+            // 参数与 demo_m23b_driver.py 批跑面对齐；缺设备时 net 三项恒
+            // FAIL，ci 门禁面失真（本先例 71/71 全绿后才可提交）。
+            "-device",
+            "virtio-net-pci,netdev=n0,disable-legacy=on",
+            "-netdev",
+            "user,id=n0",
+            // M51-NIC76 笔87：真实 NIC 驱动面自检（t165）需 e1000 在场——
+            // Intel 82540EM 真硬件件（第二 netdev 独立 slirp 网段），
+            // mac=52:54:00:ab:cd:e1 定值金值锚（E1K_MAC_GOLD 同源）。
+            "-device",
+            "e1000,netdev=n1,mac=52:54:00:ab:cd:e1",
+            "-netdev",
+            "user,id=n1",
+            // M55-XHCIRE97 笔102：xHCI 电气域真车道设备（nec-usb-xhci 主控
+            // + usb-kbd 挂根口 1——t178/t179 真件字节流击发域；参数面增
+            // 量，既有 IDE/SATA/网卡域零扰）。QMP socket：宿主侧注入臂
+            // （input-send-event 'a' 按下/释放——真件报告字节源）。
+        ]
+        .into_iter()
+        .map(String::from),
+    );
     // M55-XHIDEV98 参数面补全（回收事故揭雷实录——半成品提交 44e301d
     // 缺参数域：注释在案而设备缺席，T178-SCAN hits=0 → SELFTEST 175/179
     // FAIL）：xHCI 真车道三件——主控 / 器件 / QMP 注入 socket
@@ -781,6 +809,23 @@ fn smoke_inner() -> bool {
         qemu_args.push(format!("filter-dump,id=pcapf1,netdev=n1,file={path}"));
         println!("[S8-smoke] n1 pcap 滤波捕获在案：{path}");
     }
+    // M67 UEFI 域固件注入（OVMF——单件 -bios / 配对 pflash，VARS 可写
+    // 副本落构建区随行；BIOS 域 SeaBIOS 缺省零注入）。
+    if iso_boot.is_some() {
+        if let Some(BootDomain::Efi { code, vars }) = fw {
+            if let Some(vt) = vars {
+                let vars_copy = format!("{}/ovmf-vars-efi.fd", build_root());
+                let _ = std::fs::copy(vt, &vars_copy);
+                qemu_args.push("-drive".into());
+                qemu_args.push(format!("if=pflash,format=raw,readonly=on,file={code}"));
+                qemu_args.push("-drive".into());
+                qemu_args.push(format!("if=pflash,format=raw,file={vars_copy}"));
+            } else {
+                qemu_args.push("-bios".into());
+                qemu_args.push(code.clone());
+            }
+        }
+    }
     let mut child = match Command::new(qemu_bin())
         .args(&qemu_args)
         .env("LD_LIBRARY_PATH", qemu_lib())
@@ -846,6 +891,12 @@ fn smoke_inner() -> bool {
     // M62-MOUSEEP1 注入臂 C/C2 旗：T211-ARM/ARM2 显形 → rel/btn 注入。
     let mut qmp_inject_c = false;
     let mut qmp_inject_c2 = false;
+    // M67 ISO 引导实测域判据三阶跟踪（census 首行 + BOOTPERF + BEAT×2
+    // ——宿主墙钟相位首见戳；S8 域零消费零扰动）。
+    let iso_mode = iso_boot.is_some();
+    let iso_t0 = Instant::now();
+    let mut bootperf_ms: Option<u128> = None;
+    let mut beats = 0usize;
 
     loop {
         match stdout.read(&mut buf) {
@@ -877,6 +928,30 @@ fn smoke_inner() -> bool {
             qmp_inject_c2 = true;
             eprintln!("[S8-smoke] QMP 注入臂 C2 出发：T211-ARM2 显形 → usb-mouse 左键释放");
             spawn_qmp_injector_c2();
+        }
+        // M67 ISO 引导实测域判据：BOOTPERF（桌面常驻域抵达）+ BEAT×2
+        // （GUI 活体心跳）即收——看门狗收旗 + 杀 QEMU + 跳出（desktop
+        // 常驻域不退场，等满窗必超时；成功域到点即杀零孤儿）。
+        if iso_mode {
+            if bootperf_ms.is_none() && find(all.as_slice(), b"LUMINA-BOOTPERF").is_some() {
+                bootperf_ms = Some(iso_t0.elapsed().as_millis());
+                eprintln!(
+                    "[iso] BOOTPERF 显形（{} ms）——桌面常驻域抵达（desktop 旗标车道贯通）",
+                    iso_t0.elapsed().as_millis()
+                );
+            }
+            let m = b"LUMINA-DESKTOP-BEAT";
+            beats = if all.len() > m.len() {
+                all.windows(m.len()).filter(|w| *w == m).count()
+            } else {
+                0
+            };
+            if bootperf_ms.is_some() && beats >= 2 {
+                done.store(true, std::sync::atomic::Ordering::Relaxed);
+                let _ = child.kill();
+                let _ = child.wait();
+                break;
+            }
         }
         if !sent && find(all.as_slice(), b"LUMINA-HOSTLINK-READY").is_some() {
             if stdin
@@ -948,6 +1023,117 @@ fn smoke_inner() -> bool {
         format!("{}/logs/boot-smoke.log", build_root()),
         log_text.as_bytes(),
     );
+    if iso_mode {
+        // M67 ISO 引导实测域判读：串口全文落 iso-boottest-{tag}.log +
+        // 性能/运行参数解析落 iso-bootperf-{tag}.log（相位宿主墙钟 +
+        // 内核自报 BOOTPERF/RUNTIME 行 + 末 census 行对账）。
+        let tag = match fw {
+            Some(BootDomain::Efi { .. }) => "efi",
+            _ => "bios",
+        };
+        let iso_text = String::from_utf8_lossy(&all).into_owned();
+        let serial_path = format!("{}/logs/iso-boottest-{tag}.log", build_root());
+        let _ = std::fs::write(&serial_path, iso_text.as_bytes());
+        let perf_line = iso_text
+            .lines()
+            .find(|l| l.contains("LUMINA-BOOTPERF"))
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let runtime_line = iso_text
+            .lines()
+            .find(|l| l.contains("LUMINA-RUNTIME"))
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let census_line = iso_text
+            .lines()
+            .rev()
+            .find(|l| l.contains("LUMINA-CENSUS"))
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let census_seen = iso_text.contains("LUMINA-CENSUS");
+        let ok = bootperf_ms.is_some() && beats >= 2;
+        let perf_path = format!("{}/logs/iso-bootperf-{tag}.log", build_root());
+        let mut doc = format!(
+            "=== ISO boot perf（域 {}）@ epoch-{} ===
+",
+            if tag == "efi" {
+                "OVMF-UEFI"
+            } else {
+                "SeaBIOS-BIOS"
+            },
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0)
+        );
+        doc.push_str(&format!(
+            "iso={} qemu={}
+",
+            iso_boot.unwrap_or(""),
+            qemu_bin()
+        ));
+        doc.push_str(&format!(
+            "[phases] bootperf={}ms beats={beats}
+",
+            bootperf_ms
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| "缺位".into())
+        ));
+        doc.push_str(&format!(
+            "[boot]    {}
+",
+            if perf_line.is_empty() {
+                "缺位（BOOTPERF 未显形）"
+            } else {
+                perf_line.as_str()
+            }
+        ));
+        doc.push_str(&format!(
+            "[runtime] {}
+",
+            if runtime_line.is_empty() {
+                "缺位（RUNTIME 未显形）"
+            } else {
+                runtime_line.as_str()
+            }
+        ));
+        doc.push_str(&format!(
+            "[census]  {census_line}
+"
+        ));
+        doc.push_str(&format!(
+            "[verdict] {} boot-chain={} desktop-domain={} gui-live={}
+",
+            if ok { "PASS" } else { "FAIL" },
+            census_seen,
+            bootperf_ms.is_some(),
+            beats >= 2
+        ));
+        doc.push_str(&format!(
+            "[serial]  全文 {serial_path}（{} bytes）
+",
+            all.len()
+        ));
+        let _ = std::fs::write(&perf_path, doc);
+        if ok {
+            println!(
+                "[iso] boot-test PASS：census 显形 → BOOTPERF {}ms → beat×{beats}（GUI 活体）——引导链贯通 + 桌面常驻域抵达",
+                bootperf_ms.map(|v| v.to_string()).unwrap_or_else(|| "?".into())
+            );
+            println!("[iso] 性能/运行参数：{perf_path}");
+            println!("[iso] 串口全文：{serial_path}");
+        } else {
+            eprintln!(
+                "[FAIL] iso：boot-test 判据三阶未达（census={} bootperf={} beat×{beats}，QEMU exit={code}），串口全文 {serial_path}，性能参数 {perf_path}",
+                if census_seen { "显形" } else { "缺位" },
+                if bootperf_ms.is_some() { "显形" } else { "缺位" }
+            );
+        }
+        return ok;
+    }
     if code != 33 {
         eprintln!("[FAIL] S8-smoke：QEMU 退出码 {code} ≠ 33，内核未完成自检退出");
         // M59 三线批 DX 收口：失败串口全文转储（崩点定位零复跑——
@@ -3417,142 +3603,306 @@ fn first_existing(paths: &[String]) -> Option<String> {
         .cloned()
 }
 
-/// ISO boot-test 执行体（--boot-test）：QEMU -cdrom 无头引导——SeaBIOS →
-/// El Torito → 引导器 → multiboot1 内核交接实证。判据 = 串口域
-/// `LUMINA-CENSUS` 首行显形（census 流启动即引导链贯通；非全谱绿——
-/// ISO 引导域设备拓扑独立于 S8 全量冒烟，如实标注不宣称）。串口全文
-/// 落 logs/iso-boottest.log；超时/早退 fail-visible（看门狗杀进程零孤儿）。
-fn iso_boot_test(iso_path: &str) -> bool {
-    let deadline_secs: u64 = std::env::var("LUMINA_ISO_BOOTTEST_SECS")
-        .ok()
-        .and_then(|v| v.trim().parse().ok())
-        .unwrap_or(240);
+/// boot-test 域（M67 双固件——SeaBIOS BIOS / OVMF UEFI 双域引导实测；
+/// 域标签判读域归 smoke_inner_ex ISO 分支——tag 串行随 log 命名）。
+enum BootDomain {
+    Bios,
+    Efi { code: String, vars: Option<String> },
+}
+
+/// OVMF 固件发现（闭包 + 系统双域——单件 OVMF.fd 优先，CODE/CODE_4M+VARS
+/// 配对次之；VARS 落构建区可写副本随行）。缺位返回 None（boot-test EFI 域
+/// 显式 warn 跳过——非静默，闭包回填提示随行）。
+fn ovmf_firmware(clos: &str) -> Option<BootDomain> {
+    let single = first_existing(&[
+        format!("{clos}/usr/OVMF/OVMF.fd"),
+        "/usr/OVMF/OVMF.fd".to_string(),
+        format!("{clos}/usr/share/OVMF/OVMF.fd"),
+        "/usr/share/OVMF/OVMF.fd".to_string(),
+        format!("{clos}/usr/share/ovmf/OVMF.fd"),
+        "/usr/share/ovmf/OVMF.fd".to_string(),
+    ]);
+    if let Some(fd) = single {
+        return Some(BootDomain::Efi {
+            code: fd,
+            vars: None,
+        });
+    }
+    for base in [
+        format!("{clos}/usr/OVMF"),
+        "/usr/OVMF".to_string(),
+        format!("{clos}/usr/share/OVMF"),
+        "/usr/share/OVMF".to_string(),
+        format!("{clos}/usr/share/ovmf"),
+        "/usr/share/ovmf".to_string(),
+    ] {
+        for (c, v) in [
+            ("OVMF_CODE_4M.fd", "OVMF_VARS_4M.fd"),
+            ("OVMF_CODE.fd", "OVMF_VARS.fd"),
+        ] {
+            let code = format!("{base}/{c}");
+            let vars = format!("{base}/{v}");
+            if std::path::Path::new(&code).is_file() && std::path::Path::new(&vars).is_file() {
+                return Some(BootDomain::Efi {
+                    code,
+                    vars: Some(vars),
+                });
+            }
+        }
+    }
+    None
+}
+
+/// ustar 头拼装（grub memdisk 载荷——tar 模块消费域；512 B 扇区序，
+/// xtask 零依赖域手写 ustar：头 512 B + 数据 512 B 对齐 + 双零块收尾）。
+fn ustar_append(out: &mut Vec<u8>, path: &str, data: &[u8]) {
+    let mut h = [0u8; 512];
+    let name = path.as_bytes();
+    let n = name.len().min(100);
+    h[..n].copy_from_slice(&name[..n]);
+    h[100..108].copy_from_slice(b"0000644\0");
+    h[108..116].copy_from_slice(b"0000000\0");
+    h[116..124].copy_from_slice(b"0000000\0");
+    let size = format!("{:011o}\0", data.len());
+    h[124..136].copy_from_slice(size.as_bytes());
+    h[136..148].copy_from_slice(b"00000000000\0");
+    h[148..156].copy_from_slice(b"        "); // chksum 占位（空格域）
+    h[156] = b'0'; // typeflag：普通文件
+    h[257..263].copy_from_slice(b"ustar\0");
+    h[263..265].copy_from_slice(b"00");
+    let sum: u32 = h.iter().map(|&b| b as u32).sum();
+    let chk = format!("{:06o}\0 ", sum);
+    h[148..156].copy_from_slice(chk.as_bytes());
+    out.extend_from_slice(&h);
+    out.extend_from_slice(data);
+    let pad = (512 - data.len() % 512) % 512;
+    out.resize(out.len() + pad, 0);
+    out.extend_from_slice(&[0u8; 1024]); // 终止双零块
+}
+
+/// EFI 引导件装配套件（M67——grub-mkimage x86_64-efi + mtools FAT 双件，
+/// 系统 PATH + 用户态闭包双面探测；内嵌模块完整性闸逐件 fail-visible）。
+struct EfiKit {
+    grub_mkimage: String,
+    mods_dir: String,
+    mformat: String,
+    mmd: String,
+    mcopy: String,
+    clos_prefix: bool,
+    clos_lib: String,
+}
+
+/// BOOTX64.EFI 内嵌模块清单（memdisk cfg 域全需求——normal 解析 cfg +
+/// multiboot 装载内核 + iso9660/fat/search 文件域 + terminal/serial 诊断域
+/// 〔terminal_input/terminal_output 命令由 terminal.mod 承载、configfile
+/// 命令由 configfile.mod 承载——.mod 真名域，首割揭雷翻账〕；缺一件即
+/// grub-mkimage 链失效——完整性闸逐件判读）。
+const EFI_MODULES: &[&str] = &[
+    "memdisk",
+    "tar",
+    "iso9660",
+    "multiboot",
+    "multiboot2",
+    "search",
+    "search_label",
+    "search_fs_file",
+    "part_gpt",
+    "part_msdos",
+    "fat",
+    "gzio",
+    "all_video",
+    "serial",
+    "terminal",
+    "echo",
+    "ls",
+    "sleep",
+    "reboot",
+    "halt",
+    "boot",
+    "normal",
+    "configfile",
+];
+
+fn efi_kit(clos: &str) -> Option<EfiKit> {
+    let (grub_mkimage, in_clos) = if let Some(p) = which("grub-mkimage") {
+        (p, false)
+    } else {
+        let p = format!("{clos}/usr/bin/grub-mkimage");
+        if std::path::Path::new(&p).is_file() {
+            (p, true)
+        } else {
+            return None;
+        }
+    };
+    let mods_dir = first_existing(&[
+        format!("{clos}/usr/lib/grub/x86_64-efi"),
+        "/usr/lib/grub/x86_64-efi".to_string(),
+    ])?;
+    // 完整性闸：内嵌模块清单逐件在位（缺件清单 fail-visible——非静默）。
+    let missing: Vec<&str> = EFI_MODULES
+        .iter()
+        .filter(|m| {
+            !std::path::Path::new(&mods_dir)
+                .join(format!("{m}.mod"))
+                .is_file()
+        })
+        .copied()
+        .collect();
+    if !missing.is_empty() {
+        eprintln!(
+            "[iso] EFI 模块完整性闸未过——缺件：{}（mods {}）\n  修复提示：sh scripts/iso-closure.sh（闭包回填 grub-efi-amd64-bin 全谱）",
+            missing.join(" "),
+            mods_dir
+        );
+        return None;
+    }
+    let mformat = which("mformat").or_else(|| {
+        let p = format!("{clos}/usr/bin/mformat");
+        if std::path::Path::new(&p).is_file() {
+            Some(p)
+        } else {
+            None
+        }
+    })?;
+    let mmd = which("mmd").or_else(|| {
+        let p = format!("{clos}/usr/bin/mmd");
+        if std::path::Path::new(&p).is_file() {
+            Some(p)
+        } else {
+            None
+        }
+    })?;
+    let mcopy = which("mcopy").or_else(|| {
+        let p = format!("{clos}/usr/bin/mcopy");
+        if std::path::Path::new(&p).is_file() {
+            Some(p)
+        } else {
+            None
+        }
+    })?;
+    // 闭包域库路径随行（grub-mkimage 链 libdevmapper——闭包域 LD_LIBRARY_PATH
+    // 缺位即链断，iso-build 首割揭雷翻账）。
+    let clos_lib = if in_clos {
+        format!("{clos}/usr/lib/x86_64-linux-gnu:{clos}/lib/x86_64-linux-gnu")
+    } else {
+        String::new()
+    };
+    Some(EfiKit {
+        grub_mkimage,
+        mods_dir,
+        mformat,
+        mmd,
+        mcopy,
+        clos_prefix: in_clos,
+        clos_lib,
+    })
+}
+
+/// BOOTX64.EFI 构建体：grub-mkimage -O x86_64-efi + memdisk cfg 内嵌
+/// （ustar 手写零依赖域）。cfg = desktop 旗标随行（M67 桌面常驻域——
+/// multiboot 内核 + module 四件 = ISOLINUX 同谱序）+ serial 诊断域。
+fn build_bootx64(kit: &EfiKit, workdir: &str, out_efi: &str, grub_cfg: &str) -> bool {
+    let mut tar_buf = Vec::new();
+    ustar_append(&mut tar_buf, "boot/grub/grub.cfg", grub_cfg.as_bytes());
+    let memdisk = format!("{workdir}/memdisk-grub.tar");
+    if std::fs::write(&memdisk, &tar_buf).is_err() {
+        eprintln!("[FAIL] iso：memdisk tar 写盘失败：{memdisk}");
+        return false;
+    }
+    let mut cmd = Command::new(&kit.grub_mkimage);
+    if kit.clos_prefix {
+        let clos_bin = std::path::Path::new(&kit.grub_mkimage)
+            .parent()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+        let path_pre = format!("{clos_bin}:{}", std::env::var("PATH").unwrap_or_default());
+        cmd.env("PATH", path_pre);
+        if !kit.clos_lib.is_empty() {
+            cmd.env("LD_LIBRARY_PATH", &kit.clos_lib);
+        }
+    }
+    cmd.args([
+        "-O",
+        "x86_64-efi",
+        "-d",
+        kit.mods_dir.as_str(),
+        "-o",
+        out_efi,
+        "-p",
+        "(memdisk)/boot/grub",
+        "-m",
+        memdisk.as_str(),
+    ]);
+    cmd.args(EFI_MODULES.iter().copied());
+    run_logged_cmd("iso-build", &mut cmd) == Some(0)
+        && std::path::Path::new(out_efi)
+            .metadata()
+            .map(|m| m.len() > 0)
+            .unwrap_or(false)
+}
+
+/// efiboot.img 构建体：FAT ESP 镜像（El Torito EFI 入口 + GPT/ESP USB 域
+/// 承载——mtools mformat/mmd/mcopy 用户态域，4 MiB 容量预算）。
+fn build_efiboot_img(kit: &EfiKit, bootx64: &str, out_img: &str) -> bool {
+    let _ = std::fs::remove_file(out_img);
+    if std::fs::write(out_img, vec![0u8; 4 * 1024 * 1024]).is_err() {
+        eprintln!("[FAIL] iso：efiboot.img 写盘失败：{out_img}");
+        return false;
+    }
+    let mut fmt = Command::new(&kit.mformat);
+    fmt.args(["-i", out_img, "::"]);
+    if run_logged_cmd("iso-build", &mut fmt) != Some(0) {
+        return false;
+    }
+    for dir in ["::/EFI", "::/EFI/BOOT"] {
+        let mut mmd = Command::new(&kit.mmd);
+        mmd.args(["-i", out_img, dir]);
+        if run_logged_cmd("iso-build", &mut mmd) != Some(0) {
+            return false;
+        }
+    }
+    let mut cp = Command::new(&kit.mcopy);
+    cp.args(["-i", out_img, bootx64, "::/EFI/BOOT/BOOTX64.EFI"]);
+    run_logged_cmd("iso-build", &mut cp) == Some(0)
+}
+
+/// ISO boot-test 执行体（--boot-test，M67 双固件双域）：QEMU -cdrom 无头
+/// 引导实测——BIOS（SeaBIOS→El Torito→ISOLINUX→mboot.c32→multiboot1）/
+/// UEFI（OVMF→El Torito EFI→GRUB EFI memdisk→multiboot1）双域交接实证。
+/// M67 升格 **S8 同谱全复刻**执行体：设备拓扑（IDE 双盘 + AHCI 双盘 +
+/// virtio-net + e1000 + xHCI 集线器级联 + usb-mouse）+ QMP 注入臂四拍 +
+/// TLV hostlink 车道全谱同域——223 件自检拓扑依赖域（首割揭雷：子集拓扑
+/// 域 SMP/net/盘族全灭 + 自检卡死，三阶判据永不达）。判据三阶 =
+/// LUMINA-CENSUS（引导链贯通）、LUMINA-BOOTPERF（桌面域抵达）、
+/// LUMINA-DESKTOP-BEAT ×2（GUI 活体心跳）。性能/运行参数落
+/// logs/iso-bootperf-{bios,efi}.log；串口全文落 logs/iso-boottest-{bios,efi}.log。
+fn iso_boot_test(iso_path: &str, domain: &BootDomain) -> bool {
     let qemu = qemu_bin();
     if !std::path::Path::new(&qemu).is_file() {
         eprintln!("[FAIL] iso：QEMU 闭包缺位：{qemu}（sh scripts/env-setup.sh 或 scripts/rebuild-qemu-user.sh 复原）");
         return false;
     }
-    let mut cmd = Command::new(&qemu);
-    cmd.env("LD_LIBRARY_PATH", qemu_lib())
-        .args([
-            "-L",
-            qemu_bios_seabios().as_str(),
-            "-L",
-            qemu_bios_data().as_str(),
-            "-cdrom",
-            iso_path,
-            "-boot",
-            "d",
-            "-m",
-            "256M",
-            "-display",
-            "none",
-            "-no-reboot",
-            "-serial",
-            "stdio",
-            "-device",
-            "isa-debug-exit,iobase=0xf4,iosize=0x04",
-        ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .stdin(Stdio::null()); // 串口输入域隔离——ISOLINUX boot: 提示符零宿主杂音
-    let Ok(mut child) = cmd.spawn() else {
-        eprintln!("[FAIL] iso：QEMU spawn 失败：{qemu}");
-        return false;
-    };
-    let buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
-    let mut readers = Vec::new();
-    let stdout_pipe = child.stdout.take();
-    let stderr_pipe = child.stderr.take();
-    for mut pipe in [
-        stdout_pipe.map(|p| Box::new(p) as Box<dyn std::io::Read + Send>),
-        stderr_pipe.map(|p| Box::new(p) as Box<dyn std::io::Read + Send>),
-    ] {
-        let buf2 = std::sync::Arc::clone(&buf);
-        // 两路管道分别接管（stdout = 串口域；stderr = QEMU 诊断域）。
-        readers.push(std::thread::spawn(move || {
-            if let Some(p) = &mut pipe {
-                let mut chunk = [0u8; 4096];
-                while let Ok(n) = std::io::Read::read(p, &mut chunk) {
-                    if n == 0 {
-                        break;
-                    }
-                    if let Ok(mut b) = buf2.lock() {
-                        b.extend_from_slice(&chunk[..n]);
-                    }
-                }
-            }
-        }));
-    }
-    let t0 = Instant::now();
-    let deadline = std::time::Duration::from_secs(deadline_secs);
-    let marker = b"LUMINA-CENSUS";
-    let mut hit = false;
-    let mut early_exit = false;
-    while t0.elapsed() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(250));
-        if let Ok(b) = buf.lock() {
-            if find(b.as_slice(), marker).is_some() {
-                hit = true;
-            }
-        }
-        if hit {
-            break;
-        }
-        if let Ok(Some(_)) = child.try_wait() {
-            // QEMU 早退（引导失败 / 内核自检退出）——缓冲尾扫一拍再判。
-            std::thread::sleep(std::time::Duration::from_millis(500));
-            if let Ok(b) = buf.lock() {
-                hit = find(b.as_slice(), marker).is_some();
-            }
-            early_exit = !hit;
-            break;
-        }
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-    for r in readers {
-        let _ = r.join();
-    }
-    let text = buf.lock().map(|b| b.clone()).unwrap_or_default();
-    let log_path = log_file("iso-boottest");
-    if std::fs::write(&log_path, &text).is_err() {
-        eprintln!("[FAIL] iso：串口转储写盘失败：{}", log_path.display());
-    }
-    if hit {
-        println!(
-            "[iso] boot-test PASS：LUMINA-CENSUS 显形（{} ms）——SeaBIOS→El Torito→multiboot1 内核交接贯通",
-            t0.elapsed().as_millis()
-        );
-        println!("[iso] 串口全文：{}", log_path.display());
-        true
-    } else {
-        eprintln!(
-            "[FAIL] iso：boot-test {}（{} ms）——census 判据窗耗尽{}，串口全文 {}",
-            if early_exit { "QEMU 早退" } else { "超时" },
-            t0.elapsed().as_millis(),
-            if early_exit {
-                "（早退域：引导器/内核交接断链候选）"
-            } else {
-                "（可用 LUMINA_ISO_BOOTTEST_SECS 扩窗——TCG 慢速域）"
-            },
-            log_path.display()
-        );
-        false
-    }
+    // S8 同谱全复刻执行体（统一 harness——smoke_inner_ex ISO 域）。
+    smoke_inner_ex(Some(iso_path), Some(domain))
 }
 
-/// M66 开工批（ISO 镜像批次，承用户令「增加升级打包 ISO 镜像文件」）：
+/// M67 开工批（ISO 双固件批次，承用户令「修复并完善支持，增加鲁棒性，
+/// iso 能完美启动 GUI 并记录启动的性能参数和运行参数并写入 log」）：
 /// `xtask iso` 执行体——multiboot1 内核 ISO9660/El Torito 可引导光盘镜像
-/// 打包。构建链：内核 ELF（缺位 S7 同谱补跑）→ objcopy 裸映像 → ISO
-/// staging（boot/lumina-kernel.bin + multiboot module 四件 + 引导器域
-/// 〔ISOLINUX mboot.c32 形态 / GRUB multiboot 形态——内核 module cmdline
-/// 零消费（v0 单介质契约），module 序 = QEMU -initrd 逗号序同谱〕）→
-/// ISO 构建器三级探测链（xorriso -as mkisofs → genisoimage/mkisofs →
-/// grub-mkrescue——系统 PATH 与 LUMINA_ISO_CLOSURE 用户态闭包双域；
-/// isohdpfx 在位即随行 -isohybrid-mbr USB 引导形态）→ lumina-os-v{ver}.iso
-/// 产物 + .sha256 清单。--boot-test：QEMU -cdrom 引导实测（LUMINA-CENSUS
-/// 首行显形判据——交接实证非全谱绿，如实标注）。
+/// 打包（BIOS + UEFI x64 双引导形态）。构建链：内核 ELF（缺位 S7 同谱
+/// 补跑）→ objcopy 裸映像 → ISO staging（boot/lumina-kernel.bin +
+/// multiboot module 四件 + ISOLINUX BIOS 域 + GRUB EFI UEFI 域
+/// 〔BOOTX64.EFI grub-mkimage memdisk cfg 内嵌 desktop 旗标 +
+/// efiboot.img FAT ESP——mtools 用户态域〕）→ xorriso -as mkisofs
+/// 单一构建器（BIOS El Torito + EFI El Torito 双入口 + isohybrid-mbr/
+/// -gpt-bapdat USB BIOS+UEFI 双引导形态——genisoimage/mkisofs 与
+/// grub-mkrescue 两级静默回退退役：实机揭雷 grub-mkrescue BIOS 形态
+/// 依赖宿主 grub 模块完整度〔normal.mod 缺失 → rescue 态〕+ EFI 件
+/// 缺位零 UEFI 引导件〔「No bootfile found for UEFI!」实录〕）→
+/// lumina-os-v{ver}.iso 产物 + .sha256 清单。--boot-test：QEMU -cdrom
+/// 双固件引导实测（SeaBIOS BIOS / OVMF UEFI 双域——判据三阶
+/// census、BOOTPERF、DESKTOP-BEAT×2 GUI 活体）+ 性能/运行参数落
+/// iso-bootperf-{bios,efi}.log。
 fn run_iso(boot_test: bool) -> bool {
     let t0 = Instant::now();
     println!("Lumina OS xtask iso —— 可引导 ISO 镜像一键打包");
@@ -3639,58 +3989,44 @@ fn run_iso(boot_test: bool) -> bool {
         (String::new(), false)
     };
     let xorriso_ok = !xorriso_path.0.is_empty();
-    let genisoimage = which("genisoimage").or_else(|| which("mkisofs"));
-    let grub_mkrescue = which("grub-mkrescue");
-    // 判读序：xorriso+ISOLINUX → genisoimage/mkisofs+ISOLINUX → grub-mkrescue
-    // （grub-mkrescue 底层仍需 xorriso——xorriso 缺位域不可用）。
-    enum Chain {
-        XorrisoIsolinux {
-            isolinux_bin: String,
-            c32_dir: String,
-        },
-        GenisoIsolinux {
-            isolinux_bin: String,
-            c32_dir: String,
-        },
-        Grub,
-    }
-    let chain = if let (Some(isl), Some(dir), true) = (
-        isolinux_bin.as_ref(),
-        c32_dir.as_ref(),
-        c32_complete && xorriso_ok,
-    ) {
-        Some((
-            Chain::XorrisoIsolinux {
-                isolinux_bin: isl.clone(),
-                c32_dir: dir.clone(),
-            },
-            "xorriso -as mkisofs + ISOLINUX",
-        ))
-    } else if let (Some(isl), Some(dir), true) = (
-        isolinux_bin.as_ref(),
-        c32_dir.as_ref(),
-        c32_complete && genisoimage.is_some(),
-    ) {
-        Some((
-            Chain::GenisoIsolinux {
-                isolinux_bin: isl.clone(),
-                c32_dir: dir.clone(),
-            },
-            "genisoimage/mkisofs + ISOLINUX",
-        ))
-    } else if grub_mkrescue.is_some() && xorriso_ok {
-        Some((Chain::Grub, "grub-mkrescue（multiboot 形态）"))
-    } else {
-        None
-    };
-    let Some((chain, chain_name)) = chain else {
+    // M67 构建器链收口：xorriso 单一构建器（ISOLINUX BIOS + GRUB EFI
+    // UEFI 双域）——genisoimage/mkisofs 与 grub-mkrescue 两级静默回退
+    // 退役（实机揭雷：grub-mkrescue BIOS 形态依赖宿主 grub 模块完整度
+    // ——normal.mod 缺失即 rescue 态 + EFI 件缺位零 UEFI 引导件）。
+    // 缺件即 fail-visible + 闭包自愈提示，零静默降级（鲁棒性闸）。
+    if !xorriso_ok {
         eprintln!(
-            "[FAIL] iso：ISO 构建工具链缺位（xorriso+ISOLINUX / genisoimage+ISOLINUX / grub-mkrescue 三级探测链全空）——\n  修复提示（root 域）：sudo apt install xorriso isolinux syslinux-common\n  修复提示（无 root 域）：sh scripts/iso-closure.sh（用户态闭包，与 QEMU 闭包同谱）"
+            "[FAIL] iso：xorriso 缺位（系统 PATH 与 ISO 闭包双域皆空）——\n  修复提示：sh scripts/iso-closure.sh（无 root 用户态闭包，与 QEMU 闭包同谱）"
         );
         return false;
-    };
-    println!("[iso] 构建器：{chain_name}（LUMINA_ISO_CLOSURE 闭包域随行：{clos}）");
-    // ⑤ ISO staging：boot/ 内核 + module 四件 + 引导器域随构建器形态。
+    }
+    if c32_dir.is_none() || !c32_complete || isolinux_bin.is_none() {
+        eprintln!(
+            "[FAIL] iso：ISOLINUX 件完整性闸未过（isolinux.bin + ldlinux/mboot/libcom32 三件缺一即 BIOS 链失效）——\n  修复提示：sh scripts/iso-closure.sh（无 root 用户态闭包随行回填）"
+        );
+        return false;
+    }
+    let efi = efi_kit(&clos);
+    match &efi {
+        Some(kit) => println!(
+            "[iso] EFI 引导件套件在位：grub-mkimage（{}）+ mods {} + mtools 三件",
+            kit.grub_mkimage, kit.mods_dir
+        ),
+        None => println!(
+            "[iso][warn] EFI 套件缺位（grub-mkimage / x86_64-efi 模块 / mtools 任一缺）——本构建 BIOS-only 形态；sh scripts/iso-closure.sh 回填即 UEFI 双域"
+        ),
+    }
+    println!(
+        "[iso] 构建器：xorriso -as mkisofs + ISOLINUX（BIOS）{}（LUMINA_ISO_CLOSURE 闭包域随行：{clos}）",
+        if efi.is_some() {
+            " + GRUB EFI（UEFI）"
+        } else {
+            ""
+        }
+    );
+    // ⑤ ISO staging：boot/ 内核 + module 四件 + ISOLINUX BIOS 引导器域
+    // （module 序 = QEMU -initrd 逗号序同谱：kernel.bin → busybox →
+    // busybox-dynamic → ld-musl → DejaVuSansMono.ttf）。
     let ver = workspace_version();
     let art_dir = format!("{build}/artifacts/image");
     let staging = format!("{art_dir}/iso-root");
@@ -3701,6 +4037,11 @@ fn run_iso(boot_test: bool) -> bool {
     }
     let mut copies: Vec<(String, String)> = vec![
         (bin.clone(), format!("{staging}/boot/lumina-kernel.bin")),
+        // M67 翻账：GRUB `multiboot2` 命令只收 ELF 形态（无 MB1 式 raw
+        // +AOUT_KLUDGE 通道——首割揭雷「invalid arch-independent ELF
+        // magic」）；内核 ELF 随行落 /boot/lumina-kernel（UEFI GRUB 域
+        // 装载域；BIOS 域 mboot.c32 仍取 .bin 零互扰）。
+        (elf.clone(), format!("{staging}/boot/lumina-kernel")),
         (busybox.clone(), format!("{staging}/boot/busybox")),
         (musl_dyn_media(), format!("{staging}/boot/busybox-dynamic")),
         (
@@ -3712,30 +4053,26 @@ fn run_iso(boot_test: bool) -> bool {
             format!("{staging}/boot/DejaVuSansMono.ttf"),
         ),
     ];
-    match &chain {
-        Chain::XorrisoIsolinux {
-            isolinux_bin,
-            c32_dir,
+    // ISOLINUX BIOS 域：isolinux.bin + c32 三件（libutil.c32 在位即随行）。
+    let isl_dir = format!("{staging}/boot/isolinux");
+    if std::fs::create_dir_all(&isl_dir).is_err() {
+        eprintln!("[FAIL] iso：isolinux staging 失败：{isl_dir}");
+        return false;
+    }
+    let Some(isolinux_bin) = isolinux_bin else {
+        eprintln!("[FAIL] iso：isolinux.bin 缺位（完整性闸后域异常——闸未收口域回溯）");
+        return false;
+    };
+    let Some(c32_dir) = c32_dir else {
+        eprintln!("[FAIL] iso：c32 目录缺位（完整性闸后域异常——闸未收口域回溯）");
+        return false;
+    };
+    copies.push((isolinux_bin.clone(), format!("{isl_dir}/isolinux.bin")));
+    for f in ["ldlinux.c32", "mboot.c32", "libcom32.c32", "libutil.c32"] {
+        let src = format!("{c32_dir}/{f}");
+        if std::path::Path::new(&src).is_file() {
+            copies.push((src, format!("{isl_dir}/{f}")));
         }
-        | Chain::GenisoIsolinux {
-            isolinux_bin,
-            c32_dir,
-        } => {
-            // ISOLINUX 形态：isolinux.bin + c32 三件（libutil.c32 在位即随行）。
-            let isl_dir = format!("{staging}/boot/isolinux");
-            if std::fs::create_dir_all(&isl_dir).is_err() {
-                eprintln!("[FAIL] iso：isolinux staging 失败：{isl_dir}");
-                return false;
-            }
-            copies.push((isolinux_bin.clone(), format!("{isl_dir}/isolinux.bin")));
-            for f in ["ldlinux.c32", "mboot.c32", "libcom32.c32", "libutil.c32"] {
-                let src = format!("{c32_dir}/{f}");
-                if std::path::Path::new(&src).is_file() {
-                    copies.push((src, format!("{isl_dir}/{f}")));
-                }
-            }
-        }
-        Chain::Grub => {}
     }
     for (src, dst) in &copies {
         if let Err(e) = std::fs::copy(src, dst) {
@@ -3743,8 +4080,6 @@ fn run_iso(boot_test: bool) -> bool {
             return false;
         }
     }
-    // 引导器配置（module 序 = QEMU -initrd 逗号序同谱：kernel.bin → busybox
-    // → busybox-dynamic → ld-musl → DejaVuSansMono.ttf）。
     let cfg_write = |path: &str, body: &str| -> bool {
         if std::fs::write(path, body).is_err() {
             eprintln!("[FAIL] iso：引导器配置写入失败：{path}");
@@ -3753,87 +4088,125 @@ fn run_iso(boot_test: bool) -> bool {
             true
         }
     };
-    match &chain {
-        Chain::XorrisoIsolinux { .. } | Chain::GenisoIsolinux { .. } => {
-            if !cfg_write(
-                &format!("{staging}/boot/isolinux/isolinux.cfg"),
-                "SERIAL 0 115200\nDEFAULT lumina\nPROMPT 0\nTIMEOUT 50\nLABEL lumina\n  KERNEL mboot.c32\n  APPEND /boot/lumina-kernel.bin --- /boot/busybox --- /boot/busybox-dynamic --- /boot/ld-musl-x86_64.so.1 --- /boot/DejaVuSansMono.ttf\n",
-            ) {
+    // BIOS 配置（ISOLINUX）：desktop 旗标随行（M67 桌面常驻域——mboot.c32
+    // 首段 = 内核 cmdline；S8/回归域零 cmdline 零扰动）。
+    if !cfg_write(
+        &format!("{isl_dir}/isolinux.cfg"),
+        "SERIAL 0 115200\nDEFAULT lumina\nPROMPT 0\nTIMEOUT 50\nLABEL lumina\n  KERNEL mboot.c32\n  APPEND /boot/lumina-kernel.bin desktop --- /boot/busybox --- /boot/busybox-dynamic --- /boot/ld-musl-x86_64.so.1 --- /boot/DejaVuSansMono.ttf\n",
+    ) {
+        return false;
+    }
+    // UEFI 配置（GRUB EFI）：memdisk 内嵌 cfg + ISO fs 副本双落位
+    // （desktop 旗标随行——search 定根 ISO9660 后 multiboot 装载）。
+    let grub_cfg = "serial --unit=0 --speed=115200\n\
+terminal_input serial console\n\
+terminal_output serial console\n\
+set timeout=0\n\
+menuentry \"Lumina OS\" {\n  \
+search --no-floppy --set=root --file /boot/lumina-kernel.bin\n  \
+multiboot2 /boot/lumina-kernel desktop\n  \
+module2 /boot/busybox\n  \
+module2 /boot/busybox-dynamic\n  \
+module2 /boot/ld-musl-x86_64.so.1\n  \
+module2 /boot/DejaVuSansMono.ttf\n\
+}\n";
+    if let Some(kit) = &efi {
+        let efi_dir = format!("{staging}/EFI/boot");
+        let efi_boot_dir = format!("{staging}/EFI/BOOT");
+        let grub_dir = format!("{staging}/boot/grub");
+        for d in [&efi_dir, &efi_boot_dir, &grub_dir] {
+            if std::fs::create_dir_all(d).is_err() {
+                eprintln!("[FAIL] iso：EFI staging 失败：{d}");
                 return false;
             }
         }
-        Chain::Grub => {
-            if std::fs::create_dir_all(format!("{staging}/boot/grub")).is_err() {
-                eprintln!("[FAIL] iso：grub staging 失败");
-                return false;
-            }
-            if !cfg_write(
-                &format!("{staging}/boot/grub/grub.cfg"),
-                "set timeout=0\nmenuentry \"Lumina OS\" {\n  multiboot /boot/lumina-kernel.bin\n  module /boot/busybox\n  module /boot/busybox-dynamic\n  module /boot/ld-musl-x86_64.so.1\n  module /boot/DejaVuSansMono.ttf\n}\n",
-            ) {
-                return false;
-            }
+        // BOOTX64.EFI：grub-mkimage x86_64-efi + memdisk cfg 内嵌。
+        let bootx64 = format!("{efi_boot_dir}/BOOTX64.EFI");
+        if !build_bootx64(kit, &art_dir, &bootx64, grub_cfg) {
+            eprintln!("[FAIL] iso：BOOTX64.EFI 构建失败，详见 logs/iso-build.log");
+            return false;
+        }
+        let bx_size = std::fs::metadata(&bootx64).map(|m| m.len()).unwrap_or(0);
+        println!("[iso] EFI 引导件：BOOTX64.EFI（{bx_size} bytes，memdisk cfg 内嵌 desktop 旗标）");
+        // efiboot.img：FAT ESP 镜像（El Torito EFI 入口 + GPT/ESP USB 域）。
+        let efiboot = format!("{efi_dir}/efiboot.img");
+        if !build_efiboot_img(kit, &bootx64, &efiboot) {
+            eprintln!("[FAIL] iso：efiboot.img 构建失败（mtools），详见 logs/iso-build.log");
+            return false;
+        }
+        println!("[iso] EFI 介质：efiboot.img（{efiboot}）");
+        // ISO fs 直扫双落位（\EFI\BOOT\BOOTX64.EFI + boot/grub/grub.cfg
+        // ——固件直扫域 + rescue 调试域）。
+        if !cfg_write(&format!("{efi_boot_dir}/grub.cfg"), grub_cfg) {
+            return false;
+        }
+        if !cfg_write(&format!("{grub_dir}/grub.cfg"), grub_cfg) {
+            return false;
+        }
+    } else {
+        // BIOS-only 形态：grub.cfg 副本仍落 boot/grub（EFI 套件回填后
+        // 复跑即双域——零静默）。
+        let grub_dir = format!("{staging}/boot/grub");
+        if std::fs::create_dir_all(&grub_dir).is_err() {
+            eprintln!("[FAIL] iso：grub staging 失败");
+            return false;
+        }
+        if !cfg_write(&format!("{grub_dir}/grub.cfg"), grub_cfg) {
+            return false;
         }
     }
-    // ⑥ ISO 构建（iso-build 日志域随行）。
+    // ⑥ ISO 构建：xorriso 单一构建器（BIOS El Torito 加 EFI El Torito 双域
+    // 随 EFI 套件在位域；isohdpfx 在位即随行 USB BIOS 与 UEFI 双引导形态）。
     let iso_out = format!("{art_dir}/lumina-os-v{ver}.iso");
     let _ = std::fs::remove_file(&iso_out);
-    let mut iso_cmd;
-    match &chain {
-        Chain::XorrisoIsolinux { c32_dir, .. } => {
-            iso_cmd = Command::new(&xorriso_path.0);
-            if xorriso_path.1 {
-                // 闭包 xorriso——LD_LIBRARY_PATH 就位（系统域零环境位）。
-                iso_cmd.env("LD_LIBRARY_PATH", &clos_lib);
-            }
-            iso_cmd.args(["-as", "mkisofs"]);
-            // isohdpfx 在位即随行 USB 引导形态（xorriso 专属支持域）。
-            if let Some(isohdpfx) = first_existing(&[
-                format!("{clos}/usr/lib/ISOLINUX/isohdpfx.bin"),
-                "/usr/lib/ISOLINUX/isohdpfx.bin".to_string(),
-                format!("{c32_dir}/isohdpfx.bin"),
-            ]) {
-                iso_cmd.args(["-isohybrid-mbr", isohdpfx.as_str()]);
-                println!("[iso] isohybrid USB 引导形态随行：{isohdpfx}");
-            }
-        }
-        Chain::GenisoIsolinux { .. } => {
-            let tool = genisoimage.clone().unwrap_or_default();
-            iso_cmd = Command::new(tool);
-        }
-        Chain::Grub => {
-            let tool = grub_mkrescue.clone().unwrap_or_default();
-            iso_cmd = Command::new(tool);
-            // grub-mkrescue 底层 xorriso：系统域取 PATH；闭包域随行 PATH/LD 前置。
-            if std::path::Path::new(&clos_xorriso).is_file() {
-                let path_pre = format!(
-                    "{clos}/usr/bin:{}",
-                    std::env::var("PATH").unwrap_or_default()
-                );
-                iso_cmd.env("PATH", path_pre);
-                iso_cmd.env("LD_LIBRARY_PATH", &clos_lib);
-            }
-        }
+    let mut iso_cmd = Command::new(&xorriso_path.0);
+    if xorriso_path.1 {
+        // 闭包 xorriso——LD_LIBRARY_PATH 就位（系统域零环境位）。
+        iso_cmd.env("LD_LIBRARY_PATH", &clos_lib);
     }
-    if !matches!(chain, Chain::Grub) {
-        iso_cmd.args(["-o", iso_out.as_str(), "-V", "LUMINA_OS", "-r", "-J"]);
+    iso_cmd.args(["-as", "mkisofs"]);
+    let isohdpfx = first_existing(&[
+        format!("{clos}/usr/lib/ISOLINUX/isohdpfx.bin"),
+        "/usr/lib/ISOLINUX/isohdpfx.bin".to_string(),
+        format!("{c32_dir}/isohdpfx.bin"),
+    ]);
+    let mut gpt_bap = false;
+    if let Some(isohdpfx) = &isohdpfx {
+        iso_cmd.args(["-isohybrid-mbr", isohdpfx.as_str()]);
+        println!("[iso] isohybrid USB 引导形态随行：{isohdpfx}");
+        gpt_bap = efi.is_some();
+    }
+    iso_cmd.args(["-o", iso_out.as_str(), "-V", "LUMINA_OS", "-r", "-J"]);
+    iso_cmd.args([
+        "-b",
+        "boot/isolinux/isolinux.bin",
+        "-c",
+        "boot/isolinux/boot.cat",
+        "-no-emul-boot",
+        "-boot-load-size",
+        "4",
+        "-boot-info-table",
+    ]);
+    if efi.is_some() {
+        // UEFI El Torito 第二入口（EFI/boot/efiboot.img FAT ESP）+ GPT/ESP
+        // USB 域（isohybrid-gpt-bapdat——isohybrid-mbr 随行域专属）。
         iso_cmd.args([
-            "-b",
-            "boot/isolinux/isolinux.bin",
-            "-c",
-            "boot/isolinux/boot.cat",
+            "-eltorito-alt-boot",
+            "-e",
+            "EFI/boot/efiboot.img",
             "-no-emul-boot",
-            "-boot-load-size",
-            "4",
-            "-boot-info-table",
         ]);
-    } else {
-        iso_cmd.args(["-o", iso_out.as_str()]);
+        if gpt_bap {
+            // xorriso 真名域：-isohybrid-gpt-basdat（El Torito EFI 镜像标记
+            // GPT Basic Data 分区——USB UEFI 域；BAP 拼写首割揭雷翻账）。
+            iso_cmd.arg("-isohybrid-gpt-basdat");
+        }
+        println!("[iso] UEFI El Torito 随行：EFI/boot/efiboot.img（GPT/ESP USB 域 = {gpt_bap}）");
     }
     iso_cmd.arg(&staging);
     let code = run_logged_cmd("iso-build", &mut iso_cmd);
     if code != Some(0) {
-        eprintln!("[FAIL] iso：ISO 构建失败（{chain_name}），详见 logs/iso-build.log");
+        eprintln!("[FAIL] iso：ISO 构建失败（xorriso -as mkisofs），详见 logs/iso-build.log");
         return false;
     }
     let iso_size = std::fs::metadata(&iso_out).map(|m| m.len()).unwrap_or(0);
@@ -3867,12 +4240,31 @@ fn run_iso(boot_test: bool) -> bool {
         }
     }
     println!(
-        "[iso] 产物：{iso_out}（{} KiB）——CD/DVD 刻录 + USB dd 双引导形态",
+        "[iso] 产物：{iso_out}（{} KiB）——CD/DVD 刻录 + USB dd 双引导形态（BIOS + UEFI x64）",
         iso_size / 1024
     );
-    // ⑧ --boot-test：QEMU -cdrom 引导实测（交接实证）。
-    if boot_test && !iso_boot_test(&iso_out) {
-        return false;
+    // ⑧ --boot-test：QEMU 双固件引导实测（BIOS 与 UEFI 双域——判据三阶
+    // census、BOOTPERF、DESKTOP-BEAT×2 GUI 活体）。LUMINA_ISO_BT_DOMAIN
+    // 环境位 = bios|efi|both（缺省 both）——残窗轮转运营面分域攻绿位。
+    if boot_test {
+        let bt_domain = std::env::var("LUMINA_ISO_BT_DOMAIN").unwrap_or_default();
+        let want_bios = bt_domain.is_empty() || bt_domain == "both" || bt_domain == "bios";
+        let want_efi = bt_domain.is_empty() || bt_domain == "both" || bt_domain == "efi";
+        if want_bios && !iso_boot_test(&iso_out, &BootDomain::Bios) {
+            return false;
+        }
+        if want_efi {
+            match ovmf_firmware(&clos) {
+                Some(fw) => {
+                    if !iso_boot_test(&iso_out, &fw) {
+                        return false;
+                    }
+                }
+                None => println!(
+                    "[iso][warn] OVMF 固件缺位——UEFI 引导实测跳过（sh scripts/iso-closure.sh 回填即双域实测）"
+                ),
+            }
+        }
     }
     println!("[PASS] iso ({} ms)", t0.elapsed().as_millis());
     true
@@ -4229,18 +4621,43 @@ fn doctor_inner() -> bool {
         rt_ok,
         "仓库检出残缺——git checkout rust-toolchain.toml",
     );
-    // ⑦ ISO 工具域（M66 随批——提示域不判 fail：ISO 打包属可选能力，
-    //    doctor 必检域语义维持 LUMINA-DOCTOR-OK 不变；缺位时 xtask iso
-    //    自身 fail-visible 并给出修复提示）。
+    // ⑦ ISO 工具域（M66 随批 + M67 双固件升格——提示域不判 fail：ISO 打包
+    //    属可选能力，doctor 必检域语义维持 LUMINA-DOCTOR-OK 不变；缺位时
+    //    xtask iso 自身 fail-visible 并给出修复提示。M67 起 BIOS 构建器 =
+    //    xorriso 单一事实源（genisoimage/mkisofs/grub-mkrescue 回退退役），
+    //    UEFI 域 = grub-mkimage + x86_64-efi 模块 + mtools 三件 + OVMF
+    //    固件（boot-test EFI 域承载）——逐件信息行随行）。
     let iso_tool = which("xorriso").is_some()
-        || which("genisoimage").is_some()
-        || which("mkisofs").is_some()
-        || which("grub-mkrescue").is_some()
         || std::path::Path::new(&format!("{}/usr/bin/xorriso", iso_closure_root())).is_file();
     if iso_tool {
-        println!("[PASS] ISO 工具链（xorriso/ISOLINUX/闭包任一在位）");
+        println!("[PASS] ISO 构建器（xorriso——系统/闭包双域任一在位）");
     } else {
-        println!("[warn] ISO 工具链缺位——cargo xtask iso 将 fail-visible（修复提示：sudo apt install xorriso isolinux syslinux-common；无 root 域 sh scripts/iso-closure.sh 用户态闭包）");
+        println!("[warn] ISO 构建器缺位——cargo xtask iso 将 fail-visible（修复提示：无 root 域 sh scripts/iso-closure.sh 用户态闭包）");
+    }
+    let clos = iso_closure_root();
+    let efi_bits = which("grub-mkimage").is_some()
+        || std::path::Path::new(&format!("{clos}/usr/bin/grub-mkimage")).is_file();
+    let efi_mods = first_existing(&[
+        format!("{clos}/usr/lib/grub/x86_64-efi"),
+        "/usr/lib/grub/x86_64-efi".to_string(),
+    ])
+    .is_some_and(|d| std::path::Path::new(&d).join("multiboot.mod").is_file());
+    let mtools_ok = which("mformat").is_some()
+        || std::path::Path::new(&format!("{clos}/usr/bin/mformat")).is_file();
+    if efi_bits && efi_mods && mtools_ok {
+        println!("[PASS] ISO UEFI 件（grub-mkimage + x86_64-efi 模块 + mtools）");
+    } else {
+        println!(
+            "[warn] ISO UEFI 件缺位（mkimage={} mods={mefi} mtools={mt}）——iso 将落 BIOS-only 形态（sh scripts/iso-closure.sh 回填即双域）",
+            efi_bits,
+            mefi = efi_mods,
+            mt = mtools_ok
+        );
+    }
+    if ovmf_firmware(&clos).is_some() {
+        println!("[PASS] OVMF 固件（UEFI boot-test 域承载）");
+    } else {
+        println!("[warn] OVMF 固件缺位——boot-test UEFI 域跳过（sh scripts/iso-closure.sh 回填）");
     }
     if ok {
         println!("LUMINA-DOCTOR-OK");
