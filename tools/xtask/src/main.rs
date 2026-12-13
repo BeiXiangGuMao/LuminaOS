@@ -9,9 +9,10 @@
 //! `longrun` 子命令——不在 ci 门禁内）。每个阶段的输出追加写入日志目录
 //! （源码树外），失败即中断并返回非零码（fail-fast）。
 //!
-//! 用法：`cargo run -p xtask -- <ci|smoke|check|test|report|lint|idl-gen|idl-check|longrun>`；
+//! 用法：`cargo run -p xtask -- <ci|smoke|check|test|report|lint|idl-gen|idl-check|longrun|doctor|image|attribute>`；
 //! 无参数默认 `ci`。
 
+mod attr;
 mod idl;
 mod lint;
 mod toml_min;
@@ -25,10 +26,46 @@ use std::process::Stdio;
 use std::process::{Command, ExitCode};
 use std::time::Instant;
 
-/// 源码树根（xtask crate 的上上级目录）。
-const WORKSPACE_ROOT: &str = "/home/z/my-project/lumina-os";
-/// 编译产物与日志根目录（源码树外，三分离约定）。
-const BUILD_ROOT: &str = "/home/z/my-project/lumina-build";
+/// 源码树根（M65 续批通用化收口——xtask 常量绝对路径域退役）：由
+/// CARGO_MANIFEST_DIR 相对回溯（<root>/tools/xtask → <root>）——任意
+/// 克隆位置可用（image_repo_root 同谱推导）；LUMINA_REPO_ROOT 显式
+/// 覆盖位随行（置位即跳过回溯——CI 挂载域重定根）。
+fn workspace_root() -> &'static str {
+    static ROOT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ROOT.get_or_init(|| {
+        if let Ok(v) = std::env::var("LUMINA_REPO_ROOT") {
+            if !v.trim().is_empty() {
+                return v;
+            }
+        }
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|p| p.parent())
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| ".".to_string())
+    })
+    .as_str()
+}
+
+/// 编译产物与日志根目录（源码树外，三分离约定；M65 续批通用化收口）：
+/// LUMINA_BUILD_DIR 显式覆盖位 > 克隆位置同级 lumina-build——与
+/// .cargo/config.toml 相对 target-dir（../lumina-build）同域推导，
+/// image_build_root 同谱；产物与源码树分离纪律恒在。
+fn build_root() -> &'static str {
+    static ROOT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ROOT.get_or_init(|| {
+        if let Ok(v) = std::env::var("LUMINA_BUILD_DIR") {
+            if !v.trim().is_empty() {
+                return v;
+            }
+        }
+        std::path::Path::new(workspace_root())
+            .parent()
+            .map(|p| format!("{}/lumina-build", p.display()))
+            .unwrap_or_else(|| "/tmp/lumina-build".to_string())
+    })
+    .as_str()
+}
 
 /// 一个 CI 阶段的执行结果。
 struct StageResult {
@@ -38,7 +75,7 @@ struct StageResult {
 }
 
 fn log_file(name: &str) -> PathBuf {
-    PathBuf::from(format!("{BUILD_ROOT}/logs/{name}.log"))
+    PathBuf::from(format!("{}/logs/{name}.log", build_root()))
 }
 
 /// 运行一条命令：stdout/stderr 全量追加到阶段日志；返回退出码。
@@ -52,7 +89,7 @@ fn run_logged(stage: &str, program: &str, args: &[&str]) -> Option<i32> {
     let _ = log.write_all(header.as_bytes());
     let out = Command::new(program)
         .args(args)
-        .current_dir(WORKSPACE_ROOT)
+        .current_dir(workspace_root())
         .output();
     match out {
         Ok(o) => {
@@ -122,8 +159,8 @@ const KERNEL_STAGES: &[(&str, &str, &[&str])] = &[
 ];
 
 fn stage_log_header(stage: &str) {
-    let _ = std::fs::create_dir_all(format!("{BUILD_ROOT}/logs"));
-    let _ = std::fs::create_dir_all(format!("{BUILD_ROOT}/reports"));
+    let _ = std::fs::create_dir_all(format!("{}/logs", build_root()));
+    let _ = std::fs::create_dir_all(format!("{}/reports", build_root()));
     if let Ok(mut log) = OpenOptions::new()
         .create(true)
         .append(true)
@@ -156,7 +193,7 @@ fn run_stages(
             elapsed_ms: t0.elapsed().as_millis(),
         });
         if code != Some(0) {
-            eprintln!("[FAIL] {stage}：详见 {BUILD_ROOT}/logs/{stage}.log");
+            eprintln!("[FAIL] {stage}：详见 {}/logs/{stage}.log", build_root());
             break;
         }
         println!("[PASS] {stage} ({} ms)", t0.elapsed().as_millis());
@@ -183,7 +220,7 @@ fn run_fn_stage(name: &'static str, f: impl FnOnce() -> bool) -> StageResult {
 
 /// S5b-idl 闸：契约 → 生成器重算 → 与落盘生成物字节级比对（M24-M2）。
 fn idl_gate() -> bool {
-    match idl::cmd_check(WORKSPACE_ROOT) {
+    match idl::cmd_check(workspace_root()) {
         Ok(()) => {
             println!("[S5b-idl] 生成物与契约一致（字节级比对通过）");
             true
@@ -204,7 +241,7 @@ fn idl_gate() -> bool {
 
 /// S5c-lint 闸：依赖矩阵对照 + unsafe 台账扫描（M24-X1；违规即拒）。
 fn lint_gate() -> bool {
-    let violations = lint::run(WORKSPACE_ROOT);
+    let violations = lint::run(workspace_root());
     if violations > 0 {
         if let Ok(mut f) = OpenOptions::new()
             .create(true)
@@ -217,15 +254,32 @@ fn lint_gate() -> bool {
     violations == 0
 }
 
-/// QEMU 运行时（用户态解包，见 lumina-build/runtime/qemu-root/README）。
-const QEMU_BIN: &str =
-    "/home/z/my-project/lumina-build/runtime/qemu-root/extracted/usr/bin/qemu-system-x86_64";
-const QEMU_LIB: &str =
-    "/home/z/my-project/lumina-build/runtime/qemu-root/extracted/usr/lib/x86_64-linux-gnu";
-const QEMU_BIOS_SEABIOS: &str =
-    "/home/z/my-project/lumina-build/runtime/qemu-root/extracted/usr/share/seabios";
-const QEMU_BIOS_DATA: &str =
-    "/home/z/my-project/lumina-build/runtime/qemu-root/extracted/usr/share/qemu";
+/// QEMU 运行时（用户态解包，见 lumina-build/runtime/qemu-root/README；
+/// M65 续批通用化收口——build_root() 派生，任意克隆位置可用）。
+fn qemu_bin() -> String {
+    format!(
+        "{}/runtime/qemu-root/extracted/usr/bin/qemu-system-x86_64",
+        build_root()
+    )
+}
+fn qemu_lib() -> String {
+    format!(
+        "{}/runtime/qemu-root/extracted/usr/lib/x86_64-linux-gnu",
+        build_root()
+    )
+}
+fn qemu_bios_seabios() -> String {
+    format!(
+        "{}/runtime/qemu-root/extracted/usr/share/seabios",
+        build_root()
+    )
+}
+fn qemu_bios_data() -> String {
+    format!(
+        "{}/runtime/qemu-root/extracted/usr/share/qemu",
+        build_root()
+    )
+}
 /// M55-XHIDEV98：QMP socket 路径（宿主注入臂——真件报告字节源）。
 const QMP_SOCK: &str = "/tmp/lumina-qmp.sock";
 
@@ -359,14 +413,23 @@ fn run_smoke() -> StageResult {
     }
 }
 
-/// 内核映像（ELF）与裸映像（bin）路径。
-const KERNEL_ELF: &str =
-    "/home/z/my-project/lumina-build/target/x86_64-unknown-none/release/lumina-kernel";
-const KERNEL_BIN: &str =
-    "/home/z/my-project/lumina-build/target/x86_64-unknown-none/release/lumina-kernel.bin";
+/// 内核映像（ELF）与裸映像（bin）路径（M65 续批通用化收口——
+/// build_root() 派生，与 .cargo/config.toml target-dir 同域）。
+fn kernel_elf() -> String {
+    format!(
+        "{}/target/x86_64-unknown-none/release/lumina-kernel",
+        build_root()
+    )
+}
+fn kernel_bin() -> String {
+    format!(
+        "{}/target/x86_64-unknown-none/release/lumina-kernel.bin",
+        build_root()
+    )
+}
 
-/// 自检标记总数（与内核 SELFTEST_TOTAL 同步；M12 完成态 = 43，M13-② 起 46，M15 起 52，M16 起 55，M17 起 58，M18 起 62，M21-③ 起 63，M23 起 65，M23-B 起 67，M23-C1 起 68，M23-C2 起 69，M23-C3 起 71，M24-S1 起 72，M24-C1 起 73，M25-T1 起 75，M26-T1 起 76，M28-T1 起 77，M27-N2 起 78，M31-T1 起 80，M32-T1 起 81，M33-T1 起 82，M34-B2 起 83，M35-BBa 起 84，M35-BBb 起 85，M36-N1 起 86，M36-BB3b 起 87，M37-A1b 起 88，M37-N1 起 89，M38-SP1 起 90，M38-TCP1 起 91，M39-BBLS 起 92，M39-MU 起 93，M39-DPMS 起 94；M40-ASH2 t95 备置撤闸空缺跳号如实登记；M40-CRYSTAL t96 起 95；M40-CAT t97 起 96；M41-笔① t95 转正（栈 grow 缺陷族修复落域）起 97；M41-笔② t98（块层字节域取证矩阵）起 98；M41-笔③ t99（saved-set+补充组矩阵）起 99；M41-笔④ t100（ash 交互面）起 100；M42-FBDEV1 t101（用户态 fb 驱动进程移交链）起 101；M42-FBSVC2 t102（常驻 fbdev 服务活体）起 102；M42-UNIX3 t103（unix socket 域 + Wayland wire 语义面活体）起 103；M42-COMP4 t104（合成器进程面：常驻 waycomp 合流电气面 + 阻塞 accept/EOF 对端终结面 + cascade 仲裁策略承接）起 104；M42-ELF5 t105（用户态 ELF 播种 lane：ring3 编译进程承接）+ t106（桌面链 wl_shm/fd 传递活体）起 106；M42-GEOM6 t107（重排改写面）+ t108（fbdev 驱动进程 ELF 化迁移活体）起 108；M42-INPUT7 t109（waycomp 主体迁移前置：输入链活体）起 109；M42-WAYCOMP8 t110（waycomp 主体 ELF 化迁移活体）起 110；M42-WAYCOMP9 笔⑨ t110 环内升级（客户端全谱 walk + 畸形拒收探针——WIRE 标记 +1，t 号/总数不变，双面板 65）；M42-WAYCOMP10 t111（内核 ISR/抢占路径寄存器契约面标本活体）起 111；M42-WAYCOMP11 笔⑪ t112（卫生批次活体：argv 真消费 + shm 池回收 + 服务重启面）起 112；M42-WAYCOMP12 笔⑫ t113（输入守护 + 阻塞等待双域活体）起 113；M42-WAYCOMP13 笔⑬ t114（evdev 键码映射 + keymap 内容面活体）起 114；M42-WAYCOMP14 笔⑭ t115（wl_pointer axis 族/frame 活体）起 115；M42-WAYCOMP15 笔⑮ t116（wl_keyboard modifiers 语义活体）起 116；M42-WAYCOMP16 笔⑯ t117（输入队列多产者域活体）起 117；M42-WAYCOMP17 笔⑰ t118（kbd→waycomp ISR 转接臂活体）起 118；M42-WAYCOMP18 笔⑱ t119（display.sync/wl_callback 多注册表面活体）起 119；M42-WAYCOMP19 笔⑲ t120（毫秒时间源活体）起 120；M42-DMG20 笔⑳ t121（damage 联合域 SYNC 矩形活体）起 121；M42-DMGC21 笔㉑ t122（commit 发布域批量化活体）起 122；M42-DMGC22 笔㉒ t123（frame callback delete_id 复用面活体）起 123；M42-DMGI24 笔㉔ t124（kbd→waycomp ISR 臂指针/轴域扩展活体）起 124；M42-AUX25 笔㉕ t125（PS/2 aux IRQ12 电气源接线活体）起 125；M42-RDTSC26 笔㉖ t126（rdtsc lfence 序列化读活体）起 126；M42-DMG27 笔㉗ t127（联合域上限细化活体）起 127；M42-DMG28 笔㉘ t128（指针 16px 粗粒度域联动活体）起 128；M42-SPRITE29 笔㉙ t129（光标 sprite 渲染面活体）起 129；M42-AUXR3 笔㉚ t130（ring3 aux 驱动进程活体）起 130；M42-PTRLINK 笔㉛ t131（Enter/Leave 域联动活体）起 131；M42-WHEEL32 笔㉜ t132（IntelliMouse 轮询命令链 + wl_pointer axis 电气源活体：标记五件——T132-ANCHOR/KNOCK/AXIS/SIGN/OK，双面板 130→135）起 132；M42-CLICKF33 笔㉝ t133（click-to-focus 焦点迁移联动面活体：标记五件——T133-BASE/CLICK/MIGRATE/IDEMP/OK，双面板 135→140）起 133；M42-KBREP34 笔㉞ t134（wl_keyboard.repeat_info 键重复公告面活体：标记四件——T134-ANCHOR/REPEAT/NEG/OK，双面板 140→144）起 134；M43-AV12036 笔㊱ t135（wl_pointer.axis_value120 离散步进语义活体：标记四件——T135-ANCHOR/V120/SIGN/OK，双面板 144→148）起 135；M43-KBREP37 笔㊷ t136（键重复生产域 + set_cursor 请求域活体：标记四件——T136-REPEATINFO/REPS/SETCUR/OK，双面板 148→152）起 136；M43-PRIO38 笔电解 t137（产者优先级域活体：标记四件——T137-ANCHOR/BOOT/SEMANTIC/OK，双面板 152→156）起 137；M43-TSC39 笔㊹ t138（TSC deadline one-shot 定时器活体：标记四件——T138-FEATURE/ENABLE/ONESHOT/OK，双面板 156→160）起 138；M43-HWDW40 笔㊺ t139（Explorer 型别链 + IMEX 族谱解码活体：标记五件——T139-ANCHOR/EXPLORER/HWDW/SIGN/OK，双面板 160→165）起 139；M43-CURSOR41 笔㊻ t140（光标直迁域活体：标记四件——T140-BASE/RELINK/IDEMP/OK，双面板 165→169）起 140；M44-MAP42 笔㊼ t141（创建期/map 域直迁活体：标记五件——T141-OPEN/IDEMP/CROSS/BACK/OK，双面板 169→174）起 141；M44-AUXW43 笔㊽ t142（boot wheel/explorer 接线切换活体：标记四件——T142-BOOT/FAMILY/V0/OK + boot 取证行 LUMINA-AUX-BOOT-EXPLORER 双面入列，双面板 174→179）起 142；M44-TSCRG44 笔㊾ t143（真机窗口 TSC deadline 全谱对账活体：标记四件——T143-FEATURE/ONESHOT/REARM/OK，双面板 179→183）起 143；M45-BIT245 笔㊿ t144（真机窗口 bit24=1 CPUID 逐位对账活体：标记四件——T144-AUTH/BITS/JUDGE/OK，双面板 183→187）起 144；M45-MPMC46 笔51 t145（MPMC 环替换 SpinLock 串行化活体：标记四件——T145-STRUCT/MPMC/ISR/OK，双面板 187→191）起 145；M45-RECON47 笔52 t146（真机窗口 bit24=1 实测对账活体：标记四件——T146-WINDOW/PLAN/ROUTE/OK，双面板 191→195）起 146；M46-LDEXEC49 笔55 t147（harbor 机械执行面 ld-lumina.so 交付批活体：ET_DYN 结构判读 + 装载映射/分级缓冲 + GNU 哈希决议链 + 重定位四类写面 + TLS Variant II 布点 + init/fini 互逆序 + dlopen 族 + H-P03 四段打点——标记六件——T147-MAP/RELOC/TLS/INIT/BUDGET/OK，双面板 195→201）起 147；M47-LDCONS53 笔60 t148（装载计划消费面 + ld-lumina.so 本体交付批活体：本体真件机械链 + exec_plan 消费动作序列 + ring3 消费活体〔SYS_MMAP(46)/SYS_MPROTECT(47) 双车道 + 映射页代码 call + 负例三目〕+ 登记面——标记六件——T148-SO/LIVE/REG/OK + 探针面 PROBE/ELEC，双面板 201→207）起 148；M47-DLOPEN54 笔61 t149（dlopen 真消费面活体：DT_NEEDED 装载序真消费链 + ring3 自装载链〔SYS_MMAP(46) 四窗 + rep movsb 拷贝 + ring3 重定位写面 + RX 终旗×2 + call ldlumina_boot + GOT[2] 间呼 core_fn + COPY 读回 + BSS 尾零 + 负例二目 → EXIT(89)〕+ 登记面四行——标记四件 T149-CHAIN/LIVE/REG/OK + 探针面 PROBE/ELEC，双面板 207→213）起 149）；M48-PLTGOT55 笔63 t150（PLT/GOT 惰性绑定电气执行活体——标记四件 T150-PLT/LIVE/REG/OK + 探针面 PROBE/ELEC，双面板 213→219）起 150）；M48-DLSYM56 笔64 t151（dlsym 跨模块查找电气面活体——标记四件 T151-SYM/LIVE/REG/OK + 探针面 PROBE/ELEC，双面板 219→225）起 151）；M48-INIT57 笔65 t152（init_array 执行域活体——标记四件 T152-SO/INIT/LEDGER/OK，双面板 225→229）起 152）；M49-DLCLOSE58 笔67 t153（dlclose 真消费链执行域活体——链卸载序真消费〔依赖先卸 + Kept 幂等 + 末次出册〕+ 单件链 fini 执行台账金值〔读回原值域 + 直取域 + 互逆〕+ 三负例——标记四件 T153-CLOSE/FINI/NEG/OK，双面板 229→233）起 153）；M49-FINI59 笔68 t154（.fini_array 终局执行域活体——终局 fini 台账 + 终局清算 + 两负例——标记四件 T154-EXIT/CLEAR/NEG/OK，双面板 233→237）起 154）；M49-TLS60 笔69 t155（TLS 执行域活体——四模型写面 + DTV 扩展真做 + 三负例——标记四件 T155-WRITE/DTV/NEG/OK，双面板 237→241）起 155）；M49-PGRP62 笔71 t156（进程组/会话域活体——语义核矩阵 + 真车道 + 新码首用——标记四件 T156-MATRIX/LIVE/NEG/OK，双面板 241→245）起 156）；M50-EEXEC65 笔75 t157（EACCES exec 记账域活体——语义核 EACCES 维度 e1..e4 + 真车道 ERR_ACCES(16) 新码首用 + 清位对照放行 + err_to_errno 映射核验——标记四件 T157-MATRIX/LIVE/NEG/OK，双面板 245→249）起 157）；M50-TEXT69 笔79 t158（文本渲染消费面活体——FONT8X16 两域 1520 B 直对账 + title_bar_px 全谱 + render_text 画布对账——标记三件 T158-ANCHOR/RENDER/OK，双面板 249→252）起 158）；M50-XDGSHELL67 笔77 t159（xdg_shell 电气闭环活体——真车道全生命周期 + 标题带动态域 + 会话面负例五目——标记四件 T159-LOOP/TITLE/NEG/OK，双面板 252→256）起 159）；M50-IOPB71 笔81 t160（IOPB 挂 TSS 硬件面活体——挂载取证三元组 + 位域全谱 + ring3 端口电气探针直呼 in/out GP 零显形收割 + 重建面负例——标记四件 T160-IOPB/LIVE/NEG/OK，双面板 256→260）起 160）；M50-MUSLRUN72 笔82 t161（musl 动态全链真件 ring3 真执行活体——双真件页域装载 + 解释器真车道 + 静态/损件双 NEG fail-visible——标记五件 T161-DYN/DYN-OK〔内容面〕/LIVE/NEG/OK，双面板 260→265）起 161）；M51-EXECDYN73 笔84 t162（ring3 SYS_EXEC 动态分流活体——动态分流臂 + 同任务 CR3 替换 musl 真执行 + NEG 三目——标记四件 T162-EXEC/LIVE/NEG/OK，双面板 265→269）起 162）；M51-VECFONT74 笔85 t163（矢量字体栅格化活体——真件语义锚 + python 同源金值对账 + NEG 三目——标记四件 T163-ANCHOR/RENDER/NEG/OK，双面板 269→273）起 163）；M51-XDGPOP75 笔86 t164（xdg_popup 尺寸交互族活体——真车道 popup/size 双车道〔size-configure(1904,944) 单窗盒金值 + placement(14,28) 官方定位公式金值 + min/max 双向钳 (1000,900) + 父窗收场 popup_done 派生域〕+ clamp_minmax 语义核全谱 + 会话面 NEG 七目——标记五件 T164-LOOP/POPUP/SIZE/NEG/OK，双面板 273→278）起 164）；M51-NIC76 笔87 t165（真实 NIC 驱动 Intel 82540EM 活体——PCI 8086:100E 探针 + BAR0 MMIO + CTRL.SLU/STATUS.LU 链路面 + MAC 双车道〔EERD 寄存器车道先行 + RAL/RAH 自动车道回退——车道戳实录〕+ TX/RX 描述符环装配 + ARP 电气回环〔slirp n1 独立网段 who-has 10.0.2.2 应答 spa 断言〕+ NEG 三目〔NotUp/BadLen/idle〕——标记四件 T165-BRINGUP/LIVE/NEG/OK，双面板 278→282）起 165）；M52-E1KIRQ77 笔89 t166（e1000 中断面活体——IOAPIC 路由基础设施〔0xFEC00000 恒等映射 + VERSION/entries 读出 + 全表 mask 收敛〕+ PCI int pin/line 读出 + route〔ISA line → 0x44，BSP LAPIC，level+low〕+ 写后读回五位域对账 + IMS 武装（TXDW|RXT0）+ ARP 二轮通知域计数推进 + NEG 三目〔屏蔽零送达/再武装推进/ICR 净域〕——标记四件 T166-IRQ/LIVE/NEG/OK，双面板 282→286）起 166；M52-POPCON78 笔90 t167（popup 约束域收口活体——place_in_bounds 官方施策序〔flip→slide→resize 逐轴 + 屏域裁剪〕+ v3 reposition 面〔repositioned→configure 官方序双事件〕+ 嵌套父域 + popup_done 传递闭包 + NEG 六目——标记五件 T167-LOOP/REPOS/NEST/NEG/OK，双面板 286→291）起 167）；M52-VULK79 笔91 t168（GPU 加速车道活体——prism::gfx 命令缓冲/队列语义面消费〔Vulkan vkCmd* 同构三域——Fill 行块加速 + Blit 行块/forward-copy + Blend Q8 定点混合〕+ 屏域裁剪 + fence 账户面 + 确定性感锚逐位一致——标记四件 T168-CMD/LIVE/NEG/OK，双面板 291→295）起 168）；M52-HWVULK80 笔92 t169（硬件 Vulkan 队列活体——标记四件 T169-QFAM/ICD/HW/OK）起 169；M52-PCIQLR81 笔93 t170（真机 PCI level+low 口径复评面活体——标记四件 T170-PROF/READBACK/NEG/OK，双面板 295→303〔T169/T170 八件入 required/longrun 双面〕）起 170）；M53-E1KNET82 笔95 t171（e1000↔pulse 接线活体——TX 组帧车道〔pulse::udp/pulse::tcp 官方编码核 + 伪头校验和〕+ RX 分派闸〔ARP 族 + ICMP 三目 + UDP/TCP 解析核 + 校验和 fail-visible〕+ CORE 合成帧语义核七目 + 三相电气回环〔ICMP echo 反射 + DHCP offer 真消费 + TCP SYN→RST——slirp n1 零宿主监听依赖〕——标记五件 T171-CORE/ICMP/UDP/TCP/OK，双面板 303→308）起 171；M53-XDGSTAT83 笔96 t172（xdg_toplevel 状态族消费面活体——标记四件 T172-CORE/WIRE/SESS/OK，双面板 308→312）起 172；M53-CONN84 笔97 t173（e1k↔pulse ConnTable 连接表驱动纵深活体——pulse::tcp 五面承接 + 三相回环之上的 TCP 全握手八拍 + tap 全闸 + NEG 三目——标记五件 T173-TAP/HS/DATA/TEARDOWN/OK，双面板 312→317）起 173；M53-XDGACT85 笔98 t174（状态族 activated/tiled 枚举域扩展活体——决策核扩域谱 + wire 扩域编组 + 会话域 kb_focus 联动/set_tiled 政策域真车道 + 域外 NEG——标记四件 T174-CORE/WIRE/SESS/OK，双面板 317→321）起 174；M55-XHCIRE97 笔102 t178（USB 栈重建批·xHCI bring-up 电气链活体——标记四件 T178-SCAN/LIVE/NEG/OK，双面板 332→336）起 178；M55-XHIDEV98 笔103 t179（EP1 真件字节流车道活体——标记四件 T179-RECV/LIVE/NEG/OK，双面板 336→340）起 179；M56-DNSDEEP99 笔105 t180（DNS 解析面纵深活体——pulse::dns RFC 1035 解析面 + CNAME 跟进链 + 应答缓存域——标记四件 T180-PKT/LIVE/NEG/OK，双面板 340→344）起 180；M57-AHCIRW 笔106 t181（AHCI 读/写扇区真车道纵深活体——WRITE DMA EXT (0x35) → READ DMA EXT (0x25) 真件盘面 4 KiB 数据域回环〔8 扇区单 PRDT 目 + LBA 1000 中段锚回环幂等 + 每命令单生命周期：停车道清窗→命令表重写→PxIS 全清→FRE|ST 上升沿重映射→CI 击发→DHRS/CI 清位有界轮询→收尾停车道〕+ LBA48 CFIS 五双字打包/回解语义核 + 命令头 W 位分道 + 图样发生器单事实源——标记五件 T181-WRITE/READ/COMPARE/NEG/OK，双面板 344→349）起 181；M58 开工批三笔（笔107 AHCIMPRD t182 multi-PRDT 分段车道活体——8 目混合异宽分段 4K/2K/1K/512B 18944 B=37 扇区回环 + 分段算术语义核——标记五件 T182-WRITE/READ/COMPARE/NEG/OK；笔108 AHCIFLUSH t183 FLUSH CACHE EXT (0xEA) 真车道活体——无数据段命令域 + write→flush 持久化序 + flush 后只读回读对账——标记四件 T183-FLUSH/VERIFY/NEG/OK；笔109 XHCIIRQ t184 xHCI 中断化活体——PCI INTx LevelLow 路由 + IMAN/IMOD/USBCMD.INTE 三条件武装 + 桥钩子 IP 清位计数 + QMP 注入臂 B 'b' 真件报告中断交付域——标记五件 T184-ROUTE/ARM/IRQ/NEG/OK，双面板 349→363）起 184）；M59 开工批三笔（笔110 AHCINCQ t185 AHCI NCQ/FPDMA 队列域活体——双 FPDMA 同拍在飞 + SACT 队列域 + SDB FIS 取证——标记五件 T185-QUEUE/DATA/SDB/NEG/OK；笔111 XHICHD t186 xHCI 链式 TRB TD 活体——34 B 跨缓冲双 TRB 数据段 + 单目对照臂——标记四件 T186-CHAIN/DESC/NEG/OK；笔112 USBHUB t187 USB 集线器域开工活体——RouteString 承载第二槽 + 端口域 + 位图拉取——标记四件 T187-HUB/PORT/KBD/OK，双面板 363→376（S8 required 316→329 + longrun 324→337——十三件双面入列）+ SELFTEST_EXPECTED 197/197）起 197）；M59 续批三笔（笔113 AHCINCQ2 t188 NCQ 深度扩域活体——8 tag 深队列双拍写读 + SDB finished 位图取证——标记五件 T188-DEEPW/DEEPR/SDB8/NEG/OK；笔114 XHCWRAP t189 链式 TD 跨环回绕活体——命令环 NOOP 填充回绕 + EP0 链式 TD Link 嵌域穿透 + post 自动回绕基础设施——标记五件 T189-FILL/WRAP/TDWRAP/NEG/OK；笔115 USBHUB2 t190 集线器多端口域活体——8 端口全谱扫描矩阵 + 空口复位臂 + 清域二次扫描幂等域——标记四件 T190-SCAN/CLEAR/NEG/OK，双面板 376→390（S8 required 329→343 + longrun 337→351——十四件双面入列）+ SELFTEST_EXPECTED 211/211）起 211）；M59 三线批三笔（笔116 AHCINCQERR t191 NCQ 错误恢复活体——NCQ NON-DATA 0x63 错误拍 + SDB FIS Error 域 0x04 ABRT + TFES/SACT 粘滞 + PxSERR RWC 净域 + 停车道/COMRESET 恢复拍——标记五件 T191-ERR/SERR/RECOV/NEG/OK；笔117 XHCEP1W t192 EP1 环跨回绕活体——hub EP1 位图拉取填充零 NAK 车道 + Link@63 toggle flip 穿透环首 + 回绕后对照臂——标记五件 T192-FILL/WRAP/AFTER/NEG/OK；笔118 USBHUB3 t193 hub 多层级联活体——hub1 slot3 RouteString 0x2 + kbd2 slot4 tier3 RouteString 0x12 双阶 + 级联端口域/位图拉取/kbd2 环健康——标记五件 T193-CASCADE/TIER3/STS/NEG/OK，双面板 390→405（S8 required 343→358 + longrun 351→366——十五件双面入列）+ SELFTEST_EXPECTED 214/214）起 214）；**M59 三线批暗账翻账**：SELFTEST_EXPECTED 钉回 193/193（census 实测调用数单事实源——声明总数基线漂移 +21 对账实录随批）；M60 开工批三笔（笔119 TCPCON t194 三会话并发真车道活体——tap 全闸九拍交错 + 数据回显交错 + A 臂 tick 穿插零扰隔离 + FIN 对称拆交错 + close_key 三槽归零——标记五件 T194-CONC/SCHED/ISOL/NEG/OK；笔120 TCPZWP t195 零窗探测活体车道——tap 五闸真车道承接〔8B 数据段 + 窗零宣告 + ZWP 1 B 击发段出环字节级对账 + tap 重注 + 窗重开 WindowUpdate + 数据续传〕——标记五件 T195-ZEROWIN/ARM/PROBE/WUP/OK；笔121 TCPPASS t196 被动关闭收尾活体——pulse 十态机扩域〔CloseWait/LastAck〕+ passive 三原语 + tap 真车道三步拍——标记五件 T196-PASSIVE/CLOSEWAIT/LASTACK/NEG/OK，双面板 405→420（S8 required 358→373 + longrun 366→381——十五件双面入列）+ SELFTEST 193→196/196）；M60 续批三笔（笔123 FASTRTX t197 快速重传真车道消费活体——TcpConn.frtx 接入 + e1k tap 三段丢失域三重 dup ACK → EnterRecovery → una 定点重传「RTXC」出环对账 → 出恢复 + cwnd 膨胀/收缩四元金值〔2920/7300→2920〕——标记五件 T197-TRIG/RTX/EXIT/NEG/OK；笔124 SACKBIDIR t198 SACK 双向真车道消费活体——encode_opts/parse_with_opts 选项域扩面 + on_sack_blocks 记账 + sack_una_covered 裸洞判读 → 洞位定点重传 seg1 → InOrder 补齐 8 B drain 对账收口——标记五件 T198-GEN/CONS/HOLE/NEG/OK；笔125 SLIRPEXT t199 slirp 外部真会话承接活体——内核回显服务 4242 真承接域 + 外部域段〔src=10.0.2.2〕tap 注入 + TX 取证戳五元对账 + multiboot1 cmdline「netecho」引导旗标消费面——标记五件 T199-LSTN/ECHO/FIN/NEG/OK，双面板 420→435（S8 required 373→388 + longrun 381→396——十五件双面入列）；**M60 收尾批两笔**（笔126 CONNFRTX t200 ConnTable 槽位快速重传纵深活体——vnet 全局连接表驱动域全谱拍序〔tcp_conn_frtx_dup 槽内 CcState 快速恢复拍自动随行〕+ frtx_state 五元取证 + cwnd 四元金值〔2920/7300→8760→2920〕+ 跨槽隔离 + 越界槽 NEG——标记五件 T200-DUP/INFL/EXIT/NEG/OK；笔127 CONNSACK t201 ConnTable 槽位 SACK 记账纵深活体——sack_apply 记账推进 + sack_gap 裸洞判读 → 洞位定点重传 seg2 → 洞闭合收口 + NEG 五目——标记五件 T201-APPLY/GAP/HOLE/NEG/OK，双面板 435→445（S8 required 388→398 + longrun 396→406——十件双面入列）；**M61 开工批五笔**（笔128 ECHOBIG t202 回显大载荷承接〔CAP 2048 扩容 + 600 B 整段 + 分段交错〕——标记五件 T202-BIG/SEG/NEG/FIN/OK；笔129 ECHORTX t203 回显段 RTO 重传臂〔随行武装 + 合成时刻击发 + 退避耗尽〕——标记五件 T203-ARM/ZERO/FIRE/EXHAUST/OK；笔130 USBMOUSE t204 HID mouse 语义核内核侧消费〔gold/neg 矩阵 + EP1 管线预埋〕——标记五件 T204-FEED/GOLD/NEG/PIPE/OK；笔131 AHCI2P t205 第二端口并行车道〔端口 1 IDENTIFY + 读写回环 + 空口 NEG〕——标记五件 T205-PI/IDENT/RW/NEG/OK；笔132 LAYOUT t206 布局政策域〔layout_plan 金值 + 裁剪 + apply_layout〕——标记五件 T206-PLAN/GOLD/CLIP/NEG/OK，双面板 445→470（S8 required 398→423 + longrun 406→431——廿五件双面入列）+ SELFTEST 201→206/206）。**随行暗账翻账**：SELFTEST_EXPECTED 漏改修正（v0.47.0 定版轮面板 398/406 已扩但 EXPECTED 停留 199/199——若冒烟全绿将误判 FAIL 的潜伏偏差，本批修正 206/206 对账实录随批）。。**M63 开工批三笔**（笔138 ZORDER t212 + 笔139 HIDDESC t213 + 笔140 LOGARC t214，双面板 495→510〔S8 required 448→463 + longrun 456→471〕+ SELFTEST 211→214/214）。**M63 收尾批两笔**（笔141 DRAWSEQ t215 绘制序消费接线〔draw_order_z 环域 z 秩单事实源 + 创建期挂顶 + 销毁域摘除〕+ 笔142 HIDUSE t216 descriptor usage 精判〔parse_report_desc_usage usage 键控 X@1/Y@2/Wheel@3 + 真件 52 B 精判对账〕——标记十件 T215-REG/RAISE/NEG/OK + T216-USE/REAL/LIVE/NEG/OK，双面板 510→519〔S8 required 463→472 + longrun 471→480〕+ SELFTEST 214→216/216）。**M64 开工批三笔**（笔144 STACKAPI t217 堆叠序 API 客户端域〔lumina_window v1 三请求 wire 真车道 + zorder 环同源核消费〕+ 笔145 AHCIBATCH t218 齐宽满额批车道〔64 扇区单命令 DMA 回环 + OOB 探针〕+ 笔146 KLOG t219 结构化日志环形账面〔等级/域/时戳/环覆写/楼层过滤〕——标记十三件 T217-BIND/RAISE/LOWER/ACT/NEG/OK + T218-BATCH/NEG/OK + T219-KLOG/FILT/WRAP/OK，双面板 519→532〔S8 required 472→485 + longrun 480→493〕+ SELFTEST 216→219/219）。**M64 续批一笔**（笔147 ANNOUNCE t220 lumina_window 常驻公告面翻账 + 真客户端 bind 车道——常驻公告 156→192 B 六目〔内核 40+ 处字节账 + WC_SVC/INPUT 双 ELF gen 同源随行〕——标记五件 T220-ANN/BIND/STACK/NEG/OK，双面板 532→537〔S8 required 485→490 + longrun 493→498〕+ SELFTEST 219→220/220）。**M65 开工批两笔**（笔148 PMWIN t221 物理机专属窗六项〔R1/R3/R1′/R4/R6/R8——真机窗成像/锚窗全缺专属语义 + boot 闸 + boot 行 LUMINA-PMWIN-BOOT〕+ 笔149 KLOGOUT t222 klog 出域消费面〔SYS_KLOG_SNAPSHOT(52)/SYS_KLOG_CLOCK(53)——ABI v0.27〕——标记十一件 T221-LANE/GATE/MATER/NEG/OK〔+boot 行〕+ T222-LINE/CONS/TSMS/NEG/OK，双面板 537→548〔S8 required 490→501 + longrun 498→509——十一标记双面入列〕+ SELFTEST 220→222/222）。
-const SELFTEST_EXPECTED: &str = "222/222";
+/// 自检标记总数（与内核 SELFTEST_TOTAL 同步；M12 完成态 = 43，M13-② 起 46，M15 起 52，M16 起 55，M17 起 58，M18 起 62，M21-③ 起 63，M23 起 65，M23-B 起 67，M23-C1 起 68，M23-C2 起 69，M23-C3 起 71，M24-S1 起 72，M24-C1 起 73，M25-T1 起 75，M26-T1 起 76，M28-T1 起 77，M27-N2 起 78，M31-T1 起 80，M32-T1 起 81，M33-T1 起 82，M34-B2 起 83，M35-BBa 起 84，M35-BBb 起 85，M36-N1 起 86，M36-BB3b 起 87，M37-A1b 起 88，M37-N1 起 89，M38-SP1 起 90，M38-TCP1 起 91，M39-BBLS 起 92，M39-MU 起 93，M39-DPMS 起 94；M40-ASH2 t95 备置撤闸空缺跳号如实登记；M40-CRYSTAL t96 起 95；M40-CAT t97 起 96；M41-笔① t95 转正（栈 grow 缺陷族修复落域）起 97；M41-笔② t98（块层字节域取证矩阵）起 98；M41-笔③ t99（saved-set+补充组矩阵）起 99；M41-笔④ t100（ash 交互面）起 100；M42-FBDEV1 t101（用户态 fb 驱动进程移交链）起 101；M42-FBSVC2 t102（常驻 fbdev 服务活体）起 102；M42-UNIX3 t103（unix socket 域 + Wayland wire 语义面活体）起 103；M42-COMP4 t104（合成器进程面：常驻 waycomp 合流电气面 + 阻塞 accept/EOF 对端终结面 + cascade 仲裁策略承接）起 104；M42-ELF5 t105（用户态 ELF 播种 lane：ring3 编译进程承接）+ t106（桌面链 wl_shm/fd 传递活体）起 106；M42-GEOM6 t107（重排改写面）+ t108（fbdev 驱动进程 ELF 化迁移活体）起 108；M42-INPUT7 t109（waycomp 主体迁移前置：输入链活体）起 109；M42-WAYCOMP8 t110（waycomp 主体 ELF 化迁移活体）起 110；M42-WAYCOMP9 笔⑨ t110 环内升级（客户端全谱 walk + 畸形拒收探针——WIRE 标记 +1，t 号/总数不变，双面板 65）；M42-WAYCOMP10 t111（内核 ISR/抢占路径寄存器契约面标本活体）起 111；M42-WAYCOMP11 笔⑪ t112（卫生批次活体：argv 真消费 + shm 池回收 + 服务重启面）起 112；M42-WAYCOMP12 笔⑫ t113（输入守护 + 阻塞等待双域活体）起 113；M42-WAYCOMP13 笔⑬ t114（evdev 键码映射 + keymap 内容面活体）起 114；M42-WAYCOMP14 笔⑭ t115（wl_pointer axis 族/frame 活体）起 115；M42-WAYCOMP15 笔⑮ t116（wl_keyboard modifiers 语义活体）起 116；M42-WAYCOMP16 笔⑯ t117（输入队列多产者域活体）起 117；M42-WAYCOMP17 笔⑰ t118（kbd→waycomp ISR 转接臂活体）起 118；M42-WAYCOMP18 笔⑱ t119（display.sync/wl_callback 多注册表面活体）起 119；M42-WAYCOMP19 笔⑲ t120（毫秒时间源活体）起 120；M42-DMG20 笔⑳ t121（damage 联合域 SYNC 矩形活体）起 121；M42-DMGC21 笔㉑ t122（commit 发布域批量化活体）起 122；M42-DMGC22 笔㉒ t123（frame callback delete_id 复用面活体）起 123；M42-DMGI24 笔㉔ t124（kbd→waycomp ISR 臂指针/轴域扩展活体）起 124；M42-AUX25 笔㉕ t125（PS/2 aux IRQ12 电气源接线活体）起 125；M42-RDTSC26 笔㉖ t126（rdtsc lfence 序列化读活体）起 126；M42-DMG27 笔㉗ t127（联合域上限细化活体）起 127；M42-DMG28 笔㉘ t128（指针 16px 粗粒度域联动活体）起 128；M42-SPRITE29 笔㉙ t129（光标 sprite 渲染面活体）起 129；M42-AUXR3 笔㉚ t130（ring3 aux 驱动进程活体）起 130；M42-PTRLINK 笔㉛ t131（Enter/Leave 域联动活体）起 131；M42-WHEEL32 笔㉜ t132（IntelliMouse 轮询命令链 + wl_pointer axis 电气源活体：标记五件——T132-ANCHOR/KNOCK/AXIS/SIGN/OK，双面板 130→135）起 132；M42-CLICKF33 笔㉝ t133（click-to-focus 焦点迁移联动面活体：标记五件——T133-BASE/CLICK/MIGRATE/IDEMP/OK，双面板 135→140）起 133；M42-KBREP34 笔㉞ t134（wl_keyboard.repeat_info 键重复公告面活体：标记四件——T134-ANCHOR/REPEAT/NEG/OK，双面板 140→144）起 134；M43-AV12036 笔㊱ t135（wl_pointer.axis_value120 离散步进语义活体：标记四件——T135-ANCHOR/V120/SIGN/OK，双面板 144→148）起 135；M43-KBREP37 笔㊷ t136（键重复生产域 + set_cursor 请求域活体：标记四件——T136-REPEATINFO/REPS/SETCUR/OK，双面板 148→152）起 136；M43-PRIO38 笔电解 t137（产者优先级域活体：标记四件——T137-ANCHOR/BOOT/SEMANTIC/OK，双面板 152→156）起 137；M43-TSC39 笔㊹ t138（TSC deadline one-shot 定时器活体：标记四件——T138-FEATURE/ENABLE/ONESHOT/OK，双面板 156→160）起 138；M43-HWDW40 笔㊺ t139（Explorer 型别链 + IMEX 族谱解码活体：标记五件——T139-ANCHOR/EXPLORER/HWDW/SIGN/OK，双面板 160→165）起 139；M43-CURSOR41 笔㊻ t140（光标直迁域活体：标记四件——T140-BASE/RELINK/IDEMP/OK，双面板 165→169）起 140；M44-MAP42 笔㊼ t141（创建期/map 域直迁活体：标记五件——T141-OPEN/IDEMP/CROSS/BACK/OK，双面板 169→174）起 141；M44-AUXW43 笔㊽ t142（boot wheel/explorer 接线切换活体：标记四件——T142-BOOT/FAMILY/V0/OK + boot 取证行 LUMINA-AUX-BOOT-EXPLORER 双面入列，双面板 174→179）起 142；M44-TSCRG44 笔㊾ t143（真机窗口 TSC deadline 全谱对账活体：标记四件——T143-FEATURE/ONESHOT/REARM/OK，双面板 179→183）起 143；M45-BIT245 笔㊿ t144（真机窗口 bit24=1 CPUID 逐位对账活体：标记四件——T144-AUTH/BITS/JUDGE/OK，双面板 183→187）起 144；M45-MPMC46 笔51 t145（MPMC 环替换 SpinLock 串行化活体：标记四件——T145-STRUCT/MPMC/ISR/OK，双面板 187→191）起 145；M45-RECON47 笔52 t146（真机窗口 bit24=1 实测对账活体：标记四件——T146-WINDOW/PLAN/ROUTE/OK，双面板 191→195）起 146；M46-LDEXEC49 笔55 t147（harbor 机械执行面 ld-lumina.so 交付批活体：ET_DYN 结构判读 + 装载映射/分级缓冲 + GNU 哈希决议链 + 重定位四类写面 + TLS Variant II 布点 + init/fini 互逆序 + dlopen 族 + H-P03 四段打点——标记六件——T147-MAP/RELOC/TLS/INIT/BUDGET/OK，双面板 195→201）起 147；M47-LDCONS53 笔60 t148（装载计划消费面 + ld-lumina.so 本体交付批活体：本体真件机械链 + exec_plan 消费动作序列 + ring3 消费活体〔SYS_MMAP(46)/SYS_MPROTECT(47) 双车道 + 映射页代码 call + 负例三目〕+ 登记面——标记六件——T148-SO/LIVE/REG/OK + 探针面 PROBE/ELEC，双面板 201→207）起 148；M47-DLOPEN54 笔61 t149（dlopen 真消费面活体：DT_NEEDED 装载序真消费链 + ring3 自装载链〔SYS_MMAP(46) 四窗 + rep movsb 拷贝 + ring3 重定位写面 + RX 终旗×2 + call ldlumina_boot + GOT[2] 间呼 core_fn + COPY 读回 + BSS 尾零 + 负例二目 → EXIT(89)〕+ 登记面四行——标记四件 T149-CHAIN/LIVE/REG/OK + 探针面 PROBE/ELEC，双面板 207→213）起 149）；M48-PLTGOT55 笔63 t150（PLT/GOT 惰性绑定电气执行活体——标记四件 T150-PLT/LIVE/REG/OK + 探针面 PROBE/ELEC，双面板 213→219）起 150）；M48-DLSYM56 笔64 t151（dlsym 跨模块查找电气面活体——标记四件 T151-SYM/LIVE/REG/OK + 探针面 PROBE/ELEC，双面板 219→225）起 151）；M48-INIT57 笔65 t152（init_array 执行域活体——标记四件 T152-SO/INIT/LEDGER/OK，双面板 225→229）起 152）；M49-DLCLOSE58 笔67 t153（dlclose 真消费链执行域活体——链卸载序真消费〔依赖先卸 + Kept 幂等 + 末次出册〕+ 单件链 fini 执行台账金值〔读回原值域 + 直取域 + 互逆〕+ 三负例——标记四件 T153-CLOSE/FINI/NEG/OK，双面板 229→233）起 153）；M49-FINI59 笔68 t154（.fini_array 终局执行域活体——终局 fini 台账 + 终局清算 + 两负例——标记四件 T154-EXIT/CLEAR/NEG/OK，双面板 233→237）起 154）；M49-TLS60 笔69 t155（TLS 执行域活体——四模型写面 + DTV 扩展真做 + 三负例——标记四件 T155-WRITE/DTV/NEG/OK，双面板 237→241）起 155）；M49-PGRP62 笔71 t156（进程组/会话域活体——语义核矩阵 + 真车道 + 新码首用——标记四件 T156-MATRIX/LIVE/NEG/OK，双面板 241→245）起 156）；M50-EEXEC65 笔75 t157（EACCES exec 记账域活体——语义核 EACCES 维度 e1..e4 + 真车道 ERR_ACCES(16) 新码首用 + 清位对照放行 + err_to_errno 映射核验——标记四件 T157-MATRIX/LIVE/NEG/OK，双面板 245→249）起 157）；M50-TEXT69 笔79 t158（文本渲染消费面活体——FONT8X16 两域 1520 B 直对账 + title_bar_px 全谱 + render_text 画布对账——标记三件 T158-ANCHOR/RENDER/OK，双面板 249→252）起 158）；M50-XDGSHELL67 笔77 t159（xdg_shell 电气闭环活体——真车道全生命周期 + 标题带动态域 + 会话面负例五目——标记四件 T159-LOOP/TITLE/NEG/OK，双面板 252→256）起 159）；M50-IOPB71 笔81 t160（IOPB 挂 TSS 硬件面活体——挂载取证三元组 + 位域全谱 + ring3 端口电气探针直呼 in/out GP 零显形收割 + 重建面负例——标记四件 T160-IOPB/LIVE/NEG/OK，双面板 256→260）起 160）；M50-MUSLRUN72 笔82 t161（musl 动态全链真件 ring3 真执行活体——双真件页域装载 + 解释器真车道 + 静态/损件双 NEG fail-visible——标记五件 T161-DYN/DYN-OK〔内容面〕/LIVE/NEG/OK，双面板 260→265）起 161）；M51-EXECDYN73 笔84 t162（ring3 SYS_EXEC 动态分流活体——动态分流臂 + 同任务 CR3 替换 musl 真执行 + NEG 三目——标记四件 T162-EXEC/LIVE/NEG/OK，双面板 265→269）起 162）；M51-VECFONT74 笔85 t163（矢量字体栅格化活体——真件语义锚 + python 同源金值对账 + NEG 三目——标记四件 T163-ANCHOR/RENDER/NEG/OK，双面板 269→273）起 163）；M51-XDGPOP75 笔86 t164（xdg_popup 尺寸交互族活体——真车道 popup/size 双车道〔size-configure(1904,944) 单窗盒金值 + placement(14,28) 官方定位公式金值 + min/max 双向钳 (1000,900) + 父窗收场 popup_done 派生域〕+ clamp_minmax 语义核全谱 + 会话面 NEG 七目——标记五件 T164-LOOP/POPUP/SIZE/NEG/OK，双面板 273→278）起 164）；M51-NIC76 笔87 t165（真实 NIC 驱动 Intel 82540EM 活体——PCI 8086:100E 探针 + BAR0 MMIO + CTRL.SLU/STATUS.LU 链路面 + MAC 双车道〔EERD 寄存器车道先行 + RAL/RAH 自动车道回退——车道戳实录〕+ TX/RX 描述符环装配 + ARP 电气回环〔slirp n1 独立网段 who-has 10.0.2.2 应答 spa 断言〕+ NEG 三目〔NotUp/BadLen/idle〕——标记四件 T165-BRINGUP/LIVE/NEG/OK，双面板 278→282）起 165）；M52-E1KIRQ77 笔89 t166（e1000 中断面活体——IOAPIC 路由基础设施〔0xFEC00000 恒等映射 + VERSION/entries 读出 + 全表 mask 收敛〕+ PCI int pin/line 读出 + route〔ISA line → 0x44，BSP LAPIC，level+low〕+ 写后读回五位域对账 + IMS 武装（TXDW|RXT0）+ ARP 二轮通知域计数推进 + NEG 三目〔屏蔽零送达/再武装推进/ICR 净域〕——标记四件 T166-IRQ/LIVE/NEG/OK，双面板 282→286）起 166；M52-POPCON78 笔90 t167（popup 约束域收口活体——place_in_bounds 官方施策序〔flip→slide→resize 逐轴 + 屏域裁剪〕+ v3 reposition 面〔repositioned→configure 官方序双事件〕+ 嵌套父域 + popup_done 传递闭包 + NEG 六目——标记五件 T167-LOOP/REPOS/NEST/NEG/OK，双面板 286→291）起 167）；M52-VULK79 笔91 t168（GPU 加速车道活体——prism::gfx 命令缓冲/队列语义面消费〔Vulkan vkCmd* 同构三域——Fill 行块加速 + Blit 行块/forward-copy + Blend Q8 定点混合〕+ 屏域裁剪 + fence 账户面 + 确定性感锚逐位一致——标记四件 T168-CMD/LIVE/NEG/OK，双面板 291→295）起 168）；M52-HWVULK80 笔92 t169（硬件 Vulkan 队列活体——标记四件 T169-QFAM/ICD/HW/OK）起 169；M52-PCIQLR81 笔93 t170（真机 PCI level+low 口径复评面活体——标记四件 T170-PROF/READBACK/NEG/OK，双面板 295→303〔T169/T170 八件入 required/longrun 双面〕）起 170）；M53-E1KNET82 笔95 t171（e1000↔pulse 接线活体——TX 组帧车道〔pulse::udp/pulse::tcp 官方编码核 + 伪头校验和〕+ RX 分派闸〔ARP 族 + ICMP 三目 + UDP/TCP 解析核 + 校验和 fail-visible〕+ CORE 合成帧语义核七目 + 三相电气回环〔ICMP echo 反射 + DHCP offer 真消费 + TCP SYN→RST——slirp n1 零宿主监听依赖〕——标记五件 T171-CORE/ICMP/UDP/TCP/OK，双面板 303→308）起 171；M53-XDGSTAT83 笔96 t172（xdg_toplevel 状态族消费面活体——标记四件 T172-CORE/WIRE/SESS/OK，双面板 308→312）起 172；M53-CONN84 笔97 t173（e1k↔pulse ConnTable 连接表驱动纵深活体——pulse::tcp 五面承接 + 三相回环之上的 TCP 全握手八拍 + tap 全闸 + NEG 三目——标记五件 T173-TAP/HS/DATA/TEARDOWN/OK，双面板 312→317）起 173；M53-XDGACT85 笔98 t174（状态族 activated/tiled 枚举域扩展活体——决策核扩域谱 + wire 扩域编组 + 会话域 kb_focus 联动/set_tiled 政策域真车道 + 域外 NEG——标记四件 T174-CORE/WIRE/SESS/OK，双面板 317→321）起 174；M55-XHCIRE97 笔102 t178（USB 栈重建批·xHCI bring-up 电气链活体——标记四件 T178-SCAN/LIVE/NEG/OK，双面板 332→336）起 178；M55-XHIDEV98 笔103 t179（EP1 真件字节流车道活体——标记四件 T179-RECV/LIVE/NEG/OK，双面板 336→340）起 179；M56-DNSDEEP99 笔105 t180（DNS 解析面纵深活体——pulse::dns RFC 1035 解析面 + CNAME 跟进链 + 应答缓存域——标记四件 T180-PKT/LIVE/NEG/OK，双面板 340→344）起 180；M57-AHCIRW 笔106 t181（AHCI 读/写扇区真车道纵深活体——WRITE DMA EXT (0x35) → READ DMA EXT (0x25) 真件盘面 4 KiB 数据域回环〔8 扇区单 PRDT 目 + LBA 1000 中段锚回环幂等 + 每命令单生命周期：停车道清窗→命令表重写→PxIS 全清→FRE|ST 上升沿重映射→CI 击发→DHRS/CI 清位有界轮询→收尾停车道〕+ LBA48 CFIS 五双字打包/回解语义核 + 命令头 W 位分道 + 图样发生器单事实源——标记五件 T181-WRITE/READ/COMPARE/NEG/OK，双面板 344→349）起 181；M58 开工批三笔（笔107 AHCIMPRD t182 multi-PRDT 分段车道活体——8 目混合异宽分段 4K/2K/1K/512B 18944 B=37 扇区回环 + 分段算术语义核——标记五件 T182-WRITE/READ/COMPARE/NEG/OK；笔108 AHCIFLUSH t183 FLUSH CACHE EXT (0xEA) 真车道活体——无数据段命令域 + write→flush 持久化序 + flush 后只读回读对账——标记四件 T183-FLUSH/VERIFY/NEG/OK；笔109 XHCIIRQ t184 xHCI 中断化活体——PCI INTx LevelLow 路由 + IMAN/IMOD/USBCMD.INTE 三条件武装 + 桥钩子 IP 清位计数 + QMP 注入臂 B 'b' 真件报告中断交付域——标记五件 T184-ROUTE/ARM/IRQ/NEG/OK，双面板 349→363）起 184）；M59 开工批三笔（笔110 AHCINCQ t185 AHCI NCQ/FPDMA 队列域活体——双 FPDMA 同拍在飞 + SACT 队列域 + SDB FIS 取证——标记五件 T185-QUEUE/DATA/SDB/NEG/OK；笔111 XHICHD t186 xHCI 链式 TRB TD 活体——34 B 跨缓冲双 TRB 数据段 + 单目对照臂——标记四件 T186-CHAIN/DESC/NEG/OK；笔112 USBHUB t187 USB 集线器域开工活体——RouteString 承载第二槽 + 端口域 + 位图拉取——标记四件 T187-HUB/PORT/KBD/OK，双面板 363→376（S8 required 316→329 + longrun 324→337——十三件双面入列）+ SELFTEST_EXPECTED 197/197）起 197）；M59 续批三笔（笔113 AHCINCQ2 t188 NCQ 深度扩域活体——8 tag 深队列双拍写读 + SDB finished 位图取证——标记五件 T188-DEEPW/DEEPR/SDB8/NEG/OK；笔114 XHCWRAP t189 链式 TD 跨环回绕活体——命令环 NOOP 填充回绕 + EP0 链式 TD Link 嵌域穿透 + post 自动回绕基础设施——标记五件 T189-FILL/WRAP/TDWRAP/NEG/OK；笔115 USBHUB2 t190 集线器多端口域活体——8 端口全谱扫描矩阵 + 空口复位臂 + 清域二次扫描幂等域——标记四件 T190-SCAN/CLEAR/NEG/OK，双面板 376→390（S8 required 329→343 + longrun 337→351——十四件双面入列）+ SELFTEST_EXPECTED 211/211）起 211）；M59 三线批三笔（笔116 AHCINCQERR t191 NCQ 错误恢复活体——NCQ NON-DATA 0x63 错误拍 + SDB FIS Error 域 0x04 ABRT + TFES/SACT 粘滞 + PxSERR RWC 净域 + 停车道/COMRESET 恢复拍——标记五件 T191-ERR/SERR/RECOV/NEG/OK；笔117 XHCEP1W t192 EP1 环跨回绕活体——hub EP1 位图拉取填充零 NAK 车道 + Link@63 toggle flip 穿透环首 + 回绕后对照臂——标记五件 T192-FILL/WRAP/AFTER/NEG/OK；笔118 USBHUB3 t193 hub 多层级联活体——hub1 slot3 RouteString 0x2 + kbd2 slot4 tier3 RouteString 0x12 双阶 + 级联端口域/位图拉取/kbd2 环健康——标记五件 T193-CASCADE/TIER3/STS/NEG/OK，双面板 390→405（S8 required 343→358 + longrun 351→366——十五件双面入列）+ SELFTEST_EXPECTED 214/214）起 214）；**M59 三线批暗账翻账**：SELFTEST_EXPECTED 钉回 193/193（census 实测调用数单事实源——声明总数基线漂移 +21 对账实录随批）；M60 开工批三笔（笔119 TCPCON t194 三会话并发真车道活体——tap 全闸九拍交错 + 数据回显交错 + A 臂 tick 穿插零扰隔离 + FIN 对称拆交错 + close_key 三槽归零——标记五件 T194-CONC/SCHED/ISOL/NEG/OK；笔120 TCPZWP t195 零窗探测活体车道——tap 五闸真车道承接〔8B 数据段 + 窗零宣告 + ZWP 1 B 击发段出环字节级对账 + tap 重注 + 窗重开 WindowUpdate + 数据续传〕——标记五件 T195-ZEROWIN/ARM/PROBE/WUP/OK；笔121 TCPPASS t196 被动关闭收尾活体——pulse 十态机扩域〔CloseWait/LastAck〕+ passive 三原语 + tap 真车道三步拍——标记五件 T196-PASSIVE/CLOSEWAIT/LASTACK/NEG/OK，双面板 405→420（S8 required 358→373 + longrun 366→381——十五件双面入列）+ SELFTEST 193→196/196）；M60 续批三笔（笔123 FASTRTX t197 快速重传真车道消费活体——TcpConn.frtx 接入 + e1k tap 三段丢失域三重 dup ACK → EnterRecovery → una 定点重传「RTXC」出环对账 → 出恢复 + cwnd 膨胀/收缩四元金值〔2920/7300→2920〕——标记五件 T197-TRIG/RTX/EXIT/NEG/OK；笔124 SACKBIDIR t198 SACK 双向真车道消费活体——encode_opts/parse_with_opts 选项域扩面 + on_sack_blocks 记账 + sack_una_covered 裸洞判读 → 洞位定点重传 seg1 → InOrder 补齐 8 B drain 对账收口——标记五件 T198-GEN/CONS/HOLE/NEG/OK；笔125 SLIRPEXT t199 slirp 外部真会话承接活体——内核回显服务 4242 真承接域 + 外部域段〔src=10.0.2.2〕tap 注入 + TX 取证戳五元对账 + multiboot1 cmdline「netecho」引导旗标消费面——标记五件 T199-LSTN/ECHO/FIN/NEG/OK，双面板 420→435（S8 required 373→388 + longrun 381→396——十五件双面入列）；**M60 收尾批两笔**（笔126 CONNFRTX t200 ConnTable 槽位快速重传纵深活体——vnet 全局连接表驱动域全谱拍序〔tcp_conn_frtx_dup 槽内 CcState 快速恢复拍自动随行〕+ frtx_state 五元取证 + cwnd 四元金值〔2920/7300→8760→2920〕+ 跨槽隔离 + 越界槽 NEG——标记五件 T200-DUP/INFL/EXIT/NEG/OK；笔127 CONNSACK t201 ConnTable 槽位 SACK 记账纵深活体——sack_apply 记账推进 + sack_gap 裸洞判读 → 洞位定点重传 seg2 → 洞闭合收口 + NEG 五目——标记五件 T201-APPLY/GAP/HOLE/NEG/OK，双面板 435→445（S8 required 388→398 + longrun 396→406——十件双面入列）；**M61 开工批五笔**（笔128 ECHOBIG t202 回显大载荷承接〔CAP 2048 扩容 + 600 B 整段 + 分段交错〕——标记五件 T202-BIG/SEG/NEG/FIN/OK；笔129 ECHORTX t203 回显段 RTO 重传臂〔随行武装 + 合成时刻击发 + 退避耗尽〕——标记五件 T203-ARM/ZERO/FIRE/EXHAUST/OK；笔130 USBMOUSE t204 HID mouse 语义核内核侧消费〔gold/neg 矩阵 + EP1 管线预埋〕——标记五件 T204-FEED/GOLD/NEG/PIPE/OK；笔131 AHCI2P t205 第二端口并行车道〔端口 1 IDENTIFY + 读写回环 + 空口 NEG〕——标记五件 T205-PI/IDENT/RW/NEG/OK；笔132 LAYOUT t206 布局政策域〔layout_plan 金值 + 裁剪 + apply_layout〕——标记五件 T206-PLAN/GOLD/CLIP/NEG/OK，双面板 445→470（S8 required 398→423 + longrun 406→431——廿五件双面入列）+ SELFTEST 201→206/206）。**随行暗账翻账**：SELFTEST_EXPECTED 漏改修正（v0.47.0 定版轮面板 398/406 已扩但 EXPECTED 停留 199/199——若冒烟全绿将误判 FAIL 的潜伏偏差，本批修正 206/206 对账实录随批）。。**M63 开工批三笔**（笔138 ZORDER t212 + 笔139 HIDDESC t213 + 笔140 LOGARC t214，双面板 495→510〔S8 required 448→463 + longrun 456→471〕+ SELFTEST 211→214/214）。**M63 收尾批两笔**（笔141 DRAWSEQ t215 绘制序消费接线〔draw_order_z 环域 z 秩单事实源 + 创建期挂顶 + 销毁域摘除〕+ 笔142 HIDUSE t216 descriptor usage 精判〔parse_report_desc_usage usage 键控 X@1/Y@2/Wheel@3 + 真件 52 B 精判对账〕——标记十件 T215-REG/RAISE/NEG/OK + T216-USE/REAL/LIVE/NEG/OK，双面板 510→519〔S8 required 463→472 + longrun 471→480〕+ SELFTEST 214→216/216）。**M64 开工批三笔**（笔144 STACKAPI t217 堆叠序 API 客户端域〔lumina_window v1 三请求 wire 真车道 + zorder 环同源核消费〕+ 笔145 AHCIBATCH t218 齐宽满额批车道〔64 扇区单命令 DMA 回环 + OOB 探针〕+ 笔146 KLOG t219 结构化日志环形账面〔等级/域/时戳/环覆写/楼层过滤〕——标记十三件 T217-BIND/RAISE/LOWER/ACT/NEG/OK + T218-BATCH/NEG/OK + T219-KLOG/FILT/WRAP/OK，双面板 519→532〔S8 required 472→485 + longrun 480→493〕+ SELFTEST 216→219/219）。**M64 续批一笔**（笔147 ANNOUNCE t220 lumina_window 常驻公告面翻账 + 真客户端 bind 车道——常驻公告 156→192 B 六目〔内核 40+ 处字节账 + WC_SVC/INPUT 双 ELF gen 同源随行〕——标记五件 T220-ANN/BIND/STACK/NEG/OK，双面板 532→537〔S8 required 485→490 + longrun 493→498〕+ SELFTEST 219→220/220）。**M65 开工批两笔**（笔148 PMWIN t221 物理机专属窗六项〔R1/R3/R1′/R4/R6/R8——真机窗成像/锚窗全缺专属语义 + boot 闸 + boot 行 LUMINA-PMWIN-BOOT〕+ 笔149 KLOGOUT t222 klog 出域消费面〔SYS_KLOG_SNAPSHOT(52)/SYS_KLOG_CLOCK(53)——ABI v0.27〕——标记十一件 T221-LANE/GATE/MATER/NEG/OK〔+boot 行〕+ T222-LINE/CONS/TSMS/NEG/OK，双面板 537→548〔S8 required 490→501 + longrun 498→509——十一标记双面入列〕+ SELFTEST 220→222/222）。**M65 续批一笔**（笔150 PXWIN t223 像素级渲染接线——pmwin 窗槽 → fb 合成执行器窗格五标记双面入列〔T223-PLAN/PAINT/WIRE/NEG/OK〕，双面板 548→558〔S8 required 501→506 + longrun 509→514〕；随行笔151 ATTRDX 归因器 DX——attr 模块单事实源 + attribute 子命令 + 宿主测试五件无 census 项）+ SELFTEST 222→223/223。
+const SELFTEST_EXPECTED: &str = "223/223";
 
 /// TLV 请求帧：tag 0x0007，value = b"lumina-m5"。
 const TLV_REQ: &[u8] = &[
@@ -378,26 +441,36 @@ const TLV_REQ: &[u8] = &[
 const TLV_RESP_VALUE_LEN: usize = 13;
 
 /// swap scratch 盘（M7-B：1 MiB 全零，挂从通道主盘 index=2；
-/// 位于 lumina-build 产物区，不入源码树）。
-const SWAP_IMG: &str = "/home/z/my-project/lumina-build/runtime/swap.img";
+/// 位于 lumina-build 产物区，不入源码树；M65 续批通用化收口——
+/// build_root() 派生）。
+fn swap_img() -> String {
+    format!("{}/runtime/swap.img", build_root())
+}
 
 /// LFS1 数据盘（M17-①：1 MiB 全零，挂主通道从盘 index=1；空白盘首次
 /// 挂载即格式化，产物区纪律同 swap 盘）。全零重建 = 每轮冒烟从空白
 /// 介质起步（格式化路径确定性覆盖；持久化断言在盘内跨卸载重挂）。
-const DISK_IMG: &str = "/home/z/my-project/lumina-build/runtime/disk.img";
+fn disk_img() -> String {
+    format!("{}/runtime/disk.img", build_root())
+}
 
 /// SATA 试验盘（t176 IDENTIFY 金值域——4 MiB = 8192 扇区，文件缺失
 /// 即建：raw 零填域，扇区数 = 尺寸/512 恒定）。
-const SATA_IMG: &str = "/home/z/my-project/lumina-build/runtime/sata-test.img";
+fn sata_img() -> String {
+    format!("{}/runtime/sata-test.img", build_root())
+}
 /// M61-AHCI2P（笔131）第二盘面（AHCI 端口 1——双盘并行车道域）。
-const SATA2_IMG: &str = "/home/z/my-project/lumina-build/runtime/sata-test2.img";
+fn sata2_img() -> String {
+    format!("{}/runtime/sata-test2.img", build_root())
+}
 /// SATA 试验盘扇区数（4 MiB / 512 B——t176 sectors 金值）。
 const SATA_SECTORS: u64 = 8192;
 
 /// 确保 SATA 试验盘在位（缺失即建 + 定长截断——幂等域）。
 fn ensure_sata_img() {
     use std::io::Write as _;
-    let path = std::path::Path::new(SATA_IMG);
+    let sata = sata_img();
+    let path = std::path::Path::new(&sata);
     let want = SATA_SECTORS * 512;
     let exists = path.metadata().map(|m| m.len() == want).unwrap_or(false);
     if exists {
@@ -413,7 +486,8 @@ fn ensure_sata_img() {
 /// [`ensure_sata_img`] 幂等域同谱）。
 fn ensure_sata2_img() {
     use std::io::Write as _;
-    let path = std::path::Path::new(SATA2_IMG);
+    let sata = sata2_img();
+    let path = std::path::Path::new(&sata);
     let want = SATA_SECTORS * 512;
     let exists = path.metadata().map(|m| m.len() == want).unwrap_or(false);
     if exists {
@@ -427,63 +501,81 @@ fn ensure_sata2_img() {
 
 /// M33-F1：busybox 介质路径（multiboot module 通道 = QEMU `-initrd`）。
 /// 缺位时 S8 fail-visible（制备证据链必修；一次性获取 =
-/// scripts/busybox-fetch.sh）。
-const BUSYBOX_MEDIA: &str = "/home/z/my-project/lumina-build/runtime/busybox/busybox";
+/// scripts/busybox-fetch.sh；M65 续批通用化收口——build_root() 派生）。
+fn busybox_media() -> String {
+    format!("{}/runtime/busybox/busybox", build_root())
+}
 
 /// M50-MUSLRUN72 笔82：动态链真件介质路径（multiboot module 1/2 通道 =
 /// `-initrd` 逗号多模块；在库真件 artifacts/musl——Alpine v3.19 musl
 /// 1.2.4 ld-musl-x86_64.so.1 + busybox 1.36.1 动态 PIE，笔80 MUSL70
-/// 入库）。缺位时 S8 fail-visible。
-const MUSL_DYN_MEDIA: &str = "/home/z/my-project/lumina-os/artifacts/musl/busybox-dynamic";
-const MUSL_INTERP_MEDIA: &str = "/home/z/my-project/lumina-os/artifacts/musl/ld-musl-x86_64.so.1";
+/// 入库）。缺位时 S8 fail-visible（M65 续批通用化收口——
+/// workspace_root() 派生，任意克隆位置可用）。
+fn musl_dyn_media() -> String {
+    format!("{}/artifacts/musl/busybox-dynamic", workspace_root())
+}
+fn musl_interp_media() -> String {
+    format!("{}/artifacts/musl/ld-musl-x86_64.so.1", workspace_root())
+}
 
 /// M51-VECFONT74 笔85：矢量字体真件介质路径（multiboot module 3 通道；
 /// 在库真件 artifacts/fonts——DejaVu Sans Mono 1.16，笔85 入库）。
-/// 缺位时 S8 fail-visible。
-const VECFONT_MEDIA: &str = "/home/z/my-project/lumina-os/artifacts/fonts/DejaVuSansMono.ttf";
+/// 缺位时 S8 fail-visible（workspace_root() 派生）。
+fn vecfont_media() -> String {
+    format!("{}/artifacts/fonts/DejaVuSansMono.ttf", workspace_root())
+}
 
 /// 四模块 initrd 参数（busybox 静态 + busybox-dynamic + ld-musl +
 /// DejaVuSansMono.ttf——逗号多模块 = multiboot module 0/1/2/3 顺序
 /// 注入，boot staging 四件媒体通道同步）。
 fn initrd_media() -> String {
-    format!("{BUSYBOX_MEDIA},{MUSL_DYN_MEDIA},{MUSL_INTERP_MEDIA},{VECFONT_MEDIA}")
+    format!(
+        "{},{},{},{}",
+        busybox_media(),
+        musl_dyn_media(),
+        musl_interp_media(),
+        vecfont_media()
+    )
 }
 
 /// S8 实体；返回是否全部断言通过。
 fn smoke_inner() -> bool {
     // 0) swap 盘就位（M7-B 自检 27 的 ATA PIO 探测/读写对象；每次重建）
-    if let Some(dir) = std::path::Path::new(SWAP_IMG).parent() {
+    let swap = swap_img();
+    let disk = disk_img();
+    let busybox = busybox_media();
+    if let Some(dir) = std::path::Path::new(&swap).parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    if std::fs::write(SWAP_IMG, vec![0u8; 1024 * 1024]).is_err() {
-        eprintln!("[FAIL] S8-smoke：swap scratch 盘创建失败：{SWAP_IMG}");
+    if std::fs::write(&swap, vec![0u8; 1024 * 1024]).is_err() {
+        eprintln!("[FAIL] S8-smoke：swap scratch 盘创建失败：{swap}");
         return false;
     }
     // 0b) LFS1 数据盘就位（M17-① 自检 56 的 ATA PIO 挂载对象；每次重建）
-    if std::fs::write(DISK_IMG, vec![0u8; 1024 * 1024]).is_err() {
-        eprintln!("[FAIL] S8-smoke：LFS1 数据盘创建失败：{DISK_IMG}");
+    if std::fs::write(&disk, vec![0u8; 1024 * 1024]).is_err() {
+        eprintln!("[FAIL] S8-smoke：LFS1 数据盘创建失败：{disk}");
         return false;
     }
     // 0c) M33-F1 busybox 介质就位检查（fail-visible：S8 起制备链必修）
-    let busybox_ok = std::path::Path::new(BUSYBOX_MEDIA)
+    let busybox_ok = std::path::Path::new(&busybox)
         .metadata()
         .map(|m| m.len() > 0)
         .unwrap_or(false);
     if !busybox_ok {
         eprintln!(
-            "[FAIL] S8-smoke：busybox 介质缺位：{BUSYBOX_MEDIA}（一次性获取：sh scripts/busybox-fetch.sh）"
+            "[FAIL] S8-smoke：busybox 介质缺位：{busybox}（一次性获取：sh scripts/busybox-fetch.sh）"
         );
         return false;
     }
-    eprintln!("[S8-smoke] busybox 介质在位：{BUSYBOX_MEDIA}");
+    eprintln!("[S8-smoke] busybox 介质在位：{busybox}");
     // 0c-2) M50-MUSLRUN72 笔82 动态链真件介质就位检查（fail-visible）
     // + M51-VECFONT74 笔85 矢量字体真件随行（module 3 通道）
     for (name, path) in [
-        ("busybox-dynamic", MUSL_DYN_MEDIA),
-        ("ld-musl-x86_64.so.1", MUSL_INTERP_MEDIA),
-        ("DejaVuSansMono.ttf", VECFONT_MEDIA),
+        ("busybox-dynamic", musl_dyn_media()),
+        ("ld-musl-x86_64.so.1", musl_interp_media()),
+        ("DejaVuSansMono.ttf", vecfont_media()),
     ] {
-        let ok = std::path::Path::new(path)
+        let ok = std::path::Path::new(&path)
             .metadata()
             .map(|m| m.len() > 0)
             .unwrap_or(false);
@@ -494,10 +586,12 @@ fn smoke_inner() -> bool {
         eprintln!("[S8-smoke] 真件介质在位：{name}：{path}");
     }
     // 1) objcopy 产出裸映像（QEMU multiboot1 仅接受 32 位可装载映像）
+    let kelf = kernel_elf();
+    let kbin = kernel_bin();
     let code = run_logged(
         "S8-smoke",
         "objcopy",
-        &["-O", "binary", KERNEL_ELF, KERNEL_BIN],
+        &["-O", "binary", kelf.as_str(), kbin.as_str()],
     );
     if code != Some(0) {
         eprintln!("[FAIL] S8-smoke：objcopy 产出映像失败，详见 S8-smoke.log");
@@ -508,18 +602,24 @@ fn smoke_inner() -> bool {
     // M55-XHIDEV98：QMP socket 陈旧件清域（server,nowait 建立前置——
     // 残留 socket 文件会让绑定冲突 fail-visible）。
     let _ = std::fs::remove_file(QMP_SOCK);
-    let swap_drive = format!("file={SWAP_IMG},format=raw,if=ide,index=2,media=disk");
-    let disk_drive = format!("file={DISK_IMG},format=raw,if=ide,index=1,media=disk");
+    let swap_drive = format!("file={},format=raw,if=ide,index=2,media=disk", swap_img());
+    let disk_drive = format!("file={},format=raw,if=ide,index=1,media=disk", disk_img());
     // M54-AHCIE95 笔100：AHCI 电气域真车道设备（ich9-ahci HBA + 试验盘
     // 挂总线 0 口——t176 IDENTIFY 0xEC 击发域；参数面增量，既有 IDE
     // 双盘零扰）。
     ensure_sata_img();
     ensure_sata2_img();
-    let sata_drive = format!("file={SATA_IMG},format=raw,if=none,id=drvsata,media=disk");
+    let sata_drive = format!(
+        "file={},format=raw,if=none,id=drvsata,media=disk",
+        sata_img()
+    );
     let sata_dev = "ide-hd,drive=drvsata,bus=ahci0.0,cyls=8192,heads=1,secs=1";
     // M61-AHCI2P（笔131）：第二盘挂 AHCI 端口 1（双盘并行车道域——
     // 加法不扰既有车道：2/3/4/5 口仍空，t176/t190 空口金值守恒）。
-    let sata2_drive = format!("file={SATA2_IMG},format=raw,if=none,id=drvsata2,media=disk");
+    let sata2_drive = format!(
+        "file={},format=raw,if=none,id=drvsata2,media=disk",
+        sata2_img()
+    );
     let sata2_dev = "ide-hd,drive=drvsata2,bus=ahci0.1,cyls=8192,heads=1,secs=1";
     let initrd = initrd_media();
     // M30-X1 t73 取证升级（滤波升级）：LUMINA_S8_PCAP 环境门控 filter-dump
@@ -527,27 +627,29 @@ fn smoke_inner() -> bool {
     // （默认参数面不变）。捕获层在 netdev 侧，客户机 RX 通路设备级死亡
     // （M27-R1 实证「used 回写 ≠ 交付 netdev」B 面）与 A 面回声窗都在账。
     let pcap_path = match std::env::var("LUMINA_S8_PCAP") {
-        Ok(v) if v == "1" => Some("/home/z/my-project/lumina-build/logs/t73-hunt.pcap".to_string()),
+        Ok(v) if v == "1" => Some(format!("{}/logs/t73-hunt.pcap", build_root())),
         Ok(v) if !v.is_empty() => Some(v),
         _ => None,
     };
     // M53-E1KNET82 诊断门控：LUMINA_S8_PCAP1 置位 → n1 线包捕获（临时
     // 取证域——车道实录零虚构；定版前回撤或保留随裁决）。
     let pcap1_path = match std::env::var("LUMINA_S8_PCAP1") {
-        Ok(v) if v == "1" => Some("/home/z/my-project/lumina-build/logs/t171-e1k.pcap".to_string()),
+        Ok(v) if v == "1" => Some(format!("{}/logs/t171-e1k.pcap", build_root())),
         Ok(v) if !v.is_empty() => Some(v),
         _ => None,
     };
     // M54-AHCIE95 取证门控：LUMINA_S8_AHCITRACE=1 → QEMU ahci trace
     // 落盘（t176 真车道击发域取证——零虚构纪律；默认面零行为变化）。
     let ahci_trace = std::env::var("LUMINA_S8_AHCITRACE").as_deref() == Ok("1");
+    let seabios = qemu_bios_seabios();
+    let qbios = qemu_bios_data();
     let mut qemu_args: Vec<String> = vec![
         "-L",
-        QEMU_BIOS_SEABIOS,
+        seabios.as_str(),
         "-L",
-        QEMU_BIOS_DATA,
+        qbios.as_str(),
         "-kernel",
-        KERNEL_BIN,
+        kbin.as_str(),
         "-initrd",
         initrd.as_str(),
         "-drive",
@@ -653,7 +755,7 @@ fn smoke_inner() -> bool {
         qemu_args.push("-trace".into());
         qemu_args.push("enable=ide*=on".into());
         qemu_args.push("-D".into());
-        qemu_args.push("/home/z/my-project/lumina-build/logs/t176-ahci-trace.log".into());
+        qemu_args.push(format!("{}/logs/t176-ahci-trace.log", build_root()));
     }
     // M55-XHCIRE97 取证门控：LUMINA_S8_XHCITRACE=1 → QEMU usb_xhci
     // trace 落盘（t178 真车道击发域取证——零虚构纪律；默认面零行为变化）。
@@ -661,13 +763,13 @@ fn smoke_inner() -> bool {
         qemu_args.push("-trace".into());
         qemu_args.push("enable=usb_xhci*".into());
         qemu_args.push("-D".into());
-        qemu_args.push("/home/z/my-project/lumina-build/logs/t178-xhci-trace.log".into());
+        qemu_args.push(format!("{}/logs/t178-xhci-trace.log", build_root()));
     }
     if std::env::var("LUMINA_QEMU_INT").as_deref() == Ok("1") {
         qemu_args.push("-d".into());
         qemu_args.push("int".into());
         qemu_args.push("-D".into());
-        qemu_args.push("/home/z/my-project/lumina-build/logs/qemu-int.log".into());
+        qemu_args.push(format!("{}/logs/qemu-int.log", build_root()));
     }
     if let Some(path) = &pcap_path {
         qemu_args.push("-object".into());
@@ -679,9 +781,9 @@ fn smoke_inner() -> bool {
         qemu_args.push(format!("filter-dump,id=pcapf1,netdev=n1,file={path}"));
         println!("[S8-smoke] n1 pcap 滤波捕获在案：{path}");
     }
-    let mut child = match Command::new(QEMU_BIN)
+    let mut child = match Command::new(qemu_bin())
         .args(&qemu_args)
-        .env("LD_LIBRARY_PATH", QEMU_LIB)
+        .env("LD_LIBRARY_PATH", qemu_lib())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -843,101 +945,34 @@ fn smoke_inner() -> bool {
     // 无论成败先落盘串口日志（失败诊断的关键证据）
     let log_text = String::from_utf8_lossy(&all).into_owned();
     let _ = std::fs::write(
-        format!("{BUILD_ROOT}/logs/boot-smoke.log"),
+        format!("{}/logs/boot-smoke.log", build_root()),
         log_text.as_bytes(),
     );
     if code != 33 {
         eprintln!("[FAIL] S8-smoke：QEMU 退出码 {code} ≠ 33，内核未完成自检退出");
         // M59 三线批 DX 收口：失败串口全文转储（崩点定位零复跑——
         // 历史域 = 三轮手动复现翻账域；成功域零文件噪声）。
-        let fail_log = "/home/z/my-project/lumina-build/logs/S8-serial-fail.log";
+        let fail_log = format!("{}/logs/S8-serial-fail.log", build_root());
         let mut dump = all.clone();
         if !err_buf.is_empty() {
             dump.extend_from_slice(b"\n===== QEMU stderr =====\n");
             dump.extend_from_slice(&err_buf);
             eprintln!("[S8-smoke] QEMU stderr（{} B）已并入转储", err_buf.len());
         }
-        if std::fs::write(fail_log, &dump).is_ok() {
+        if std::fs::write(&fail_log, &dump).is_ok() {
             eprintln!("[S8-smoke] 失败串口已转储：{fail_log}");
         }
-        // M61-LOGATTR（随行笔133 DX）：失败归因分级 + 逐轮证据归档
-        // （residual-window 协议既录名单比对 → ROTATION/BOOT/NEW 三级
-        // 标签 + serial-arc-runN.txt 自动归档——逐轮串口证据零覆盖
-        // 纪律，轮换域逐轮互异判据的机器可验面）。
+        // M61-LOGATTR（随行笔133 DX）→ M65-ATTRDX（笔151）证据面收口：
+        // 失败归因分级 + 逐轮证据归档单事实源抽出（attr 模块——分级
+        // 核心/既录名单 18 员/serial-arc 逐轮归档与 `attribute` 离线
+        // 复核子命令同谱消费——改一处两域同变；宿主测试矩阵随批入列
+        // S4）。
         let text = String::from_utf8_lossy(&all);
-        let mut fails: Vec<&str> = Vec::new();
-        let mut boot_crash = false;
-        for line in text.lines() {
-            if let Some(rest) = line.trim().strip_prefix("[FAIL] ") {
-                fails.push(rest);
-            }
-            if line.contains("LUMINA-FAIL-EXIT") || line.contains("vec=14") {
-                boot_crash = true;
-            }
-        }
-        // M64-ANNOUNCE 笔147 名单延续 16→18（历史残窗族既录随批）：
-        // elf-service-migration（t108 fbdev ELF 服务 boot-paint 窗域——
-        // M63 轮转实录 serial-arc-run5/6/7 三连在档 + green-run16 PASS
-        // 互异证据）+ recon-window-plan（t146 bit24 TCG 缺席 recon 计
-        // 划窗域——与既录 tsc-deadline-recon 同 MSR/LVT 电域家族，
-        // TCG 时序残窗谱）。零码域关联批次判据不改码。
-        const ROTATION_POOL: [&str; 18] = [
-            "net-backpressure-icmp",
-            "tcp-loop",
-            "tcp-retx",
-            "waycomp-input-chain",
-            "hygiene-batch",
-            "producer-priority",
-            "mpmc-input-ring",
-            "xdg-popup-size",
-            "tsc-deadline-recon",
-            "input-isr-arm",
-            "isr-arm-pointer-axis-ext",
-            "wl-shm-fdpass",
-            "ipc-bind-runtime",
-            "exec-image-surface",
-            "input-multiproducer",
-            "pointer-axis-frame",
-            "elf-service-migration",
-            "recon-window-plan",
-        ];
-        let known = fails.iter().all(|f| ROTATION_POOL.contains(f));
-        let grade = if boot_crash && fails.len() <= 2 {
-            "BOOT-CRASH（引导期快败族——轮换域既录同谱）"
-        } else if known && !fails.is_empty() {
-            "ROTATION-POOL（残窗族既录名单内——族⑤判据排除真缺陷）"
-        } else if fails.is_empty() {
-            "NO-MARKER（标记缺席域——SELFTEST 行复核）"
-        } else {
-            "NEW-FAIL（新失败件——首割揭雷域，需翻账）"
-        };
-        let ts = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        // M63-LOGARC 笔140 随行段（DX 欠账摘牌）：serial-arc 逐轮归档
-        // 扩容——①serial-arc-{ts}.txt 逐轮文件（epoch 短码唯一名——
-        // 历史轮次零覆写）；②serial-arc.txt 改**追加式索引**（每轮一
-        // 行汇总 + 归档指针——旧版单文件覆写窗口退役，证据链历史可
-        // 查）。
-        let arc_run = format!("{BUILD_ROOT}/logs/serial-arc-{ts}.txt");
-        let arc_text = format!(
-            "### epoch-{ts}  grade={grade}\n### fails: {}\n### boot_crash={boot_crash}\n---\n",
-            fails.join(", ")
-        );
-        let _ = std::fs::write(&arc_run, arc_text.as_bytes());
-        let arc = format!("{BUILD_ROOT}/logs/serial-arc.txt");
-        let idx_line = format!(
-            "epoch-{ts} grade={grade} fails={} boot={boot_crash} arc=serial-arc-{ts}.txt\n",
-            fails.len()
-        );
-        let _ = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&arc)
-            .and_then(|mut f| std::io::Write::write_all(&mut f, idx_line.as_bytes()));
+        let (fails, boot_crash) = attr::scan_serial(&text);
+        let grade_label = attr::grade(&fails, boot_crash);
+        let arc_run = attr::write_arc(build_root(), grade_label, &fails, boot_crash);
         eprintln!(
-            "[S8-smoke] 归因分级：{grade}（fails={}，逐轮归档 {arc_run}，索引 {arc}）",
+            "[S8-smoke] 归因分级：{grade_label}（fails={}，逐轮归档 {arc_run}，索引 serial-arc.txt——证据面复核：cargo xtask attribute）",
             fails.len()
         );
         return false;
@@ -945,7 +980,7 @@ fn smoke_inner() -> bool {
     // 3) 串口日志断言：启动标记 + 十五项自检 + 用户态标记 + TLV 双向
     //    （M31-W1 起：Weave 自举装载证据行在环——机器可验）
     let selftest_marker = format!("LUMINA-SELFTEST-PASS {SELFTEST_EXPECTED}");
-    let required: [&[u8]; 501] = [
+    let required: [&[u8]; 506] = [
         b"LUMINA-BOOT-OK",
         selftest_marker.as_bytes(),
         b"LUMINA-TLV-OK",
@@ -1645,6 +1680,12 @@ fn smoke_inner() -> bool {
         b"LUMINA-T222-TSMS",
         b"LUMINA-T222-NEG",
         b"LUMINA-T222-OK",
+        // M65-PXWIN 笔150 t223 五件（像素级渲染接线——窗格/标题带/边框）
+        b"LUMINA-T223-PLAN",
+        b"LUMINA-T223-PAINT",
+        b"LUMINA-T223-WIRE",
+        b"LUMINA-T223-NEG",
+        b"LUMINA-T223-OK",
     ];
     let mut ok = tlv_ok;
     for marker in required {
@@ -1706,10 +1747,14 @@ const LONGRUN_SHORT_A_CYCLES_MIN: u64 = 2;
 const LONGRUN_SHORT_B_SECS: u64 = 30;
 /// 单拍/引导期看门狗（S8 同款 150 s）。
 const LONGRUN_BOOT_WATCHDOG_SECS: u64 = 150;
-/// 长稳特性内核裸映像（Panel B 专用 objcopy 产物——与 S8 KERNEL_BIN
-/// 分离，门禁标准映像零触碰）。
-const KERNEL_LONGRUN_BIN: &str =
-    "/home/z/my-project/lumina-build/target/x86_64-unknown-none/release/lumina-kernel-longrun.bin";
+/// 长稳特性内核裸映像（Panel B 专用 objcopy 产物——与 S8 门禁标准映像
+/// 分离，零触碰；M65 续批通用化收口——build_root() 派生）。
+fn kernel_longrun_bin() -> String {
+    format!(
+        "{}/target/x86_64-unknown-none/release/lumina-kernel-longrun.bin",
+        build_root()
+    )
+}
 
 /// 长稳环境整数读取（缺省/空 = 默认口径；非法值 fail-visible 文案回传）。
 fn longrun_env_u64(name: &str, default: u64) -> Result<u64, String> {
@@ -1726,25 +1771,33 @@ fn longrun_env_u64(name: &str, default: u64) -> Result<u64, String> {
 /// virtio-net + isa-debug-exit；pcap/int 取证门控不进长稳面——长稳证据
 /// 口径纯净，环境变量零依赖）。
 fn longrun_qemu_args(kernel_bin: &str) -> Vec<String> {
-    let swap_drive = format!("file={SWAP_IMG},format=raw,if=ide,index=2,media=disk");
-    let disk_drive = format!("file={DISK_IMG},format=raw,if=ide,index=1,media=disk");
+    let swap_drive = format!("file={},format=raw,if=ide,index=2,media=disk", swap_img());
+    let disk_drive = format!("file={},format=raw,if=ide,index=1,media=disk", disk_img());
     // M54-AHCIE95 笔100：AHCI 电气域真车道设备（ich9-ahci HBA + 试验盘
     // 挂总线 0 口——t176 IDENTIFY 0xEC 击发域；参数面增量，既有 IDE
     // 双盘零扰）。
     ensure_sata_img();
     ensure_sata2_img();
-    let sata_drive = format!("file={SATA_IMG},format=raw,if=none,id=drvsata,media=disk");
+    let sata_drive = format!(
+        "file={},format=raw,if=none,id=drvsata,media=disk",
+        sata_img()
+    );
     let sata_dev = "ide-hd,drive=drvsata,bus=ahci0.0,cyls=8192,heads=1,secs=1";
     // M61-AHCI2P（笔131）：第二盘挂 AHCI 端口 1（双盘并行车道域——
     // 加法不扰既有车道：2/3/4/5 口仍空，t176/t190 空口金值守恒）。
-    let sata2_drive = format!("file={SATA2_IMG},format=raw,if=none,id=drvsata2,media=disk");
+    let sata2_drive = format!(
+        "file={},format=raw,if=none,id=drvsata2,media=disk",
+        sata2_img()
+    );
     let sata2_dev = "ide-hd,drive=drvsata2,bus=ahci0.1,cyls=8192,heads=1,secs=1";
     let initrd = initrd_media();
+    let seabios = qemu_bios_seabios();
+    let qbios = qemu_bios_data();
     vec![
         "-L",
-        QEMU_BIOS_SEABIOS,
+        seabios.as_str(),
         "-L",
-        QEMU_BIOS_DATA,
+        qbios.as_str(),
         "-kernel",
         kernel_bin,
         "-initrd",
@@ -1858,7 +1911,7 @@ fn longrun_tlv_check(all: &[u8]) -> (bool, bool) {
 fn longrun_boot_fails(serial: &[u8], tlv_ok: bool, resp_checked: bool) -> Vec<String> {
     let mut fails = Vec::new();
     let selftest_marker = format!("LUMINA-SELFTEST-PASS {SELFTEST_EXPECTED}");
-    let markers: [&[u8]; 509] = [
+    let markers: [&[u8]; 514] = [
         b"LUMINA-BOOT-OK",
         selftest_marker.as_bytes(),
         b"LUMINA-TLV-OK",
@@ -2483,6 +2536,12 @@ fn longrun_boot_fails(serial: &[u8], tlv_ok: bool, resp_checked: bool) -> Vec<St
         b"LUMINA-T222-TSMS",
         b"LUMINA-T222-NEG",
         b"LUMINA-T222-OK",
+        // M65-PXWIN 笔150 t223 五件（像素级渲染接线——窗格/标题带/边框）
+        b"LUMINA-T223-PLAN",
+        b"LUMINA-T223-PAINT",
+        b"LUMINA-T223-WIRE",
+        b"LUMINA-T223-NEG",
+        b"LUMINA-T223-OK",
     ];
     for marker in markers {
         if find(serial, marker).is_none() {
@@ -2520,9 +2579,9 @@ struct CycleRun {
 /// Panel A 单拍：全口径引导（S8 同款断言面）+ 退出码 33。看门狗 150 s；
 /// 管道/等待失败 = Err（fail-visible）。
 fn longrun_cycle_a(kernel_bin: &str) -> Result<CycleRun, String> {
-    let mut child = Command::new(QEMU_BIN)
+    let mut child = Command::new(qemu_bin())
         .args(longrun_qemu_args(kernel_bin))
-        .env("LD_LIBRARY_PATH", QEMU_LIB)
+        .env("LD_LIBRARY_PATH", qemu_lib())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -2639,7 +2698,10 @@ fn longrun_panel_a(kernel_bin: &str, a_secs: u64, cycles_min: u64) -> Result<Str
         }
         if !fails.is_empty() {
             let _ = std::fs::write(
-                format!("{BUILD_ROOT}/logs/S10-longrun-a-fail-cycle-{cycles}.log"),
+                format!(
+                    "{}/logs/S10-longrun-a-fail-cycle-{cycles}.log",
+                    build_root()
+                ),
                 &run.serial,
             );
             return Err(format!("Panel A 第 {cycles} 拍失败：{}", fails.join("；")));
@@ -2679,9 +2741,9 @@ fn longrun_tick_of(line: &[u8]) -> Option<u64> {
 /// （exit=-1；内核侧提前自退即异常显形）。fps = 末拍 tick ÷ 预算窗秒
 /// （信息面记录——60fps 闸归真机窗口，M33-R1 口径）。
 fn longrun_panel_b(kernel_bin: &str, b_secs: u64) -> Result<String, String> {
-    let mut child = Command::new(QEMU_BIN)
+    let mut child = Command::new(qemu_bin())
         .args(longrun_qemu_args(kernel_bin))
-        .env("LD_LIBRARY_PATH", QEMU_LIB)
+        .env("LD_LIBRARY_PATH", qemu_lib())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -2796,7 +2858,10 @@ fn longrun_panel_b(kernel_bin: &str, b_secs: u64) -> Result<String, String> {
         );
     }
     if !fails.is_empty() {
-        let _ = std::fs::write(format!("{BUILD_ROOT}/logs/S10-longrun-b-fail.log"), &all);
+        let _ = std::fs::write(
+            format!("{}/logs/S10-longrun-b-fail.log", build_root()),
+            &all,
+        );
         return Err(format!("Panel B 失败：{}", fails.join("；")));
     }
     Ok(format!(
@@ -2838,23 +2903,28 @@ fn longrun_inner() -> bool {
         }
     );
     // 0) 介质三件就位（S8 同款：双盘重建 + busybox 在位检查，fail-visible）
-    if let Some(dir) = std::path::Path::new(SWAP_IMG).parent() {
+    let swap = swap_img();
+    let disk = disk_img();
+    let busybox = busybox_media();
+    if let Some(dir) = std::path::Path::new(&swap).parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    if std::fs::write(SWAP_IMG, vec![0u8; 1024 * 1024]).is_err() {
-        eprintln!("[FAIL] S10-longrun：swap scratch 盘创建失败：{SWAP_IMG}");
+    if std::fs::write(&swap, vec![0u8; 1024 * 1024]).is_err() {
+        eprintln!("[FAIL] S10-longrun：swap scratch 盘创建失败：{swap}");
         return false;
     }
-    if std::fs::write(DISK_IMG, vec![0u8; 1024 * 1024]).is_err() {
-        eprintln!("[FAIL] S10-longrun：LFS1 数据盘创建失败：{DISK_IMG}");
+    if std::fs::write(&disk, vec![0u8; 1024 * 1024]).is_err() {
+        eprintln!("[FAIL] S10-longrun：LFS1 数据盘创建失败：{disk}");
         return false;
     }
-    let busybox_ok = std::path::Path::new(BUSYBOX_MEDIA)
+    let busybox_ok = std::path::Path::new(&busybox)
         .metadata()
         .map(|m| m.len() > 0)
         .unwrap_or(false);
     if !busybox_ok {
-        eprintln!("[FAIL] S10-longrun：busybox 介质缺位：{BUSYBOX_MEDIA}（一次性获取：sh scripts/busybox-fetch.sh）");
+        eprintln!(
+            "[FAIL] S10-longrun：busybox 介质缺位：{busybox}（一次性获取：sh scripts/busybox-fetch.sh）"
+        );
         return false;
     }
     // 1) 长稳特性面 clippy——cfg(feature="longrun") 代码 S6（boot 单特性）
@@ -2898,17 +2968,19 @@ fn longrun_inner() -> bool {
         eprintln!("[FAIL] S10-longrun：标准内核构建失败，详见 S10-longrun.log");
         return false;
     }
+    let kelf = kernel_elf();
+    let kbin = kernel_bin();
     if run_logged(
         "S10-longrun",
         "objcopy",
-        &["-O", "binary", KERNEL_ELF, KERNEL_BIN],
+        &["-O", "binary", kelf.as_str(), kbin.as_str()],
     ) != Some(0)
     {
         eprintln!("[FAIL] S10-longrun：objcopy 标准映像失败，详见 S10-longrun.log");
         return false;
     }
     // 3) Panel A：busybox boot-cycle 循环
-    match longrun_panel_a(KERNEL_BIN, a_secs, cycles_min) {
+    match longrun_panel_a(kbin.as_str(), a_secs, cycles_min) {
         Ok(line) => println!("{line}"),
         Err(e) => {
             eprintln!("[FAIL] S10-longrun：{e}");
@@ -2935,17 +3007,18 @@ fn longrun_inner() -> bool {
         eprintln!("[FAIL] S10-longrun：长稳内核构建失败，详见 S10-longrun.log");
         return false;
     }
+    let klong = kernel_longrun_bin();
     if run_logged(
         "S10-longrun",
         "objcopy",
-        &["-O", "binary", KERNEL_ELF, KERNEL_LONGRUN_BIN],
+        &["-O", "binary", kelf.as_str(), klong.as_str()],
     ) != Some(0)
     {
         eprintln!("[FAIL] S10-longrun：objcopy 长稳映像失败，详见 S10-longrun.log");
         return false;
     }
     // 5) Panel B：1080p@60 显示 tick 预算窗
-    match longrun_panel_b(KERNEL_LONGRUN_BIN, b_secs) {
+    match longrun_panel_b(klong.as_str(), b_secs) {
         Ok(line) => println!("{line}"),
         Err(e) => {
             eprintln!("[FAIL] S10-longrun：{e}");
@@ -2981,7 +3054,8 @@ fn write_report(results: &[StageResult]) -> std::io::Result<PathBuf> {
     );
 
     let path = PathBuf::from(format!(
-        "{BUILD_ROOT}/reports/ci-summary-{}.md",
+        "{}/reports/ci-summary-{}.md",
+        build_root(),
         timestamp()
     ));
     std::fs::write(&path, md)?;
@@ -3399,18 +3473,18 @@ fn main() -> ExitCode {
             }
         }
         "report" => {
-            println!("报告目录：{BUILD_ROOT}/reports");
+            println!("报告目录：{}/reports", build_root());
             ExitCode::SUCCESS
         }
         "lint" => {
-            let violations = lint::run(WORKSPACE_ROOT);
+            let violations = lint::run(workspace_root());
             if violations == 0 {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::FAILURE
             }
         }
-        "idl-gen" => match idl::cmd_gen(WORKSPACE_ROOT) {
+        "idl-gen" => match idl::cmd_gen(workspace_root()) {
             Ok(path) => {
                 println!("IDL 生成物已落位：{path}");
                 ExitCode::SUCCESS
@@ -3420,7 +3494,7 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
-        "idl-check" => match idl::cmd_check(WORKSPACE_ROOT) {
+        "idl-check" => match idl::cmd_check(workspace_root()) {
             Ok(()) => {
                 println!("IDL 生成物与契约一致（字节级比对通过）");
                 ExitCode::SUCCESS
@@ -3457,6 +3531,40 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         }
+        // M65-ATTRDX（笔151）归因器 DX：离线复核子命令——串口转储直读
+        // 分级 + 名单判读 + 逐件证据面（[FAIL] 本体 / 最近前驱 T 标记 /
+        // census 夹逼窗），零复跑。--log <path> 显式输入位（缺省
+        // S8-serial-fail.log 兜底链）+ --arc 逐轮归档追加位；exit 码：
+        // NEW-FAIL/BOOT-CRASH = 1（翻账域），其余 0。
+        "attribute" => {
+            let mut log_path: Option<String> = None;
+            let mut do_arc = false;
+            let mut args = std::env::args().skip_while(|a| a != "attribute");
+            args.next(); // 消费子命令自身
+            while let Some(a) = args.next() {
+                match a.as_str() {
+                    "--log" => match args.next() {
+                        Some(v) => log_path = Some(v),
+                        None => {
+                            eprintln!("[FAIL] attribute：--log 缺参数");
+                            return ExitCode::FAILURE;
+                        }
+                    },
+                    "--arc" => do_arc = true,
+                    other => {
+                        eprintln!(
+                            "[FAIL] attribute：未知参数 {other}（可用：--log <path> / --arc）"
+                        );
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
+            if attr::cmd_attribute(log_path.as_deref(), do_arc, build_root()) {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }
         "image" => {
             if run_image() {
                 ExitCode::SUCCESS
@@ -3466,7 +3574,7 @@ fn main() -> ExitCode {
         }
         other => {
             eprintln!(
-                "未知子命令：{other}；可用：ci | smoke | check | test | report | lint | idl-gen | idl-check | longrun | doctor | image"
+                "未知子命令：{other}；可用：ci | smoke | check | test | report | lint | idl-gen | idl-check | longrun | doctor | image | attribute"
             );
             ExitCode::FAILURE
         }
@@ -3521,8 +3629,8 @@ fn doctor_inner() -> bool {
         "rustup target add x86_64-unknown-none",
     );
     // ③ QEMU 域。
-    let qemu_run = std::process::Command::new(QEMU_BIN)
-        .env("LD_LIBRARY_PATH", QEMU_LIB)
+    let qemu_run = std::process::Command::new(qemu_bin())
+        .env("LD_LIBRARY_PATH", qemu_lib())
         .arg("--version")
         .output()
         .map(|o| o.status.success())
@@ -3533,7 +3641,7 @@ fn doctor_inner() -> bool {
         "sh scripts/env-setup.sh（或 sh scripts/rebuild-qemu-user.sh——apt 闭包下载 + dpkg 解包，产物区 lumina-build/runtime/qemu-root/）",
     );
     // ④ BIOS 介质双域。
-    let seabios_ok = std::path::Path::new(QEMU_BIOS_SEABIOS)
+    let seabios_ok = std::path::Path::new(&qemu_bios_seabios())
         .join("bios-256k.bin")
         .exists();
     check(
@@ -3541,14 +3649,14 @@ fn doctor_inner() -> bool {
         seabios_ok,
         "sh scripts/env-setup.sh（QEMU 闭包随行——seabios 包解包域）",
     );
-    let qbios_ok = std::path::Path::new(QEMU_BIOS_DATA).exists();
+    let qbios_ok = std::path::Path::new(&qemu_bios_data()).exists();
     check(
         "QEMU BIOS 数据目录（vgabios 等）",
         qbios_ok,
         "sh scripts/env-setup.sh（QEMU 闭包随行）",
     );
     // ⑤ busybox 介质 + 在库真件三件。
-    let busybox_ok = std::path::Path::new(BUSYBOX_MEDIA)
+    let busybox_ok = std::path::Path::new(&busybox_media())
         .metadata()
         .map(|m| m.len() > 0)
         .unwrap_or(false);
@@ -3558,11 +3666,11 @@ fn doctor_inner() -> bool {
         "sh scripts/busybox-fetch.sh（Alpine busybox-static 一次性获取）",
     );
     for (name, path) in [
-        ("busybox-dynamic", MUSL_DYN_MEDIA),
-        ("ld-musl-x86_64.so.1", MUSL_INTERP_MEDIA),
-        ("DejaVuSansMono.ttf", VECFONT_MEDIA),
+        ("busybox-dynamic", musl_dyn_media()),
+        ("ld-musl-x86_64.so.1", musl_interp_media()),
+        ("DejaVuSansMono.ttf", vecfont_media()),
     ] {
-        let in_repo = std::path::Path::new(path)
+        let in_repo = std::path::Path::new(&path)
             .metadata()
             .map(|m| m.len() > 0)
             .unwrap_or(false);
@@ -3573,7 +3681,7 @@ fn doctor_inner() -> bool {
         );
     }
     // ⑥ rust-toolchain.toml 域。
-    let rt_ok = std::path::Path::new(WORKSPACE_ROOT)
+    let rt_ok = std::path::Path::new(workspace_root())
         .join("rust-toolchain.toml")
         .exists();
     check(

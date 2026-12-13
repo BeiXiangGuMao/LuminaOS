@@ -23,6 +23,123 @@
 
 use ostd::sync::SpinLock;
 
+// ---- 物理机专属窗像素级渲染接线（M65-PXWIN 笔150——M65 开工批挂账兑现：
+//      pmwin 窗槽 → fb 合成执行器窗格，标题带/边框像素面落域）----
+//
+// 域设计：六窗 = fb Surface 覆盖层（ARGB8888，surf_register/surf_px_write
+// 官方车道），右缘诊断列纵排固定几何（纯函数金值），像素面三域 =
+// ①外圈 1 px 边框环（PMWIN_EDGE 钢蓝描边）②标题带行（ly < 16 →
+// waycomp::title_bar_text_px 同带同源字形域——LANE_TITLES 消费名出像素）
+// ③内域全透明（a=0——诊断 HUD 语义：窗格叠加不遮屏，合成执行器 over
+// 仲裁透 stage）。z 秩承 t221 保留域 14..19（低于政策 tiling 回退域、
+// 高于 stage 底层）——合成执行器逐像素仲裁与 waycomp 窗域正交共存。
+
+/// 窗格 Surface id 基（lane i → 基 + i；0x700 段 = 内核诊断层专用段——
+/// ring3 客户端会话 id 域以 FB_ID_SESSION_STRIDE(0x1000) 步进分域，stage
+/// 保留 id 0 不可用；t88 历史低段 id 1/2/9/99 零扰）。
+pub const PMWIN_SURF_ID_BASE: u32 = 0x700;
+
+/// 窗格宽（像素——标题带 8 字节 ASCII 消费名 + 边框环 + 内域诊断面）。
+pub const PMWIN_PANE_W: u32 = 224;
+/// 窗格高（像素——标题带 16 + 内域；GLYPH_H 同谱）。
+pub const PMWIN_PANE_H: u32 = 64;
+/// 窗格列 x（屏域绝对——右缘诊断列：1920 − 16 右距 − 224 宽 = 1680）。
+pub const PMWIN_PANE_X: i32 = 1680;
+/// 窗格首行 y（屏域绝对——16 顶距）。
+pub const PMWIN_PANE_Y0: i32 = 16;
+/// 窗格行距（h 64 + 8 间隙——六窗纵列零重叠）。
+pub const PMWIN_PANE_DY: i32 = 72;
+/// 边框环描边色（ARGB——钢蓝诊断描边；标题带底/前景复用 waycomp
+/// PANE_TITLE_BG/FG 同带同源，不另设字形域第二事实源）。
+pub const PMWIN_EDGE: u32 = 0xFF3A_6EA5;
+
+/// 窗格屏域矩形（纯函数——lane i 固定列纵排：x 恒列，y = Y0 + i·DY；
+/// 六窗全谱界内：末窗 y+h = 16 + 5×72 + 64 = 440 ≤ 1080，x+w = 1904
+/// ≤ 1920——屏域收缩裁剪域之外的天然界内几何）。
+pub fn pane_rect(lane: usize) -> (i32, i32, u32, u32) {
+    (
+        PMWIN_PANE_X,
+        PMWIN_PANE_Y0 + lane as i32 * PMWIN_PANE_DY,
+        PMWIN_PANE_W,
+        PMWIN_PANE_H,
+    )
+}
+
+/// 窗格 Surface id（lane i → [`PMWIN_SURF_ID_BASE`] + i——六 id 阶梯
+/// 与 LANE_NAMES 槽位一一对应）。
+pub fn pane_id(lane: usize) -> u32 {
+    PMWIN_SURF_ID_BASE + lane as u32
+}
+
+/// 窗格像素面（纯函数——标题带/边框像素语义核；(lx,ly) 窗格局部坐标，
+/// 面内紧排行主序同 surf 像素契约）：
+/// ① 域外 → 0（越界 fail-soft 同 surf_px_write 口径）；
+/// ② 外圈 1 px 边框环 → [`PMWIN_EDGE`]；
+/// ③ 标题带行（ly < [`crate::waycomp::PANE_TITLE_H`]）→
+///    `waycomp::title_bar_text_px(LANE_TITLES[lane])` 同带同源字形域；
+/// ④ 内域 → 0（ARGB a=0 全透明——叠加不遮屏，透 stage）。
+pub fn pane_px(lane: usize, lx: i32, ly: i32) -> u32 {
+    let w = PMWIN_PANE_W as i32;
+    let h = PMWIN_PANE_H as i32;
+    if lx < 0 || ly < 0 || lx >= w || ly >= h {
+        return 0;
+    }
+    if lx == 0 || ly == 0 || lx == w - 1 || ly == h - 1 {
+        return PMWIN_EDGE;
+    }
+    if ly < crate::waycomp::PANE_TITLE_H as i32 {
+        return crate::waycomp::title_bar_text_px(LANE_TITLES[lane].as_bytes(), lx, ly);
+    }
+    0
+}
+
+/// 像素级渲染接线执行体（pmwin 窗槽 → fb 合成执行器窗格）：全谱成像槽
+/// 逐窗 surf_register（z = [`PmWinSlot::z_reserved`] 保留秩；在账窗幂等
+/// 跳登记）+ 逐像素 [`pane_px`] 写面（surf_px_write 官方车道）+
+/// sys_fb_sync 损伤入账（compose 执行器拍由调用方收口）。返回写入像素
+/// 总数（活体断言域——全谱成像 = CAP × W × H）；缺窗槽零登记零写
+/// （专属语义：TCG/锚窗域全缺零写零扰，boot 域零成本）。
+pub fn paint_panes() -> usize {
+    let mut snaps = [SLOT_VACANT; PMWIN_CAP];
+    snapshot(&mut snaps);
+    let mut px = 0usize;
+    for s in snaps.iter() {
+        if s.state != PMWIN_MATERIALIZED {
+            continue;
+        }
+        let (x, y, w, h) = pane_rect(s.lane);
+        let id = pane_id(s.lane);
+        let slot = match crate::fb::surf_slot_of(id) {
+            Some(k) => k, // 在账窗幂等——仅重刷像素零重复登记
+            None => match crate::fb::surf_register(id, x, y, w, h, s.z_reserved()) {
+                Ok(k) => k,
+                Err(_) => continue, // 槽池/帧耗尽 fail-soft（诊断层不致命）
+            },
+        };
+        let pages = crate::fb::surf_slot_pages(slot);
+        for ly in 0..h as i32 {
+            for lx in 0..w as i32 {
+                crate::fb::surf_px_write(slot, pages, w, lx, ly, pane_px(s.lane, lx, ly));
+            }
+        }
+        px += (w as usize) * (h as usize);
+        let _ = crate::fb::sys_fb_sync(x as u64, y as u64, u64::from(w), u64::from(h));
+    }
+    px
+}
+
+/// 窗格卸绘（收场/复核域清场——retire 随行）：六窗 Surface 全摘除；
+/// 返回摘除数（未登记窗幂等零计）。
+pub fn unpaint_panes() -> usize {
+    let mut n = 0;
+    for lane in 0..PMWIN_CAP {
+        if crate::fb::surf_remove(pane_id(lane)).is_ok() {
+            n += 1;
+        }
+    }
+    n
+}
+
 /// 专属窗容量（六项——R1 / R3 / R1′ / R4 / R6 / R8 固定名册）。
 pub const PMWIN_CAP: usize = 6;
 

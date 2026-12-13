@@ -1,10 +1,10 @@
 # Lumina OS · 曜光系统
 
 > **100% Rust 打造的桌面操作系统，从裸机引导到 Wayland 桌面，一条工具链直达。**
-> 无 Linux 内核、无 C 运行时依赖、无第三方 OS 组件——222 项裸机自检逐项验尸，
+> 无 Linux 内核、无 C 运行时依赖、无第三方 OS 组件——223 项裸机自检逐项验尸，
 > 每一行金值都有串口证据可查。
 
-[![selftest](https://img.shields.io/badge/selftest-222%2F222-brightgreen)](docs/MATURITY.md)
+[![selftest](https://img.shields.io/badge/selftest-223%2F223-brightgreen)](docs/MATURITY.md)
 [![abi](https://img.shields.io/badge/ABI-v0.27-blue)](crates/bedrock/src/abi.rs)
 [![rust](https://img.shields.io/badge/rust-1.99.0%20%2B%20no__std-orange)](rust-toolchain.toml)
 [![qemu](https://img.shields.io/badge/boot-QEMU%20%7C%20multiboot1-9cf)](#快速开始)
@@ -45,14 +45,14 @@ PLT-GOT 全链）。存储走 AHCI NCQ、网络走 e1000 真件、输入走 xHCI
 
 | 指标 | 值 | 证据面 |
 |---|---|---|
-| 裸机自检 | **222/222**（QEMU 退出码 33 自动验收） | census 逐件账单 + 串口短行内化 |
-| CI 冒烟标记 | S8 required **501** + longrun **509** 双面板 | xtask 逐标记串口断言 |
+| 裸机自检 | **223/223**（QEMU 退出码 33 自动验收） | census 逐件账单 + 串口短行内化 |
+| CI 冒烟标记 | S8 required **506** + longrun **514** 双面板 | xtask 逐标记串口断言 |
 | 宿主单元测试 | 全 workspace 绿（prism 76 / kernel 108 / …） | `cargo test` S4 门禁 |
 | 系统调用 ABI | v0.27 | bedrock::abi 契约表 |
 | 一轮冒烟 | 约 7 分钟（11 阶段 fail-fast） | `cargo run -p xtask -- smoke` |
 | 真机窗口批次 | **R1-R8 实测回填在环**（协议档 v1.4） | docs/REALHW-WINDOW-M48.md |
 
-少数时序敏感自检在宿主高负载下会轮换摆动（残窗族 16 成员既录名单，冷却复跑
+少数时序敏感自检在宿主高负载下会轮换摆动（残窗族 18 成员既录名单，冷却复跑
 口径在案，机器归因分级 ROTATION-POOL——非内核缺陷）。
 
 ## 功能状态
@@ -60,14 +60,14 @@ PLT-GOT 全链）。存储走 AHCI NCQ、网络走 e1000 真件、输入走 xHCI
 | 模块 | 状态 | 说明 |
 |---|---|---|
 | 内核基座 | ✅ 可用 | 内存/进程/SMP/IPC/syscall；swap 换页、进程组/会话、权限与 exec 记账 |
-| 显示与绘制序 | ✅ 可用 | 1080p LFB；堆叠序 zorder 环 → 像素绘制 z 单事实源接线（点谁谁在顶）；**lumina_window v1 常驻真公告**（registry 六目 192 B）+ 客户端域显式堆叠序请求面（registry bind 真车道 + raise/lower/activate + 焦点跟随）；布局政策 Cascade/Tiled 金值；光标 sprite 顶层平面 |
+| 显示与绘制序 | ✅ 可用 | 1080p LFB；堆叠序 zorder 环 → 像素绘制 z 单事实源接线（点谁谁在顶）；**lumina_window v1 常驻真公告**（registry 六目 192 B）+ 客户端域显式堆叠序请求面（registry bind 真车道 + raise/lower/activate + 焦点跟随）；布局政策 Cascade/Tiled 金值；光标 sprite 顶层平面；**物理机专属窗像素级渲染接线**（pmwin 窗槽 → fb 合成执行器窗格：标题带/边框像素面 + 内域透明 HUD，t223 屏域读回金值）|
 | USB（xHCI） | ✅ 可用 | 链式 TRB、中断化、三级集线器级联；HID 键盘/鼠标真件车道；**HID report descriptor 真件解析 + usage 键控精判**（X@1/Y@2/Wheel@3 精确偏移——真件 64 B 五钮三轴对账） |
 | 块设备（AHCI） | ✅ 可用 | 读写扇区、multi-PRDT、FLUSH；NCQ/FPDMA 深度队列与错误恢复；**64 扇区齐宽满额批车道**（8 目×4 KiB 单命令 DMA + 盘外 OOB 探针 fail-visible）；双盘并行车道 |
 | 文件系统 | ✅ 可用 | crystal 格式 v1：WAL、快照、校验和 |
 | shell 与用户程序 | ✅ 可用 | ash 交互 shell；busybox 静态运行；musl 动态程序真执行（自研 ld-lumina.so） |
 | 网络 | ✅ 可用 | e1000 真件；TCP 全谱（握手/重传/零窗探测/被动关闭/快速重传/SACK/连接表拥塞面）；内核 TCP 回显服务（大载荷 + RTO 重传臂 + 幽灵 SYN 硬化域四件）；DNS（CNAME/缓存） |
 | GPU 加速车道 | ✅ 可用（实验） | Fill/Blit/Blend 命令面；ICD 清单扫描（真机 ICD 收口挂账） |
-| 物理真机 | 🔜 挂账 | R1-R8 真机窗口域实测已回填（v1.4）；物理机专属窗（bit24 判读/24h 长稳/真电域）随物理窗口批次清账 |
+| 物理真机 | 🔜 挂账 | R1-R8 真机窗口域实测已回填（v1.4）；物理机专属窗窗面成像 + 像素级渲染接线已落域（真机窗 bit24=1 六窗齐现即像素面上屏）；物理值随物理窗口批次清账 |
 
 ## 快速开始
 
@@ -90,7 +90,7 @@ cargo run -p xtask -- image
 
 产物在 `lumina-build/artifacts/`：
 
-- `lumina-os-image-v0.51.0.tar.gz`，解包后含：
+- `lumina-os-image-v0.52.0.tar.gz`，解包后含：
   - `lumina-kernel.bin`——multiboot1 裸映像（32 位可装载）
   - `initrd/`——multiboot module 四件（busybox 静态、busybox-dynamic、musl
     loader、DejaVu 字体）
@@ -99,7 +99,7 @@ cargo run -p xtask -- image
   - `README.txt` 与 `SHA256SUMS`
 
 ```bash
-tar xzf lumina-os-image-v0.51.0.tar.gz && cd lumina-os-image-v0.51.0
+tar xzf lumina-os-image-v0.52.0.tar.gz && cd lumina-os-image-v0.52.0
 sh run-qemu.sh                     # 图形窗 + 串口控制台（前台）
 LUMINA_DISPLAY=none sh run-qemu.sh # 无显示环境
 ```
@@ -121,12 +121,11 @@ LUMINA_DISPLAY=none sh run-qemu.sh # 无显示环境
 
 ## 挂账（已知未做）
 
-- klog 行格式化出域消费面 + ts_ms 直读面（本批账面/过滤/快照已落域）。
-- 物理真机启动验证 + 物理机专属窗（R1 bit24 物理判读 / R3 24h-72h 长稳 /
-  R1′ 真机电域 / R4 真 ICD / R6 人手真件 / R8 真损域）——协议档 v1.4 已把
-  车道面全部回填在环，物理值随物理窗口批次清账。
+- 物理真机启动验证（R1 bit24 物理判读 / R3 24h-72h 长稳 / R1′ 真机电域 /
+  R4 真 ICD / R6 人手真件 / R8 真损域）——协议档 v1.4 车道面 + 窗面成像 +
+  像素级渲染接线全部在环（TCG 探针域语义核同码恒绿），物理值随物理窗口
+  批次清账。
 - 真机 GPU ICD 非空清单收口（M52 QEMU Absent 域的物理收口）。
-- xtask 冒烟/CI 路径常量去硬编码（image 子命令已按仓库根相对推导）。
 - 其余详见 docs/ROADMAP.md 挂账区。
 
 ## 文档

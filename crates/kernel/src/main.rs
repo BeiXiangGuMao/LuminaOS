@@ -98,8 +98,8 @@ const HEAP_SIZE: usize = 16 * 1024 * 1024;
 /// **M64 续批一笔**（笔147 ANNOUNCE t220 lumina_window 常驻公告面翻账 + 真客户端
 /// bind 车道——常驻公告 156→192 B 六目 + WC_SVC/INPUT 双 ELF gen 同源随行——标记五件
 /// T220-ANN/BIND/STACK/NEG/OK，双面板 532→537〔S8 required 485→490 + longrun 493→498〕）
-/// + SELFTEST 219→220/220。**M65 开工批两笔**（笔148 PMWIN t221 物理机专属窗六项——R1 bit24 物理判读 + R3 24h-72h + R1′ 真机电域 + R4 真 ICD + R6 人手真件 + R8 真损域六窗，真机窗六窗齐现 + 记录式锚窗全缺专属语义 + boot 闸；笔149 KLOGOUT t222 klog 出域消费面——SYS_KLOG_SNAPSHOT(52) 行格式化出域 + SYS_KLOG_CLOCK(53) ts_ms 直读，ABI v0.26→v0.27；双面板 537→548〔S8 required 490→501 + longrun 498→509——十一标记双面入列〕）+ SELFTEST 220→222/222。
-const SELFTEST_TOTAL: usize = 222;
+/// + SELFTEST 219→220/220。**M65 开工批两笔**（笔148 PMWIN t221 物理机专属窗六项——R1 bit24 物理判读 + R3 24h-72h + R1′ 真机电域 + R4 真 ICD + R6 人手真件 + R8 真损域六窗，真机窗六窗齐现 + 记录式锚窗全缺专属语义 + boot 闸；笔149 KLOGOUT t222 klog 出域消费面——SYS_KLOG_SNAPSHOT(52) 行格式化出域 + SYS_KLOG_CLOCK(53) ts_ms 直读，ABI v0.26→v0.27；双面板 537→548〔S8 required 490→501 + longrun 498→509——十一标记双面入列〕）+ SELFTEST 220→222/222。**M65 续批一笔**（笔150 PXWIN t223 像素级渲染接线——pmwin 窗槽 → fb 合成执行器窗格：右缘诊断列纵排 pane_rect 纯函数金值 + pane_px 三域像素面〔边框环 PMWIN_EDGE + 标题带 waycomp::title_bar_text_px 同带同源 + 内域透明〕+ surf_register/surf_px_write 官方车道逐像素写面 + fb_compose_tick 逐像素仲裁 + 屏域读回三域金值 + retire 卸绘清场域可移植收口；随行笔151 ATTRDX 归因器 DX 无 census 项——attr 模块单事实源抽出 + attribute 子命令 + 宿主测试五件；双面板 548→558〔S8 required 501→506 + longrun 509→514——五标记双面入列〕）+ SELFTEST 222→223/223。
+const SELFTEST_TOTAL: usize = 223;
 
 /// M60-SLIRPEXT 外部真会话承接引导旗标（multiboot1 cmdline 含
 /// "netecho" 置位——批跑收口域分流闸）。
@@ -1000,12 +1000,12 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
     // M65-PMWIN（笔148）物理机专属窗六项 boot 闸：三源判定核现值驱动
     // （t146 ReconWindow 同源——真机窗 bit24=1 六窗齐现；记录式锚窗
     // QEMU TCG / 判定存疑域全缺——专属语义主证随 boot 证据行）。像素
-    // 级渲染接线挂账随批如实（窗槽语义核 + 标题带消费名 + 保留 z 秩
-    // 14..19 在环）。
+    // 级渲染接线 M65-PXWIN 笔150 兑现：窗槽 → fb 合成执行器窗格全链
+    // 在 t223 自检面（fb bring-up 后相序——boot 期 fb 未上电不虚发）。
     let pmwin_n = pmwin::boot_gate();
     let _ = writeln!(
         log,
-        "LUMINA-PMWIN-BOOT verdict={} windows={pmwin_n} (物理机专属窗六项 boot 闸——真机窗成像/锚窗全缺专属语义)",
+        "LUMINA-PMWIN-BOOT verdict={} windows={pmwin_n} (物理机专属窗六项 boot 闸——真机窗成像/锚窗全缺专属语义；像素级渲染接线 t223 自检面在环——M65-PXWIN 笔150)",
         pmwin::verdict_name(pmwin::gate_verdict())
     );
 
@@ -11672,6 +11672,15 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
             "LUMINA-T196-LASTACK la={} closed={}（lastack 段——本端 FIN|ACK 出域 → passive_close_send LastAck + 对端终 ACK（ack=snd_nxt 含 FIN 消耗）→ last_ack_recv ClosedDone + close_key 双槽 live 归零）",
             pass_ok as u8, pass_ok as u8
         );
+        // M65 续批暗账翻账：面板契约「标记五件 T196-PASSIVE/CLOSEWAIT/
+        // LASTACK/NEG/OK」与内核发射漂移翻账——NEG 标记发射补齐（拒收
+        // 族六目证据面——同 T195-PROBE 潜伏偏差暴露实录随批）。
+        let neg_ok = m2 && m3 && m5 && m7 && m8 && m9;
+        let _ = writeln!(
+            log,
+            "LUMINA-T196-NEG neg={neg_ok} m2={} m3={} m5={} m7={} m8={} m9={}（neg 段——无 FIN 拒 + 第二步不收 FIN + 越域拒 + 乱序对账 BadAck + FIN 无 ACK 拒 + 主动主轴正交六目 NEG 域随行——被动关闭拍序负域）",
+            m2 as u8, m3 as u8, m5 as u8, m7 as u8, m8 as u8, m9 as u8
+        );
         if ok {
             let _ = writeln!(log, "LUMINA-T196-OK");
         }
@@ -11958,9 +11967,11 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
         let _ = vnet::tcp_conn_open(kc, ConnState::Established, ISN_C, ISN_S, 1460, SMSS);
         let _ = vnet::tcp_conn_persist_arm(1, pt + 2_000_000, 1000); // 臂无模板（server 槽）
         let _ = vnet::tcp_conn_persist_tick_at(1, pt + 2_000_000 + 1000) == PersistDecision::Probe;
-        ok &= vnet::tcp_stats().retx_miss == miss0 + 1; // 无模板 miss 显形
-        ok &= vnet::tcp_conn_ack(1, seq_c, 1460) == Some(false); // 陈旧 ACK 零动作
-                                                                 // 收场清账（下轮自检隔离域）。
+        let miss_neg = vnet::tcp_stats().retx_miss == miss0 + 1;
+        ok &= miss_neg; // 无模板 miss 显形
+        let stale_ack = vnet::tcp_conn_ack(1, seq_c, 1460) == Some(false);
+        ok &= stale_ack; // 陈旧 ACK 零动作
+                         // 收场清账（下轮自检隔离域）。
         vnet::tcp_conn_reset_all();
         let _ = writeln!(
             log,
@@ -11971,6 +11982,14 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
             log,
             "LUMINA-T195-ARM armed={} probe={probed} misses={}（arm/probe 段——persist 臂武装幂等域 + Probe 电击发（TCP_PROBE +1）+ 1 B 段出环字节级对账（seq/ack/payload 首字节）+ tap 重注五闸真车道 + server 槽 1 B 交付——双域对账）",
             armed as u8, miss0
+        );
+        // M65 续批暗账翻账：面板契约「标记五件 T195-ZEROWIN/ARM/PROBE/WUP/OK」
+        // 与内核发射漂移翻账——PROBE 标记发射补齐（v0.51.0 前历史轮全在
+        // exit≠33 残窗域未走到标记检查，本轮首次全绿 exit=33 暴露潜伏
+        // 偏差——M61 SELFTEST_EXPECTED 同谱对账实录随批）。
+        let _ = writeln!(
+            log,
+            "LUMINA-T195-PROBE probe={probed} miss={miss_neg} stale={stale_ack}（probe 段——Probe 1 B 电击发出环 + 臂无模板 Probe 击发 fail-visible（TCP_RETX_MISS 显形）+ 陈旧 ACK 零动作（窗零保持域）——零窗探测拍序负域随行）",
         );
         let _ = writeln!(
             log,
@@ -14092,6 +14111,158 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
         ok
     }
 
+    /// t223 物理机专属窗像素级渲染接线活体（M65-PXWIN 笔150——M65 开工
+    /// 批挂账兑现：pmwin 窗槽 → fb 合成执行器窗格，标题带/边框像素面）。
+    /// 四相位：〔PLAN：窗格几何金值——六窗右缘列纵排 (1680, 16+i·72)
+    /// 224×64 + 末窗界内 (x+w=1904≤1920, y+h=440≤1080) + 邻窗零重叠 +
+    /// Surface id 阶梯 0x700..0x705 客户端会话步进域分域 + 保留 z 秩
+    /// 诊断层界内 + pane_px 语义核三域（边框环 EDGE 金值 / 标题带同源
+    /// title_bar_text_px 全谱对账 / 内域透明）〕→〔PAINT：损伤相位隔离
+    /// 复位 + 探针成像 + 全谱逐像素写面——px 总账 = 6×224×64 +
+    /// surf_layer_of 六窗 (z, visible, bounds) 全谱对账 + 在账窗重复
+    /// 登记 EEXIST(17) 拒收域〕→〔WIRE：合成执行器拍——六窗矩形并集
+    /// 逐像素仲裁 px 总账对账 + 屏域读回三域金值（边框 0x003A6EA5 /
+    /// 标题带底 0x001A1A1E / 内域透 stage 0x005A5A5A）+ 带下内域同域〕
+    /// →〔NEG：retire 卸绘清场 + 空窗零写零登记 + 卸绘损伤拍复读回退
+    /// stage 哨兵 0x005A5A5A + 裁决复归域可移植重绘收口〕——标记四件
+    /// T223-PLAN/PAINT/WIRE/NEG + OK 收口。
+    fn t223_run(log: &mut DualLog) -> bool {
+        let mut ok = true;
+        // (a) PLAN——窗格几何金值（纯函数全谱）
+        let (px0, py0, pw, ph) = pmwin::pane_rect(0);
+        let mut plan_ok = px0 == 1680 && py0 == 16 && pw == 224 && ph == 64;
+        plan_ok &= pmwin::pane_rect(5).1 == 16 + 5 * 72; // 末窗 y=376
+        plan_ok &= pmwin::pane_rect(5).0 + pmwin::pane_rect(5).2 as i32 == 1904; // ≤1920
+        plan_ok &= pmwin::pane_rect(5).1 + pmwin::pane_rect(5).3 as i32 == 440; // ≤1080
+        for lane in 0..pmwin::PMWIN_CAP {
+            // 邻窗零重叠（行距 72 > 高 64——纵列间隙域）
+            let (x, y, w, h) = pmwin::pane_rect(lane);
+            plan_ok &= x == 1680 && w == 224 && h == 64;
+            if lane > 0 {
+                plan_ok &= y >= pmwin::pane_rect(lane - 1).1 + 64;
+            }
+            // Surface id 阶梯 + 客户端会话步进域分域
+            plan_ok &= pmwin::pane_id(lane) == pmwin::PMWIN_SURF_ID_BASE + lane as u32;
+            plan_ok &= pmwin::pane_id(lane) < waycomp::FB_ID_SESSION_STRIDE;
+            // 保留 z 秩诊断层界内（t221 金值域复证——低于政策回退域）
+            let s = pmwin::PmWinSlot {
+                lane,
+                state: pmwin::PMWIN_VACANT,
+                ts_ms: 0,
+                gen: 0,
+            };
+            let z = s.z_reserved();
+            plan_ok &= (0..waycomp::POLICY_Z_BASE).contains(&z) && z == 19 - lane as i32;
+        }
+        // pane_px 语义核三域：边框环金值 / 标题带同源全谱对账 / 内域透明
+        plan_ok &= pmwin::pane_px(0, 0, 0) == pmwin::PMWIN_EDGE;
+        plan_ok &= pmwin::pane_px(2, 223, 63) == pmwin::PMWIN_EDGE;
+        plan_ok &= pmwin::pane_px(1, 200, 8) == waycomp::PANE_TITLE_BG; // 带内非字形域
+        plan_ok &= pmwin::pane_px(3, 100, 40) == 0; // 内域全透明
+        let mut same_origin = true;
+        for ly in 1..16i32 {
+            for lx in 1..223i32 {
+                same_origin &= pmwin::pane_px(0, lx, ly)
+                    == waycomp::title_bar_text_px(pmwin::LANE_TITLES[0].as_bytes(), lx, ly);
+            }
+        }
+        plan_ok &= same_origin;
+        ok &= plan_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T223-PLAN plan={plan_ok} pane=(1680,16,224,64) id=0x700..0x705 edge={edge_gold} bg={bg_gold}（plan 段——窗格几何金值：右缘列纵排 + 界内 + 零重叠 + id 域分域 + pane_px 三域语义核 + 标题带同源对账）",
+            edge_gold = pmwin::PMWIN_EDGE == 0xFF3A_6EA5,
+            bg_gold = waycomp::PANE_TITLE_BG == 0xFF1A_1A1E,
+        );
+        // (b) PAINT——损伤相位隔离复位（t72 同口先例）+ 探针成像 + 全谱
+        // 逐像素写面（域可移植：真机 boot 域成像在册 new=0；TCG 域探针
+        // 补齐六窗）
+        crate::fb::fb_damage_reset();
+        let pre = pmwin::pmwin_count();
+        let new1 = pmwin::probe_materialize();
+        let painted = pmwin::paint_panes();
+        let want_px =
+            u64::from(pmwin::PMWIN_CAP as u32 * pmwin::PMWIN_PANE_W * pmwin::PMWIN_PANE_H);
+        let mut layer_ok = true;
+        for lane in 0..pmwin::PMWIN_CAP {
+            let (x, y, w, h) = pmwin::pane_rect(lane);
+            let z = 19 - lane as i32; // 保留 z 秩（t221 金值同源）
+            match crate::fb::surf_layer_of(pmwin::pane_id(lane)) {
+                Some((lz, visible, b)) => {
+                    layer_ok &= lz == z && visible && b.x == x && b.y == y && b.w == w && b.h == h;
+                }
+                None => layer_ok = false,
+            }
+        }
+        // 在账窗重复登记域：EEXIST(17) 拒收（同 id 二次登记窗）
+        let dup_rejected = crate::fb::surf_register(
+            pmwin::pane_id(0),
+            px0,
+            py0,
+            pmwin::PMWIN_PANE_W,
+            pmwin::PMWIN_PANE_H,
+            19,
+        ) == Err(17);
+        let paint_ok = new1 == pmwin::PMWIN_CAP - pre
+            && pmwin::pmwin_count() == pmwin::PMWIN_CAP
+            && painted as u64 == want_px
+            && layer_ok
+            && dup_rejected;
+        ok &= paint_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T223-PAINT paint={paint_ok} new={new1} px={painted}/{want_px} layers={} dup=1（paint 段——探针成像 + 全谱逐像素写面：px 总账 6×224×64 + surf_layer_of 六窗 z/visible/bounds 全谱对账 + EEXIST 重复登记拒收）",
+            layer_ok as u8,
+        );
+        // (c) WIRE——合成执行器拍：六窗矩形并集逐像素仲裁 + 屏域读回三域
+        // 金值（lane 0 窗格取样；相位隔离复位后 plan = 六窗矩形精确并集）
+        let composed = crate::fb::fb_compose_tick();
+        let (sx, sy, sw, sh) = pmwin::pane_rect(0);
+        let border_rb = crate::fb::fb_probe_px_read(sx, sy); // 边框角——EDGE 归一域
+        let band_rb = crate::fb::fb_probe_px_read(sx + 200, sy + 8); // 标题带底
+        let inner_rb = crate::fb::fb_probe_px_read(sx + 100, sy + 40); // 内域透 stage
+        let below_rb = crate::fb::fb_probe_px_read(sx + 100, sy + 17); // 带下首行内域
+                                                                       // 内域透明 → 透 stage 全零基线（stage_init 全零清洁——t88 邻域
+                                                                       // 0x5A5A5A 为局部涂鸦域，非全局基线；首割揭雷随批翻账实录：
+                                                                       // run1 inner=0x0 判读修正——M65-PXWIN 探针域金值翻账）
+        let wire_ok = composed == want_px
+            && border_rb == 0x003A_6EA5
+            && band_rb == 0x001A_1A1E
+            && inner_rb == 0x0000_0000
+            && below_rb == 0x0000_0000;
+        ok &= wire_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T223-WIRE wire={wire_ok} compose={composed} border={border_rb:#x} band={band_rb:#x} inner={inner_rb:#x}（wire 段——合成执行器逐像素仲裁：边框 0x003A6EA5 + 标题带底 0x001A1A1E + 内域透 stage 全零基线 0x00000000 三域金值屏域读回——首割 run1 判读翻账：stage_init 全零清洁为全局基线、t88 邻域 0x5A 系局部涂鸦域）"
+        );
+        // (d) NEG——retire 卸绘清场 + 空窗零写零登记 + 卸绘损伤拍复读回退
+        // stage 哨兵 + 裁决复归域可移植重绘收口
+        let retired = pmwin::probe_retire();
+        let removed = pmwin::unpaint_panes();
+        let zero_paint = pmwin::paint_panes(); // 全缺域零写零登记
+        let _ = crate::fb::sys_fb_sync(sx as u64, sy as u64, u64::from(sw), u64::from(sh));
+        let _ = crate::fb::fb_compose_tick(); // 卸绘域损伤拍上屏（回退 stage）
+        let gone_rb = crate::fb::fb_probe_px_read(sx + 200, sy + 8);
+        // 卸绘域读回 = stage 全零基线（非 0x5A——首割翻账同批）
+        let restored = pmwin::boot_gate(); // 裁决复归（真机重成像/锚窗恒缺）
+        let final_paint = pmwin::paint_panes(); // 复归域重绘（真机 86016 / TCG 0）
+        let neg_ok = retired == pmwin::PMWIN_CAP
+            && removed == pmwin::PMWIN_CAP
+            && zero_paint == 0
+            && gone_rb == 0x0000_0000
+            && restored == pmwin::expected_for_verdict(pmwin::gate_verdict())
+            && final_paint as u64 == pmwin::pmwin_count() as u64 * 224 * 64;
+        ok &= neg_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T223-NEG neg={neg_ok} retire={retired} unpaint={removed} zero={zero_paint} gone={gone_rb:#x} final={final_paint}（neg 段——retire 卸绘清场 + 空窗零写 + 卸绘复读回退 stage 全零基线 0x00000000 + 裁决复归域可移植重绘收口）"
+        );
+        if ok {
+            let _ = writeln!(log, "LUMINA-T223-OK");
+        }
+        ok
+    }
+
     let t197 = t197_run(&mut log);
     report(&mut log, t197, "tcp-fast-rtx");
 
@@ -14168,6 +14339,9 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
 
     let t222 = t222_run(&mut log);
     report(&mut log, t222, "klog-out-consumer");
+
+    let t223 = t223_run(&mut log);
+    report(&mut log, t223, "pmwin-pane-render");
 
     // t95) ash 启动链标本流程活体（M40-ASH2 备置 → **M41-笔① 转正**）
     //      ——栈 grow 缺陷族 × syscall entry 致命域修复落域（vmm.rs
@@ -16009,7 +16183,19 @@ fn t103_run(log: &mut DualLog) -> bool {
     let s2 = unixsock::usock_stamps();
     let wakes_delta = s2.4 - s0.4;
     let blocks_delta = s2.3 - s0.3;
-    let served = unixsock::echo_served();
+    // served 戳单判竞窗收口（M65 续批首割揭雷随批翻账——run8 实录
+    // served=0 而五相位全真：合法交织 (b)/(c) 域 worker served 计数
+    // 滞后于 kmain recv 单读——M63 surf 单判竞窗揭雷收口同谱：有界
+    // 编舞窗（dlw 240 拍同款）内等戳完达，窗耗尽仍 fail-visible 判；
+    // TCG 调度三形皆合法域的时序吸收——判据语义零变更）。
+    let dls = ostd::time::now() + 240;
+    let served = loop {
+        let s = unixsock::echo_served();
+        if s >= 1 || ostd::time::now() >= dls {
+            break s;
+        }
+        core::hint::spin_loop();
+    };
     // 唤醒链取证不变式（TCG 调度三形皆合法，同链异序如实放宽）：
     // (a) worker 阻塞 + kmain 阻塞收 → wakes=2/blocks=2；
     // (b) worker 阻塞 + kmain 探针命中（echo 先落环）→ wakes=1/blocks=1

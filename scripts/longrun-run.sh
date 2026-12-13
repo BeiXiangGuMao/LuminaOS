@@ -8,8 +8,9 @@ set -uo pipefail
 
 PANEL="${1:-}"
 SECS="${2:-}"
-ROOT=/home/z/my-project/lumina-os
-Q=/home/z/my-project/lumina-build/runtime/qemu-root/extracted
+ROOT="$(cd "$(dirname "$0")/.." && pwd)  # 仓库根（脚本位置推导）
+BUILD_ROOT="${LUMINA_BUILD_DIR:-$(dirname "$ROOT")/lumina-build}  # 产物根（源码树外，.cargo/config.toml 同域）
+Q="$BUILD_ROOT/runtime/qemu-root/extracted"
 
 fail() { echo "[RUNBOOK-FAIL] $1"; exit 1; }
 
@@ -27,7 +28,7 @@ echo "== 核对单 2/4：QEMU 运行时 =="
 [ -s "$Q/usr/share/seabios/bios-256k.bin" ] || fail "seabios 缺位（RUNBOOK §一.3——闭包漏项实录）"
 
 echo "== 核对单 3/4：busybox 介质 =="
-BB=/home/z/my-project/lumina-build/runtime/busybox/busybox
+BB="$BUILD_ROOT/runtime/busybox/busybox"
 [ -s "$BB" ] || fail "busybox 介质缺位（sh scripts/busybox-fetch.sh）"
 
 echo "== 核对单 4/4：11 阶段基线 =="
@@ -35,7 +36,7 @@ cd "$ROOT" || fail "repo 缺位"
 cargo run -p xtask -- ci 2>&1 | tail -1 | grep -q "CI-OK" || fail "基线非全绿（禁止带病长跑——RUNBOOK §一.5）"
 
 TS=$(date -u +%Y%m%dT%H%M%SZ)
-OUT=/home/z/my-project/lumina-build/reports/longrun-$TS-p$PANEL
+OUT="$BUILD_ROOT/reports/longrun-$TS-p$PANEL"
 mkdir -p "$OUT"
 {
   echo "window-start: $(date -u +%FT%TZ)"

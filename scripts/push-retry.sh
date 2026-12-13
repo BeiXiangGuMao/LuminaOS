@@ -2,7 +2,7 @@
 # push-retry.sh — git 数据面间歇性重推循环（api 面验证判定）
 set -u
 export GH_TOKEN="${GH_TOKEN:?}"
-OS=/home/z/my-project/lumina-os
+OS="$(cd "$(dirname "$0")/.." && pwd)"  # 仓库根（脚本位置推导——任意克隆位置可用）
 EXPECTED_MAIN="${1:-}"
 EXPECTED_TAG="${2:-v0.23.0}"
 API=https://api.github.com/repos/BeiXiangGuMao/LuminaOS

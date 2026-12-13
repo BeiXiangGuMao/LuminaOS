@@ -1133,6 +1133,15 @@ pub fn surf_layer_of(id: u32) -> Option<(i32, bool, Rect)> {
     SURFACES.lock().get(id).map(|l| (l.z, l.visible, l.bounds))
 }
 
+/// Surface id → 槽号读面（M65-PXWIN 笔150——pmwin 窗格幂等重刷像素
+/// 寻槽面；在账 id → 槽号，未登记 id → None）。槽池线性走查（15 槽
+/// 定容——O(SURF_SLOTS) 诊断面频度零忧）。
+pub fn surf_slot_of(id: u32) -> Option<usize> {
+    SURF_STORES
+        .iter()
+        .position(|s| s.id.load(Ordering::Acquire) == u64::from(id))
+}
+
 /// Surface 槽页数读面（M42-COMP4 waycomp 代 Paint 域——[`surf_px_write`]
 /// pages 参数寻源；越槽域 0 = 静默跳过同 fail-soft 口径）。
 pub fn surf_slot_pages(slot: usize) -> u64 {
