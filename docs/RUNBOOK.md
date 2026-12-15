@@ -6,10 +6,10 @@
 
 | # | 核对项 | 命令/判据 | 失败处置 |
 |---|---|---|---|
-| 1 | Rust 工具链 1.99.0（rustfmt+clippy+`x86_64-unknown-none` 目标） | `rustc --version` = 1.99.0；`rustup target list --installed` 含 none 目标 | rsproxy 分发源重装（`RUSTUP_DIST_SERVER=https://rsproxy.cn`） |
+| 1 | Rust 工具链 1.99.0（rustfmt+clippy+`x86_64-unknown-none` 目标） | `rustc --version` = 1.99.0；`rustup target list --installed` 含 none 目标 | 镜像探测链自动换源复原（`sh scripts/restore-rust.sh`——M67 阿里云加速批：aliyun→rsproxy→USTC→TUNA→官方逐域探测，1.99.0 实测命中 rsproxy；cargo sparse 同批换源） |
 | 2 | QEMU 运行时（无 root 解包树） | `lumina-build/runtime/qemu-root/extracted/usr/bin/qemu-system-x86_64 --version` = 10.0.13 | `scripts/qemu-fast-fetch.sh` 重建（TUNA 闭包 + dpkg -x） |
 | 3 | seabios 在位（`--no-install-recommends` 闭包漏项，M34-P4 实录） | `extracted/usr/share/seabios/bios-256k.bin` 存在 | `apt-get install --print-uris seabios` + TUNA 补取 + `dpkg -x` 同目录 |
-| 4 | busybox 静态介质 | `lumina-build/runtime/busybox/busybox`（1,025,960 B ± 版本差异），`file` 无 INTERP | `sh scripts/busybox-fetch.sh`（SJTU 镜像可 `BUSYBOX_MIRROR` 覆写） |
+| 4 | busybox 静态介质 | `lumina-build/runtime/busybox/busybox`（1,025,960 B ± 版本差异），`file` 无 INTERP | `sh scripts/busybox-fetch.sh`（M67 阿里云主源 + 官方 CDN 自动回落；`BUSYBOX_MIRROR` 覆写位保留） |
 | 5 | 11 阶段基线全绿 | `cargo run -p xtask -- ci` → CI-OK（冒烟 83/83 CENSUS n83 p83 f0） | 先修基线再开窗（禁止带病长跑） |
 | 6 | t73 粘滞窗口预判 | 基线 CI 若遇 193 撞窗：60–120s 冷却脱窗复跑（M33 起五度实证口径） | 撞窗不改码，冷却复跑 |
 | 7 | 磁盘余量 | 报告域 ≥1 GiB（24h 串口日志预算） | 清理 `lumina-build/logs` 旧轮次 |

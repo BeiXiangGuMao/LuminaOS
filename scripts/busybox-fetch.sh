@@ -6,8 +6,13 @@
 #       （xtask S8 BUSYBOX_MEDIA 契约路径——重定根布局随行相对化，
 #        LUMINA_BUILD_ROOT 覆盖位保留）
 # 注：apk = tar.gz（data.tar.gz 内 ./bin/busybox 静态本体）
+# M67 续批阿里云加速：主源 mirrors.aliyun.com/alpine（APKINDEX 实测
+#       121 ms 对官方 CDN 818 ms 七倍速）——BUSYBOX_MIRROR 显式覆盖位
+#       保留（置位即主源）；主源失效自动回落官方 dl-cdn（双源成对取数，
+#       索引与 apk 本体同源成对，零混源域）。
 set -e
-MIRROR_BASE="${BUSYBOX_MIRROR:-https://dl-cdn.alpinelinux.org/alpine}"
+MIRROR_BASE="${BUSYBOX_MIRROR:-https://mirrors.aliyun.com/alpine}"
+FALLBACK_BASE="https://dl-cdn.alpinelinux.org/alpine"
 REPO="v3.19/main/x86_64"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 BUILD_ROOT="${LUMINA_BUILD_ROOT:-$(cd "$HERE/../.." && pwd)/lumina-build}"
@@ -16,23 +21,35 @@ DEST="$DEST_DIR/busybox"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
+fetch_from() {
+    # $1 = 源根；$2 = 相对路径；$3 = 落盘目标（set -e 下 if 内失败不退出）
+    curl -fsSL --connect-timeout 20 --retry 3 "$1/$2" -o "$3"
+}
+
 if [ -x "$DEST" ]; then
     echo "[busybox] 介质已在位：$DEST（$(wc -c <"$DEST") bytes）——跳过"
     exit 0
 fi
 mkdir -p "$DEST_DIR" "$WORK"
 
-echo "[busybox] 探测 $MIRROR_BASE/$REPO 的 busybox-static…"
+echo "[busybox] 探测 busybox-static 索引（主源 $MIRROR_BASE）…"
 APK_INDEX="$WORK/APKINDEX"
-curl -fsSL --connect-timeout 20 --retry 3 \
-    "$MIRROR_BASE/$REPO/APKINDEX.tar.gz" -o "$WORK/index.tar.gz"
+ACTIVE_BASE=""
+for base in "$MIRROR_BASE" "$FALLBACK_BASE"; do
+    if fetch_from "$base" "$REPO/APKINDEX.tar.gz" "$WORK/index.tar.gz"; then
+        ACTIVE_BASE="$base"
+        break
+    fi
+    echo "[busybox] 源失效——回落下一源：$base"
+done
+[ -n "$ACTIVE_BASE" ] || { echo "[busybox] FAIL：全源索引获取失败（主源+官方回落均败）"; exit 1; }
+[ "$ACTIVE_BASE" = "$MIRROR_BASE" ] || echo "[busybox] 命中回落源：$ACTIVE_BASE"
 tar -xzf "$WORK/index.tar.gz" -C "$WORK" APKINDEX 2>/dev/null
 VER=$(sed -n '/^P:busybox-static$/,/^$/{s/^V://p;}' "$WORK/APKINDEX" | head -1)
 [ -n "$VER" ] || { echo "[busybox] FAIL：索引解析失败"; exit 1; }
-echo "[busybox] 命中版本 $VER"
+echo "[busybox] 命中版本 $VER（源 $ACTIVE_BASE）"
 
-curl -fsSL --connect-timeout 20 --retry 3 \
-    "$MIRROR_BASE/$REPO/busybox-static-$VER.apk" -o "$WORK/busybox.apk"
+fetch_from "$ACTIVE_BASE" "$REPO/busybox-static-$VER.apk" "$WORK/busybox.apk"
 # apk = 多段 gzip 流拼接（signature + control + data.tar.gz）；GNU tar 单
 # 流语义解不到 data 段（F2 实录）——python 逐 gzip magic 偏移试探解包。
 python3 - "$WORK/busybox.apk" "$WORK/data" <<'PYEOF'

@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
-# env-setup.sh —— 开发环境一键复原（M59 三线批 DX 批次 → M65 通用化续批升格 → M66 七段升格）
+# env-setup.sh —— 开发环境一键复原（M59 三线批 DX 批次 → M65 通用化续批升格 → M66 七段升格 → M67 阿里云加速）
 #
 # 七段幂等流水（已在位域零动作快速跳过；段级自愈——media/iso 缺件自动回填）：
 #   [auth]   凭据在位自检（/tmp/gh_token 缺位时自 .git/config 静默回装
 #            ——零回显零外传，仅回装既有凭据；无凭据域可整批跳过）
-#   [rust]   Rust 工具链（rust-toolchain.toml 锁定；镜像链自动换源 +
-#            LUMINA_RUST_MIRROR/--mirror 显式位 rsproxy|ustc|tuna|official）
+#   [rust]   Rust 工具链（rust-toolchain.toml 锁定；镜像链自动换源 aliyun
+#            →rsproxy→USTC→TUNA→官方 + LUMINA_RUST_MIRROR/--mirror 显式位；
+#            cargo crates.io 阿里云 sparse 换源随行〔LUMINA_CARGO_MIRROR=official 退役〕）
 #   [qemu]   QEMU 用户态闭包（apt 97 deb 闭包 + dpkg 解包 → lumina-build/
-#            runtime/qemu-root；sources.list 自引导 + 逐包超时重试）
+#            runtime/qemu-root；sources.list 自引导 + 阿里云换源
+#            〔LUMINA_APT_MIRROR=official 退役〕+ 逐包超时重试）
 #   [wrapper]qemu shim（~/bin/qemu-system-x86_64——LD_LIBRARY_PATH 就位
 #            的手跑壳；xtask 三级 fallback 不依赖本段）
-#   [media]  真件介质四件（busybox 静态获取 + 动态链/解释器/矢量字体
+#   [media]  真件介质四件（busybox 静态获取〔阿里云 alpine 主源 + 官方 CDN
+#            回落，BUSYBOX_MIRROR 覆盖位〕+ 动态链/解释器/矢量字体
 #            在位核验——缺件 fail-visible 提示回填源）
 #   [iso]    ISO 工具链（BIOS+UEFI 双域全谱完整性探针——缺件即
 #            scripts/iso-closure.sh 用户态闭包自动回填〔xorriso +
@@ -20,8 +23,13 @@
 # 用法：
 #   bash scripts/env-setup.sh                          # 全七段
 #   bash scripts/env-setup.sh --only rust,qemu         # 段级选择
-#   bash scripts/env-setup.sh --mirror ustc            # 镜像位（rust 段）
+#   bash scripts/env-setup.sh --mirror ustc            # 镜像位（rust 段；rustup 域）
 #   bash scripts/env-setup.sh --label m65              # 日志名标签
+# 阿里云加速环境位（M67 续批——均缺省阿里云；official 退役官方域）：
+#   LUMINA_RUST_MIRROR=aliyun|rsproxy|ustc|tuna|official   # rustup dist 域
+#   LUMINA_CARGO_MIRROR=aliyun|official                    # crates.io sparse 域
+#   LUMINA_APT_MIRROR=aliyun|official|<镜像根 URL>          # apt deb 域（qemu/iso 闭包共享）
+#   BUSYBOX_MIRROR=<alpine 镜像根 URL>                      # alpine apk 域（缺省阿里云，回落官方 CDN）
 # 随后：sh scripts/smoke-run.sh --label m65（cargo run -p xtask -- smoke
 # 参数化壳；退出码 33 = 冒烟通过）。
 set -uo pipefail
