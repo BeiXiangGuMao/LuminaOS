@@ -1,5 +1,14 @@
 # Lumina OS 更新日志
 
+## M67 交付批（承用户令「我用的VMware运行的，编译更新新的iso」——修复版 ISO 重打包交付 + BIOS 域绿轮收口实测）
+
+- **交付主体（fe2584e 源码域全新构建——零代码接触）**：修复版 ISO `lumina-os-v0.52.0-m67fix.iso`（13,312 KiB，BIOS+UEFI 双固件形态）+ `.sha256` 清单（裸文件名——`sha256sum -c` 同目录即验，785eda3 口径）落 `download/` 交付域（download/ 零入库兜底纪律维持——gitignore ⑦ 行）；sha256 `29b45305724cbba77796b0a9abe73d5fa91a21a93e3608e93699b53a34c6ed92`（构建行 = 实文件 = 清单三方对账逐位一致）。
+- **BIOS 域绿轮收口实测（发布级判据三阶）**：首轮 p222 f1（t111 hygiene-batch 既录单残窗——撞窗不改码）→ 重跑绿轮：`LUMINA-SELFTEST-PASS 223/223` → `LUMINA-BOOTPERF boot_ms=138007 fb=1920x1080x32 mem_upper=260980KiB frames=59716 waycomp=up pmwin_gate=windows` → `LUMINA-DESKTOP-BEAT ×2` → verdict PASS（boot-chain/desktop-domain/gui-live 三真）——修复生效佐证随批（t112 双核常绿〔T112-RESTART cyc1=true cyc2=true〕+ 全谱零 `worker-converge timeout` 行 + t28 PASS〔M67 诊断批 12000 拍预算修复闭环维持〕）。
+- **EFI 域复测（挂账谱型维持——非新雷）**：census 推进 n144 p132 f12——网络族（virtio-net-bringup/tcp-*/udp-loop/net-pulse-handoff/net-backpressure-icmp）窗口竞速残窗，与 M66 记档 OVMF 时序变异域同谱（链路贯通：GRUB EFI → multiboot2 → 内核横幅 → T146-PLAN 推进）——EFI 域绿轮挂账不变（真机窗口批次口径）。
+- **VMware 域交付口径（用户运行域——如实记档预期面）**：**① 处理器 2 核及以上**（单核域 t112 死锁挂账中 + SMP 族 t16-t23 需第二核）+ 内存 ≥256M + 固件 BIOS/UEFI 均可（双固件双 El Torito）；**② 预期管理**——原挂死谱型（t23 后零输出）已消除（223 件全谱可见推进 fail-visible），但桌面门禁 = census 223/223 全绿设计闸（t15 TLV 宿主驱动 + 拓扑设备依赖 = xtask 域专属），VMware 域预期 `LUMINA-SELFTEST-FAIL` + `LUMINA-EXIT` 显式退出（正常收口非缺陷）；**③ 眼见桌面路径** = `LUMINA_DISPLAY=sdl cargo run -q -p xtask -- iso --boot-test`（xtask 域全拓扑 + TLV 宿主驱动自动随行）。
+- **发布面**：零 Release 资产接触（M67 诊断批「下版本批次随行重打包」口径维持——本批为用户直交付域；GitHub Release v0.52.0 ISO 资产仍为修复前构建，待下版本批次刷新）。
+- **挂账随批**：单核域 t112 死锁（独立诊断批次——承前不变）+ 物理真机 ISO 引导验证（承前）+ EFI 域绿轮轮转收口（承前）+ Release 资产修复版刷新（下版本批次随行）。
+
 ## M67 诊断批（用户报障「卡在这，光标位置不对，没进桌面」——单核手跑域挂死根因修复 + 等待环统一预算收口 + xtask 显示门控）
 
 - **报障归因（用户实录截图×2 + logs.rar 环境包全谱解析）**：用户 Kali 环境（QEMU 10.0.13 用户态闭包 + rustc 1.99.0 + S6/S7/S8 自跑域全绿——S8 轮转谱 network 族 f4 与沙盒同谱零关联）手跑 ISO（`-cdrom` 引导、缺省 `-smp`）→ **QEMU 默认单核域**：`smp: madt cpus=1` → `no ap in madt` → t16 smp-ap-online FAIL → SMP 族六件（t17 parallel-work/t18 tlb-shootdown/t19 ipc-fastpath-bench/t21 percpu-dispatch/t22 ap-preempt/t23 tlb-batch）全灭（截图金值：percpu stamps=[0x0,0x0] AP1 零打卡 + fp served=0 对端零响应 + ipc-fastpath 2083076 ns/round）→ **t24 ipc-syscall-caps 裸等待环（`while !all_workers_finished`）无界挂死**——client RECV 永眠 → t23 后零输出、census 永缺位、桌面永不可达。沙盒单核复刻（300s 看门狗）谱型逐位复现（ipc-fastpath 2038053 ns/round 同谱 + 尾部逐行同源 + 8 项 FAIL 全同）——归因定性收口。
