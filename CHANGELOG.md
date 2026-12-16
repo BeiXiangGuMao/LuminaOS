@@ -1,5 +1,14 @@
 # Lumina OS 更新日志
 
+## M67 续批（Release 增补批——承用户令「新iso和代码上传」：修复版 ISO 挂 Release + 沙盒回收重构建实录）
+
+- **沙盒回收重构建实录（产物区清零同谱复发——9d5b664 先例域）**：批间沙盒回收 → lumina-build 构建区/download/ 交付域/rust 工具链三域清零（仓库源码域 + 已推送提交零损）→ env-setup 七段复原全绿（DOCTOR-OK + ENV-READY）→ `cargo run -p xtask --release -- iso --boot-test`（LUMINA_ISO_BT_DOMAIN=bios）全新构建轮：首轮 p222 f1（mpmc-input-ring 既录单残窗撞窗不改码）→ 重跑绿轮收口——**SELFTEST-PASS 223/223 + BOOTPERF boot_ms=136745 fb=1920x1080x32 + DESKTOP-BEAT×2 + verdict 三真**（boot-chain/desktop-domain/gui-live）；修复生效佐证维持（t112 双核常绿 + 全谱零 worker-converge timeout 行）。
+- **非复现构建口径如实记档**：ISO 构建时间戳随行——重建轮 sha `1c853fcbb36c56f203a2eaa21a6fcecfc60e46e91fbfe6784442704d801f6c41`（前轮 29b45305… 随沙盒回收清零退役——CHANGELOG 记档面归 a80e370 批次域）；**绿轮判据即本件 sha 的证据**（判据与产物逐位绑定）。
+- **Release 增补（GitHub Release v0.52.0 id 480128009——增补不改史）**：**① 双资产增补**——`lumina-os-v0.52.0-m67fix.iso`（13,631,488 B）+ `lumina-os-v0.52.0-m67fix.iso.sha256`（成对交付口径）挂载，GitHub digest 与本地绿轮产物逐位对账；原 `lumina-os-v0.52.0.iso`（tag 定版快照 80b505d5…）保留零接触（复现对照域）；**② RELEASE_NOTES-v0.52.0.md 资产撤销重传**（asset 873250867 退役 → digest 随行刷新 33f268a2…）——资产清单 +m67fix 双行 + M67 修复批增补节（修复内容/运行口径/VMware 双核建议/实测证据）随批对账；**③ SHA256SUMS 资产刷新**（asset 873250919 退役 → e01045d8…——NOTES 新 sha 随行，三行口径维持）；**④ release body PATCH 对账**（发布页面文档面 = NOTES 资产面 = in-tree 三方一致）；**⑤ 九资产实态**（原七 + 增补双）。
+- **in-tree 镜像随批**：`releases/lumina-os-v0.52.0-m67fix.iso.sha256` 证件入库（*.iso 本体不入树承 gitignore ⑦ 行纪律维持）+ RELEASE_NOTES-v0.52.0.md 随批更新；download/ 交付域重建（ISO + sha256 + 绿轮证据双日志 + 诊断文档 SMP-HANG-DIAGNOSIS.md——诊断批原始证据日志随沙盒回收清零，记档面存 CHANGELOG/fe2584e）。
+- **代码上传面**：main 域 a80e370 已推 origin/main（前批）——本批随行提交推送（CHANGELOG + RELEASE_NOTES + m67fix 证件三件）。
+- **挂账随批**：单核域 t112 死锁（承前）+ 物理真机 ISO 引导验证（承前）+ EFI 域绿轮轮转收口（承前——本轮 bios-only 判据域，EFI 域承前轮同源谱型挂账）+ 下版本批次 ISO 资产位全量刷新（m67fix 增补域退役转正）。
+
 ## M67 交付批（承用户令「我用的VMware运行的，编译更新新的iso」——修复版 ISO 重打包交付 + BIOS 域绿轮收口实测）
 
 - **交付主体（fe2584e 源码域全新构建——零代码接触）**：修复版 ISO `lumina-os-v0.52.0-m67fix.iso`（13,312 KiB，BIOS+UEFI 双固件形态）+ `.sha256` 清单（裸文件名——`sha256sum -c` 同目录即验，785eda3 口径）落 `download/` 交付域（download/ 零入库兜底纪律维持——gitignore ⑦ 行）；sha256 `29b45305724cbba77796b0a9abe73d5fa91a21a93e3608e93699b53a34c6ed92`（构建行 = 实文件 = 清单三方对账逐位一致）。

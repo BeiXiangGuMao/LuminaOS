@@ -118,6 +118,25 @@ M61-LOGATTR「归因器证据面 DX 欠账延续」摘牌：
 | `lumina-os-image-v0.52.0.tar.gz` | 编译可用镜像（kernel.bin + initrd 四件 + run-qemu.sh + SHA256SUMS） |
 | `lumina-os-v0.52.0.iso` | 可引导 ISO 镜像（13312 KiB，BIOS+UEFI x64 双固件——El Torito 双录 + isohybrid USB dd 双形态；desktop 旗标默认直启 PMWIN 桌面，启动性能/运行参数串口落盘；光盘刻录与 USB dd 均可引导） |
 | `lumina-os-v0.52.0.iso.sha256` | ISO SHA256 校验单件（随镜像成对交付） |
+| `lumina-os-v0.52.0-m67fix.iso` | M67 修复版 ISO（13312 KiB 双固件——源 main fe2584e 修复批构建：单核域 t24 无界挂死根因修复 + 十处等待环预算收口；BIOS 域绿轮实测 SELFTEST-PASS 223/223 + BOOTPERF 136745ms + DESKTOP-BEAT×2；**VMware/手跑域请用本件，处理器配 2 核及以上**） |
+| `lumina-os-v0.52.0-m67fix.iso.sha256` | 修复版 ISO SHA256 校验单件（随镜像成对交付） |
+
+### M67 修复批增补（2026-12-16，增补不改史）
+
+- 本增补 = M67 诊断批（fe2584e）修复版 ISO 重打包交付：修复单核手跑域 t24
+  （ipc-syscall-caps）裸等待环无界挂死（用户报障「卡在这，光标位置不对，
+  没进桌面」）+ 十处自检等待环统一预算收口（超时证据行 fail-visible
+  不挂死）+ t28 预算单独放宽 12000 拍（TCG 串行模拟域）。
+- 原 `lumina-os-v0.52.0.iso` 保留为 tag 定版快照（复现对照）——修复版
+  ISO 以 `-m67fix` 后缀成对增补。
+- 运行口径：VMware/QEMU 手跑域请用本增补 ISO；**处理器 2 核及以上**
+  （单核域 t112 死锁挂账中）+ 内存 ≥256M + 固件 BIOS/UEFI 均可；域外
+  硬件预期 `LUMINA-SELFTEST-FAIL` 显式退出（fail-visible 正常收口）。
+  眼见桌面唯一路径 = xtask 域
+  （`LUMINA_DISPLAY=sdl cargo run -q -p xtask -- iso --boot-test`）。
+- 实测证据：BIOS 域判据三阶全达（census 223/223 → BOOTPERF →
+  BEAT×2，verdict 三真）；构建 sha256
+  `1c853fcbb36c56f203a2eaa21a6fcecfc60e46e91fbfe6784442704d801f6c41`。
 
 ## 六、挂账（已知未做）
 
