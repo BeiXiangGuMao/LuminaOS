@@ -116,6 +116,8 @@ M61-LOGATTR「归因器证据面 DX 欠账延续」摘牌：
 | `RELEASE_NOTES-v0.52.0.md` | 本说明 |
 | `SHA256SUMS` | 全资产校验和 |
 | `lumina-os-image-v0.52.0.tar.gz` | 编译可用镜像（kernel.bin + initrd 四件 + run-qemu.sh + SHA256SUMS） |
+| `lumina-os-v0.52.0.iso` | 可引导 ISO 镜像（13312 KiB，BIOS+UEFI x64 双固件——El Torito 双录 + isohybrid USB dd 双形态；desktop 旗标默认直启 PMWIN 桌面，启动性能/运行参数串口落盘；光盘刻录与 USB dd 均可引导） |
+| `lumina-os-v0.52.0.iso.sha256` | ISO SHA256 校验单件（随镜像成对交付） |
 
 ## 六、挂账（已知未做）
 
