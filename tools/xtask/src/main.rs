@@ -678,6 +678,11 @@ fn smoke_inner_ex(iso_boot: Option<&str>, fw: Option<&BootDomain>) -> bool {
             qemu_args.push(initrd.clone());
         }
     }
+    // M67 显示门控：LUMINA_DISPLAY=sdl/gtk/... 时显示窗随行（用户眼见
+    // 桌面域——ISO desktop 旗标引导绿轮窗亲见 GUI；缺省 none 保持 CI
+    // 无头判据域零扰——串口判据三阶/TLV 宿主驱动/QMP 注入臂均不依赖
+    // 显示域，行为面零变化）。
+    let display_mode = std::env::var("LUMINA_DISPLAY").unwrap_or_else(|_| "none".to_string());
     qemu_args.extend(
         [
             "-drive",
@@ -702,7 +707,7 @@ fn smoke_inner_ex(iso_boot: Option<&str>, fw: Option<&BootDomain>) -> bool {
             "-smp",
             "2",
             "-display",
-            "none",
+            display_mode.as_str(),
             "-no-reboot",
             "-serial",
             "stdio",

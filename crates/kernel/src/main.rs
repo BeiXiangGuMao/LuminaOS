@@ -212,6 +212,29 @@ extern "C" {
     static kern_end: u8;
 }
 
+/// 自检等待环统一收口（M67 诊断批）：等全体非主任务收敛（Zombie/
+/// resident 谓词 [`task::all_workers_finished`]），预算 `budget` 拍
+///（100Hz）尽即落超时证据行 + [`task::force_converge_blocked`]
+///（Blocked 非 resident 强转 Zombie）后返回 false——AP 缺位/拓扑
+/// 域外手跑域任务永眠（t24 client RECV 永眠实录：单核手跑 ISO 于
+/// t23 后零输出挂死、census 永缺位）时 fail-visible 收口，不再无界
+/// 死等。绿轮域全谱秒级收敛，预算宽放（1200 拍 = 12s）不扰正常谱。
+fn converge_workers(log: &mut DualLog, budget: u64, tag: &str) -> bool {
+    let deadline = ostd::time::now() + budget;
+    while !task::all_workers_finished() {
+        if ostd::time::now() >= deadline {
+            let forced = task::force_converge_blocked();
+            let _ = writeln!(
+                log,
+                "selftest: worker-converge timeout tag={tag} budget={budget} force-zombie={forced} (fail-visible——AP/拓扑域外手跑防御收口)"
+            );
+            return false;
+        }
+        task::yield_now();
+    }
+    true
+}
+
 /// 内核主入口：由启动汇编在长模式下调入（rdi=魔数，rsi=信息块地址）。
 #[no_mangle]
 pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
@@ -707,9 +730,7 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
         let a = task::spawn("proc-alpha", proc_alpha);
         let b = task::spawn("proc-beta", proc_beta);
         let _ = writeln!(log, "tasks spawned: alpha={a} beta={b}, round-robin...");
-        while !task::all_workers_finished() {
-            task::yield_now();
-        }
+        let _ = converge_workers(&mut log, 1200, "t11-context-switch");
         let order = ORDER_LOG.lock().clone();
         let _ = writeln!(log, "order log: {order:?}");
         // 确定性轮转证据：a1 → b1 → a2 → b2 → a3 → b3
@@ -744,9 +765,7 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
             task::yield_now();
         }
         GAMMA_STOP.store(true, Ordering::Relaxed);
-        while !task::all_workers_finished() {
-            task::yield_now();
-        }
+        let _ = converge_workers(&mut log, 1200, "t12-preempt-busy");
         let counter = GAMMA_COUNTER.load(Ordering::Relaxed) - pre_counter;
         let (pre1, _) = task::preempt_stats();
         let preempts = pre1 - pre0;
@@ -821,9 +840,7 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
         let t0 = ostd::time::tsc_now();
         let _a = task::spawn("bench-a", bench_body);
         let _b = task::spawn("bench-b", bench_body);
-        while !task::all_workers_finished() {
-            task::yield_now();
-        }
+        let _ = converge_workers(&mut log, 1200, "t13-coop-bench");
         let t1 = ostd::time::tsc_now();
         let (_, coop1) = task::preempt_stats();
         let switches = coop1 - coop0;
@@ -851,9 +868,7 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
                     us.root, us.code_frame, us.stack_frame
                 );
                 let _id = task::spawn_user("proc-user", user_noop, us.root, 0);
-                while !task::all_workers_finished() {
-                    task::yield_now();
-                }
+                let _ = converge_workers(&mut log, 1200, "t14-user-ring3");
                 let (clog, cyield, cother) = task::syscall_counts();
                 let exit_code = task::user_exit_code();
                 let _ = writeln!(
@@ -959,9 +974,11 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
                 // 消除。
                 let _id = task::spawn_user("ipc-client", user_noop, us.root, 2);
                 let _ = task::spawn("ipc-echo", ipc::echo_worker_body);
-                while !task::all_workers_finished() {
-                    task::yield_now();
-                }
+                // M67 诊断批：原裸等待环在 AP 缺位域（单核手跑 ISO）
+                // 因 client RECV 永眠无界挂死——预算收口（用户实录：
+                // t23 后零输出、census 永缺位、桌面永不可达）。超时即
+                // 本件 FAIL（fail-visible 断言链自然失效双保险）。
+                ok &= converge_workers(&mut log, 1200, "t24-ipc-caps");
                 let exit_code = task::user_exit_code();
                 let (ds, dso, dr) = (
                     ipc::DIAG_SENDS.load(Ordering::Acquire),
@@ -1151,9 +1168,7 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
         match user::build_user_space(&mut || frames.alloc()) {
             Ok(us) => {
                 let _id = task::spawn_user_pinned("user-ap", user_noop, us.root, 0, 1);
-                while !task::all_workers_finished() {
-                    task::yield_now();
-                }
+                let _ = converge_workers(&mut log, 1200, "t26-user-cross-core");
                 let exit_code = task::user_exit_code();
                 let (cpu, rsp0, kstack) = task::log_stamp();
                 let (k0, k1, r0, r1) = task::percpu_debug();
@@ -1203,9 +1218,11 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
                 ostd::hw::phys::write_bytes(usb.code_frame + 30, &[0xBF, 47, 0, 0, 0]);
                 let _ = task::spawn_user_pinned("storm-a", user_noop, usa.root, 0, 0);
                 let _ = task::spawn_user_pinned("storm-b", user_noop, usb.root, 0, 1);
-                while !task::all_workers_finished() {
-                    task::yield_now();
-                }
+                // M67 诊断批翻账：双核风暴双钉扎任务在 TCG 单线程串行模拟
+                // 下正常收敛即超 1200 拍（S8 红轮实录 t28 误伤）——本环
+                // 预算单独放宽 10 倍（12000 拍 = 120s 虚拟拍）；AP 缺位域
+                // （storm-b 钉 CPU1 永无调度）仍预算收口不挂死。
+                let _ = converge_workers(&mut log, 12000, "t28-dualcore-storm");
                 let (e0, e1) = task::user_exit_codes();
                 let mask = task::log_cpu_mask();
                 let (k0, k1, r0, r1) = task::percpu_debug();
@@ -1292,9 +1309,7 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
                     ostd::hw::phys::write_bytes(us.code_frame, &user::USER_SWAP_PROGRAM);
                     task::reset_user_evidence();
                     let _ = task::spawn_user_pinned("swap-user", user_noop, us.root, 0, 0);
-                    while !task::all_workers_finished() {
-                        task::yield_now();
-                    }
+                    let _ = converge_workers(&mut log, 1200, "t29-swap-chain");
                     let exit = task::user_exit_code();
                     ok &= exit == 44; // 写 0..3 + 校验 + EXIT（无缺页路径）
                                       // 内核态逐页读回被淘汰页：每次读 → #PF → swap-in → 重映射
@@ -1405,9 +1420,7 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
             Ok(us) => {
                 ostd::hw::phys::write_bytes(us.code_frame, &user::USER_PRIO_PROGRAM);
                 let _ = task::spawn_user_pinned("prio-user", user_noop, us.root, 0, 0);
-                while !task::all_workers_finished() {
-                    task::yield_now();
-                }
+                let _ = converge_workers(&mut log, 1200, "t30-prio-face");
                 let exit = task::user_exit_code();
                 let (set_to, get_back) = task::prio_stamps();
                 let _ = writeln!(log, "prio: exit={exit} set={set_to} get={get_back}");
@@ -1554,9 +1567,7 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
                     );
                     let pid_off = user::GRANT_PID_VA - user::USER_STACK_VIRT;
                     ostd::hw::phys::write_u64(usa.stack_frame + pid_off, b_id as u64);
-                    while !task::all_workers_finished() {
-                        task::yield_now();
-                    }
+                    let _ = converge_workers(&mut log, 1200, "t32-cap-grant");
                     let (e0, e1) = task::user_exit_codes();
                     let (gres, ghandle, rres) = procs::stamps();
                     let _ = writeln!(

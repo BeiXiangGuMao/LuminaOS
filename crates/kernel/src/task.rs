@@ -4007,6 +4007,28 @@ pub fn reap_zombies() -> usize {
     n
 }
 
+/// 自检超时收口（M67 诊断批）：把全部 Blocked 非 resident 任务强制转
+/// Zombie——自检等待环预算尽（AP 缺位/拓扑域外手跑域任务永眠，t24
+/// client RECV 永眠实录）时 fail-visible 收口专用。不收割槽位、不写
+/// 退出码（退出码域归 EXIT syscall——Zombie 留证可审计，USER_EXIT_CODE
+/// 保持「未退出」哨兵，后续断言自然 FAIL）。返回转态数；正常路径
+/// 零调用（绿轮域全谱秒级收敛，本原语不触发）。
+#[allow(clippy::needless_range_loop)] // tasks 数组并行索引，迭代器化反失语义
+pub fn force_converge_blocked() -> usize {
+    let _w = IntWindow::new();
+    let mut s = sched_lock!();
+    let mut n = 0usize;
+    for id in 1..MAX_TASKS {
+        if let Some(t) = s.tasks[id].as_mut() {
+            if t.state == State::Blocked && !t.resident {
+                t.state = State::Zombie;
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
 /// 握手旗全清快照（t40 断言面：系统静默期全部槽位应为 0——旗置位
 /// 仅存在于切换窗口内数指令宽度，任何非切换时刻观测到置位即失约）。
 pub fn handshake_flags_clear() -> bool {
