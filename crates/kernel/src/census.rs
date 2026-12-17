@@ -138,3 +138,57 @@ pub fn write_to(w: &mut impl fmt::Write) {
         FF_RIP.load(Ordering::Relaxed),
     );
 }
+
+// ---------------------------------------------------------------------------
+// M68-BOOTPROF：逐件耗时台账（启动速度画像——单事实源 = report 调用点）
+// ---------------------------------------------------------------------------
+
+/// 逐件耗时（ms；件号 → 下标 N-1）。u32 上界 ~49 天，单件自检足够。
+static DUR_MS: [AtomicU32; 256] = [const { AtomicU32::new(0) }; 256];
+/// 上次 report 时刻（ms；0 = 台账未起——首件耗时含引导前段）。
+static LAST_MS: AtomicU64 = AtomicU64::new(0);
+
+/// report 调用点记时：件 N 耗时 = 本次 report 时刻 − 上次 report 时刻
+/// （报告行本身的串口发射开销归入本件——画像口径如实）。
+pub fn timing_record(n: u32) {
+    let now = ostd::time::now_ms();
+    let last = LAST_MS.swap(now, Ordering::Relaxed);
+    let dt = now.saturating_sub(last) as u32;
+    let i = (n as usize).wrapping_sub(1);
+    if i < DUR_MS.len() {
+        DUR_MS[i].store(dt, Ordering::Relaxed);
+    }
+}
+
+/// 耗时画像写出：总耗时 + 最慢 TOP12 单行（`LUMINA-BOOTPROF total=…
+/// top=t28:87342,t112:…`）。零分配/原子读面——终局路径可调用。
+pub fn timing_top(w: &mut impl fmt::Write) {
+    let mut pairs: [(u32, u32); 12] = [(0, 0); 12];
+    let mut total: u64 = 0;
+    for (i, slot) in DUR_MS.iter().enumerate() {
+        let v = slot.load(Ordering::Relaxed) as u64;
+        total += v;
+        let v = v as u32;
+        if v > pairs[11].1 {
+            let mut j = 11;
+            while j > 0 && pairs[j - 1].1 < v {
+                pairs[j] = pairs[j - 1];
+                j -= 1;
+            }
+            pairs[j] = (i as u32 + 1, v);
+        }
+    }
+    let _ = write!(w, "LUMINA-BOOTPROF total={total}ms top=");
+    let mut any = false;
+    for (t, ms) in pairs {
+        if ms == 0 {
+            continue;
+        }
+        let _ = write!(w, "{}t{t}:{ms}ms", if any { "," } else { "" });
+        any = true;
+    }
+    if !any {
+        let _ = write!(w, "none");
+    }
+    let _ = writeln!(w);
+}

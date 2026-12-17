@@ -8,6 +8,8 @@ use crate::console::DualLog;
 /// 把败点夹逼到 ≤8 项窗内）。
 pub fn report(log: &mut DualLog, pass: &mut usize, ok: bool, name: &str) {
     let n = crate::census::record(ok);
+    // M68-BOOTPROF：逐件耗时台账（report 调用点单事实源）。
+    crate::census::timing_record(n);
     let tag = if ok { "PASS" } else { "FAIL" };
     let _ = core::fmt::Write::write_fmt(log, format_args!("  [{tag}] {name}\n"));
     if ok {

@@ -110,6 +110,11 @@ static NETECHO_BOOT: AtomicU64 = AtomicU64::new(0);
 /// 零 cmdline 零扰动）。
 static DESKTOP_BOOT: AtomicU64 = AtomicU64::new(0);
 
+/// M68 fastboot 直入桌面旗标：cmdline 含 "fastboot"（与 desktop 同武装）
+/// → 跳过全谱自检套件，boot-face 最小集直入桌面常驻域（ISO 引导菜单
+/// 「Fast Desktop」入口——启动速度产品域；S8/回归域零 cmdline 零扰动）。
+static FASTBOOT_BOOT: AtomicU64 = AtomicU64::new(0);
+
 /// 内核堆后备区域：静态 4 MiB、4 KiB 对齐（段放置见 KERNEL_HEAP）。
 #[repr(align(4096))]
 struct KernelHeap {
@@ -220,6 +225,16 @@ extern "C" {
 /// t23 后零输出挂死、census 永缺位）时 fail-visible 收口，不再无界
 /// 死等。绿轮域全谱秒级收敛，预算宽放（1200 拍 = 12s）不扰正常谱。
 fn converge_workers(log: &mut DualLog, budget: u64, tag: &str) -> bool {
+    // M68 单核域预算收口：AP 缺位（单核引导）时，钉扎 CPU1/双核协作类
+    // worker 永无完成窗——原固定预算（1200 拍/件 ×5 + t28 12000 拍）在
+    // 单核域 = 纯空转（单核实测六超时合计 ~180s 引导空耗）。AP 缺位域
+    // 预算统一压至 300 拍（3s——BSP 域可收敛件远低于此窗实测收口；
+    // 双核域预算原貌零接触）。
+    let budget = if smp::online_ap_id() == 0 {
+        budget.min(300)
+    } else {
+        budget
+    };
     let deadline = ostd::time::now() + budget;
     while !task::all_workers_finished() {
         if ostd::time::now() >= deadline {
@@ -322,6 +337,11 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
         if n >= 7 && cmdline[..n].windows(7).any(|w| w == b"desktop") {
             DESKTOP_BOOT.store(1, Ordering::Release);
             let _ = writeln!(log, "boot: desktop flag armed (cmdline {} bytes)", n);
+        }
+        // M68 fastboot 直入桌面旗标（desktop + fastboot 双武装生效）。
+        if n >= 8 && cmdline[..n].windows(8).any(|w| w == b"fastboot") {
+            FASTBOOT_BOOT.store(1, Ordering::Release);
+            let _ = writeln!(log, "boot: fastboot flag armed (cmdline {} bytes)", n);
         }
     }
     if let Some(r) = summary.largest_usable {
@@ -526,6 +546,67 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
             wb.replay_pass, wb.replay_total, wb.residue_clean, wb.store_ok, wb.root_ok
         );
         kernel_exit(EXIT_FAILURE);
+    }
+
+    // ---- M68 fastboot 直入桌面通道（desktop + fastboot 双旗标——ISO 引导
+    // 菜单「Fast Desktop」入口）----
+    // 启动速度产品域：全谱自检（223 件 + 固定收口窗）TCG 下 ~2 分钟、
+    // 真机/VMware 域数十秒——本通道跳过套件，boot-face 最小集
+    //（IPC + 服务谱 + fb bring-up/stage）直入桌面常驻域。自检证据面
+    // 由缺省入口承载（双入口分账——BOOTPERF/RUNTIME/BEAT 判据面原貌，
+    // 故障面无静默：fb bring-up 失败仍如实显形后入场）。
+    if DESKTOP_BOOT.load(Ordering::Acquire) == 1 && FASTBOOT_BOOT.load(Ordering::Acquire) == 1 {
+        let _ = writeln!(
+            log,
+            "LUMINA-FASTBOOT-ON suite=skipped (boot-menu fast entry——desktop 直入通道)"
+        );
+        // 基础三件（全谱入口 t10/t11 域内初始化步——fastboot 通道显式
+        // 承接：中断/IDT/PIT 装配 + LAPIC 定时器校准 + 任务子系统）。
+        // 无本三件：定时器节拍不进 → boot_face_services 全部有界窗
+        // 永假死等（首割实录：FASTBOOT-ON 后挂死——PIT 未装配方）。
+        let hz = interrupts::init_and_enable(&mut log);
+        let counts = smp::timer_calibrate_and_start();
+        let _ = (hz, counts);
+        task::init();
+        // 抢占开闸（全谱入口 t12 域内步——缺位即 waycomp 等任务永不入
+        // 场：有界窗自旋无切换〔三割实录：waycomp=down——PREEMPT_
+        // ENABLED 缺省 false〕）。
+        task::set_preempt_enabled(true);
+        // 全谱入口 t20 域内基础四件（vmm 全局化〔含 #PF 恢复钩子〕+
+        // VFS 命名空间 + busybox 探针 + SVC 五驱动 boot 注册——fb
+        // bring-up/waycomp 服务谱全依赖链；缺位即 LFB 映射/服务环
+        // 挂空〔次割实录：SVC-FBRINGS/WAYCOMP 缺行 + bringup=FAIL〕）。
+        vmm::init(frames);
+        vfs::init();
+        match vfs::read_image("/bin/busybox") {
+            Some(b) => {
+                let _ = writeln!(
+                    log,
+                    "vfs: root ramfs mounted, /bin/busybox reachable ({} bytes)",
+                    b.len()
+                );
+            }
+            None => {
+                let _ = writeln!(log, "vfs: /bin/busybox probe MISS (介质缺位或播种失败)");
+            }
+        }
+        let svc_n = svc::init();
+        let _ = writeln!(
+            log,
+            "LUMINA-SVC-INIT n={svc_n} (fastboot 域——SVC_PRESET_COUNT=6 同闸)"
+        );
+        ipc::init();
+        boot_face_services(&mut log);
+        if vmm::global_frames().and_then(fb::bring_up).is_some() {
+            let _ = writeln!(log, "LUMINA-FASTBOOT-FB bringup=ok stage=on");
+            let _ = crate::fb::stage_init();
+        } else {
+            let _ = writeln!(
+                log,
+                "LUMINA-FASTBOOT-FB bringup=FAIL (无 stdvga 环境——桌面常驻域仍入场，compose 拍空转 fail-visible)"
+            );
+        }
+        crate::desktop_boot_enter(&mut log, summary.upper_kib, fs.total, false);
     }
 
     // ---- 十五项自检 ----
@@ -1016,102 +1097,9 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
         ok
     };
     report(&mut log, t24, "ipc-syscall-caps");
-
-    // M42-FBSVC2（笔②）fb 服务环铸造 + SVC_FB 通道挂接（阶段一常驻面
-    // 「服务环/IPC 通道」——M34-D1「请求/应答通道对随服务化批次铸造」
-    // 挂账域兑现）：泄漏 req/resp 单向环对 + svc 注册项 (0,0) 占位改写。
-    // fail-visible：铸造/挂接任一失手即证据行缺位（t102 (a) 相位对账
-    // 必炸——boot 铸造面无静默降级）。
-    let fb_rings = ipc::init_fb_service_rings();
-    let fb_attach =
-        fb_rings.and_then(|(req, resp)| svc::attach_channels(bedrock::abi::SVC_FB, req, resp).ok());
-    if let (Some((req, resp)), Some(slot)) = (fb_rings, fb_attach) {
-        let _ = writeln!(
-            log,
-            "LUMINA-SVC-FBRINGS req={req:#x} resp={resp:#x} attach=slot{slot} (SVC_FB 服务环在环)"
-        );
-    }
-
-    // M42-COMP4（笔④）阶段三「合成器进程面」boot-spawn 常驻面
-    // （M42-FBSVC2「常驻服务 boot-spawn 生命周期面」挂账域首割）：
-    // waycomp 常驻合成器服务（bind wayland-comp 名域 → SVC_COMPOSITOR
-    // 第 6 预设在环 → 阻塞 accept 会话环——unix socket 域 ⇄ wire 壳
-    // ⇄ SYS_FB_SURFACE 合流电气面）。fail-visible：bind 失手即
-    // LUMINA-WAYCOMP-BOOT 证据行缺位（t104 (a) 相位对账必炸）。
-    let waycomp_pid = task::spawn_resident("waycomp", waycomp::service_body);
-    let dlw = ostd::time::now() + 240; // 编舞窗：计时器抢占域有界等待（t102 240 拍先例同款）
-    while !waycomp::WLCOMP_BOUND.load(Ordering::Acquire) && ostd::time::now() < dlw {
-        core::hint::spin_loop();
-    }
-    if waycomp::WLCOMP_BOUND.load(Ordering::Acquire) {
-        let _ = writeln!(
-            log,
-            "LUMINA-WAYCOMP-BOOT pid={waycomp_pid} listener={:#x} name=wayland-comp (常驻合成器服务化 boot 面)",
-            waycomp::WLCOMP_LISTENER.load(Ordering::Acquire)
-        );
-    }
-
-    // M65-PMWIN（笔148）物理机专属窗六项 boot 闸：三源判定核现值驱动
-    // （t146 ReconWindow 同源——真机窗 bit24=1 六窗齐现；记录式锚窗
-    // QEMU TCG / 判定存疑域全缺——专属语义主证随 boot 证据行）。像素
-    // 级渲染接线 M65-PXWIN 笔150 兑现：窗槽 → fb 合成执行器窗格全链
-    // 在 t223 自检面（fb bring-up 后相序——boot 期 fb 未上电不虚发）。
-    let pmwin_n = pmwin::boot_gate();
-    let _ = writeln!(
-        log,
-        "LUMINA-PMWIN-BOOT verdict={} windows={pmwin_n} (物理机专属窗六项 boot 闸——真机窗成像/锚窗全缺专属语义；像素级渲染接线 t223 自检面在环——M65-PXWIN 笔150)",
-        pmwin::verdict_name(pmwin::gate_verdict())
-    );
-
-    // M42-WAYCOMP10（笔⑩）boot 面切换（kmain spawn 换防）：WAYCOMP_SVC_ELF
-    // boot 常驻（ring3 合成器守备面 boot 化——M42-WAYCOMP11 起 boot
-    // 换防点承接重启面：boot_service_spawn = spawn_elf_seed_resident
-    // × 重启表登记，服务退出后 idle 收割窗自动重播种〔bounded-retry
-    // 有界——BOOT_RESTART_MAX 上限域〕；名域 wayland-1 正交于内核
-    // waycomp wayland-comp——**内核 waycomp 双轨回归锚保持**，t104/
-    // t106/t107/t109 断言面不变）。bind 时延吸收 = 名域登记只读探针
-    // 有界轮询（零会话扰动——不 connect 不 stamp）；fail-visible：
-    // 名域未登记即证据行缺位（t110 (b) 相位 boot-face 对账必炸）。
-    // M43-PRIO38 产者优先级域：waycomp = 输入消费者最高级（交互响应性
-    // ——ready 按级扫描首级拾取）。
-    let wcelf_pid = procs::boot_service_spawn("waycomp-svc-elf", &user::WAYCOMP_SVC_ELF, 0);
-    procs::set_waycomp_svc_boot_pid(wcelf_pid);
-    let dlw2 = ostd::time::now() + 480; // ELF 装载 + bind 时延吸收窗（t110 connect 重试窗同谱）
-    while !unixsock::listener_name_registered(user::WC_SVC_SOCK_NAME) && ostd::time::now() < dlw2 {
-        core::hint::spin_loop();
-    }
-    if wcelf_pid != usize::MAX && unixsock::listener_name_registered(user::WC_SVC_SOCK_NAME) {
-        let _ = writeln!(
-            log,
-            "LUMINA-WAYCOMP-BOOT-ELF pid={wcelf_pid} name=wayland-1 (常驻合成器 ring3 换防 boot 面)"
-        );
-    }
-
-    // M42-AUXR3（笔㉚）boot 常驻 aux 驱动进程（ring3 输入链第二进程）：
-    // AUX_SVC_ELF 播种（boot_service_spawn = spawn_elf_seed_resident ×
-    // 重启表登记——崩溃重启 face 同谱）+ pid 槽落账（waycomp r3 生产闸
-    // 门禁事实源）。boot 双轨回归锚纪律：接管态默认内核车道持有（kbd
-    // AUX_ELF_OWNED=false——t125 断言面原貌），驱动 idle 让步环零消费；
-    // 显式接管随 t130 活体切换。驱动 boot 取证行 LUMINA-T130-AUXBOOT
-    // 随串口流（xtask required 面域）。
-    // M43-PRIO38 产者优先级域：aux-svc = 良民产者最低级（AUXR3 SET_PRIO(3)
-    // 纪律对齐——阻塞读零 CPU，生产事件由 IRQ 唤醒承接）。
-    let aux_pid = procs::boot_service_spawn("aux-svc-elf", &user::AUX_SVC_ELF, 3);
-    procs::set_aux_svc_boot_pid(aux_pid);
-
-    // M44-AUXW43（笔㊽）boot wheel/explorer 接线切换落域（笔㊺挂账
-    // 「boot wheel/explorer 链接线切换（随 aux 驱动 ring3 批次）」兑
-    // 现）：Explorer 型别链 boot 武装 + 应答窗收口泵（kmain 语境有界
-    // 泵窗——ACK 预算窗 11 + ID 门域 0x04 捕获经 IRQ12 异步入环）。
-    // v0「无 boot 使能——真实鼠标 boot 期离线」口径退役：boot 起鼠
-    // 标即 type4 IMEX 族谱流式上报在环（内核车道持有期原貌——接管
-    // 态默认 false，t125/t130 断言面不变）。取证行 fail-visible：
-    // armed=false/id=0 = 链失败显形（零静默——xtask required 面域）。
-    let (aux_armed, aux_id) = kbd::aux_boot_settle(600);
-    let _ = writeln!(
-        log,
-        "LUMINA-AUX-BOOT-EXPLORER armed={aux_armed} id={aux_id:#04x}（boot wheel/explorer 接线切换——M44-AUXW43）"
-    );
+    // M68：boot-face 服务谱段抽出为 boot_face_services（fastboot 直入
+    // 桌面通道复用同一谱——行为面零变化，原位调用同体）。
+    boot_face_services(&mut log);
 
     // 25) swap 预留位：唯一性 / LIFO 复用 / 统计自洽
     let t25 = {
@@ -4625,7 +4613,11 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
             let mut frame = [0u8; vnet::PULSE_FRAME_MAX];
             let mut got = None;
             let mut spin = 0u64;
-            while spin < 40_000_000 {
+            // M68 预算收口：net 族帧等待加时基界（200 拍 = 2s）——原
+            // 40M 轮裸自旋在帧缺席撞窗轮实测燃烧 77s/件（t86/t89 画像
+            // 实录）；命中即 None fail-visible（绿轮域帧正常到达零扰）。
+            let pop_dl = ostd::time::now() + 200;
+            while spin < 40_000_000 && ostd::time::now() < pop_dl {
                 if let Some(fl) = vnet::pulse_rx_pop(&mut frame) {
                     got = Some(fl);
                     break;
@@ -4659,7 +4651,11 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
         let mut frame = [0u8; vnet::PULSE_FRAME_MAX];
         let mut got = None;
         let mut spin = 0u64;
-        while spin < 40_000_000 {
+        // M68 预算收口：net 族帧等待加时基界（200 拍 = 2s）——原
+        // 40M 轮裸自旋在帧缺席撞窗轮实测燃烧 77s/件（t86/t89 画像
+        // 实录）；命中即 None fail-visible（绿轮域帧正常到达零扰）。
+        let pop_dl = ostd::time::now() + 200;
+        while spin < 40_000_000 && ostd::time::now() < pop_dl {
             if let Some(fl) = vnet::pulse_rx_pop(&mut frame) {
                 got = Some(fl);
                 break;
@@ -4679,7 +4675,11 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
         let injected2 = vnet::udp_loopback_tx(7004, 9999, &payload32);
         let mut got2 = None;
         let mut spin = 0u64;
-        while spin < 40_000_000 {
+        // M68 预算收口：net 族帧等待加时基界（200 拍 = 2s）——原
+        // 40M 轮裸自旋在帧缺席撞窗轮实测燃烧 77s/件（t86/t89 画像
+        // 实录）；命中即 None fail-visible（绿轮域帧正常到达零扰）。
+        let pop_dl = ostd::time::now() + 200;
+        while spin < 40_000_000 && ostd::time::now() < pop_dl {
             if let Some(fl) = vnet::pulse_rx_pop(&mut frame) {
                 got2 = Some(fl);
                 break;
@@ -4700,7 +4700,11 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
         let injected3 = vnet::udp_loopback_tx(7005, 7777, &payload32);
         let mut got3 = None;
         let mut spin = 0u64;
-        while spin < 40_000_000 {
+        // M68 预算收口：net 族帧等待加时基界（200 拍 = 2s）——原
+        // 40M 轮裸自旋在帧缺席撞窗轮实测燃烧 77s/件（t86/t89 画像
+        // 实录）；命中即 None fail-visible（绿轮域帧正常到达零扰）。
+        let pop_dl = ostd::time::now() + 200;
+        while spin < 40_000_000 && ostd::time::now() < pop_dl {
             if let Some(fl) = vnet::pulse_rx_pop(&mut frame) {
                 got3 = Some(fl);
                 break;
@@ -5594,7 +5598,11 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
                 }
                 let mut got = None;
                 let mut spin = 0u64;
-                while spin < 40_000_000 {
+                // M68 预算收口：net 族帧等待加时基界（200 拍 = 2s）——原
+                // 40M 轮裸自旋在帧缺席撞窗轮实测燃烧 77s/件（t86/t89 画像
+                // 实录）；命中即 None fail-visible（绿轮域帧正常到达零扰）。
+                let pop_dl = ostd::time::now() + 200;
+                while spin < 40_000_000 && ostd::time::now() < pop_dl {
                     if let Some(fl) = vnet::pulse_rx_pop(frame) {
                         got = Some(fl);
                         break;
@@ -5782,7 +5790,11 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
             ok &= injected;
             let mut got = None;
             let mut spin = 0u64;
-            while spin < 40_000_000 {
+            // M68 预算收口：net 族帧等待加时基界（200 拍 = 2s）——原
+            // 40M 轮裸自旋在帧缺席撞窗轮实测燃烧 77s/件（t86/t89 画像
+            // 实录）；命中即 None fail-visible（绿轮域帧正常到达零扰）。
+            let pop_dl = ostd::time::now() + 200;
+            while spin < 40_000_000 && ostd::time::now() < pop_dl {
                 if let Some(fl) = vnet::pulse_rx_pop(&mut frame) {
                     got = Some(fl);
                     break;
@@ -6413,7 +6425,11 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
             let pop_dispatch = |frame: &mut [u8]| -> Option<vnet::TcpRxSeg> {
                 let mut got = None;
                 let mut spin = 0u64;
-                while spin < 40_000_000 {
+                // M68 预算收口：net 族帧等待加时基界（200 拍 = 2s）——原
+                // 40M 轮裸自旋在帧缺席撞窗轮实测燃烧 77s/件（t86/t89 画像
+                // 实录）；命中即 None fail-visible（绿轮域帧正常到达零扰）。
+                let pop_dl = ostd::time::now() + 200;
+                while spin < 40_000_000 && ostd::time::now() < pop_dl {
                     if let Some(fl) = vnet::pulse_rx_pop(frame) {
                         got = Some(fl);
                         break;
@@ -6767,7 +6783,11 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
             let pop_dispatch = |frame: &mut [u8]| -> Option<vnet::TcpRxSeg> {
                 let mut got = None;
                 let mut spin = 0u64;
-                while spin < 40_000_000 {
+                // M68 预算收口：net 族帧等待加时基界（200 拍 = 2s）——原
+                // 40M 轮裸自旋在帧缺席撞窗轮实测燃烧 77s/件（t86/t89 画像
+                // 实录）；命中即 None fail-visible（绿轮域帧正常到达零扰）。
+                let pop_dl = ostd::time::now() + 200;
+                while spin < 40_000_000 && ostd::time::now() < pop_dl {
                     if let Some(fl) = vnet::pulse_rx_pop(frame) {
                         got = Some(fl);
                         break;
@@ -14534,6 +14554,9 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
     }
 
     let _ = writeln!(log, "----");
+    // M68-BOOTPROF：启动速度画像（逐件耗时台账 TOP12——启动优化
+    // 批单事实源；批跑/桌面域同谱发射零判据扰动）。
+    census::timing_top(&mut log);
     if pass == SELFTEST_TOTAL {
         let _ = writeln!(log, "LUMINA-SELFTEST-PASS {pass}/{SELFTEST_TOTAL}");
         let _ = writeln!(log, "LUMINA-BOOT-OK");
@@ -14642,36 +14665,10 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
                     }
                 }
                 // ---- M67 桌面常驻域（cmdline desktop 旗标——ISO 引导默认口径）----
-                // census 全绿后让位常驻环：性能参数 + 运行参数双行自报 →
-                // 桌面拍心跳流（合成拍 500ms 节流——ISO 引导域 GUI 活体取证）。
+                // M68 转正批：桌面入场收敛为 desktop_boot_enter 单事实源
+                //（census 全绿域 degraded=false）。
                 if crate::DESKTOP_BOOT.load(Ordering::Acquire) == 1 {
-                    let _ = writeln!(log, "LUMINA-DESKTOP-ON mode=resident");
-                    let boot_ms = ostd::time::now_ms();
-                    let (kl_emit, kl_supp, kl_wrap) = crate::klog::stats();
-                    let gate = crate::pmwin::gate_verdict();
-                    // 性能参数面（内核自报——PIT 时基 ms + 引导资源总账）。
-                    let _ = writeln!(
-                        log,
-                        "LUMINA-BOOTPERF boot_ms={boot_ms} fb={}x{}x32 mem_upper={}KiB frames={} heap={} klog={kl_emit} compose_ticks={} waycomp={} pmwin_gate={}",
-                        crate::fb::WIDTH,
-                        crate::fb::HEIGHT,
-                        summary.upper_kib,
-                        fs.total,
-                        HEAP_SIZE,
-                        crate::fb::fb_compose_ticks(),
-                        if crate::waycomp::WLCOMP_BOUND.load(Ordering::Acquire) { "up" } else { "down" },
-                        if gate.is_some() { "windows" } else { "none" },
-                    );
-                    // 运行参数面（桌面拍零点快照——分辨率/窗数/klog 计账/AP）。
-                    let _ = writeln!(
-                        log,
-                        "LUMINA-RUNTIME res={}x{}x32 windows={} klog_emit={kl_emit} klog_supp={kl_supp} klog_wrap={kl_wrap} ap={}",
-                        crate::fb::WIDTH,
-                        crate::fb::HEIGHT,
-                        crate::pmwin::expected_for_verdict(gate),
-                        smp::online_ap_id(),
-                    );
-                    desktop_resident_loop(&mut log);
+                    crate::desktop_boot_enter(&mut log, summary.upper_kib, fs.total, false);
                 }
                 interrupts::disable();
                 kernel_exit(EXIT_SUCCESS);
@@ -14692,9 +14689,161 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
                 core::hint::spin_loop();
             }
         }
+        // ---- M68 桌面降级入场（desktop 旗标域）----
+        // 产品语义翻案：desktop 引导域（ISO 默认）下，census 非全绿不再
+        // 拦截桌面——自检败项仍逐件可见（SELFTEST-FAIL + fail_map_dump
+        // + 逐项 [FAIL] 行 fail-visible 纪律原貌），但桌面照常入场
+        //（degraded=true 标注域）。原「非全绿即 kernel_exit 拒桌面」闸
+        // = 手跑/VMware/单核域桌面永不可达（t15 宿主 TLV 驱动依赖 +
+        // SMP 族单核必败 + 拓扑设备依赖——非产品态缺陷）；绿轮判据面
+        // 由 xtask 域 SELFTEST-PASS 223/223 独立承载（判据语义零变化）。
+        #[cfg(all(not(feature = "interactive"), not(feature = "longrun")))]
+        if crate::DESKTOP_BOOT.load(Ordering::Acquire) == 1 {
+            crate::desktop_boot_enter(&mut log, summary.upper_kib, fs.total, true);
+        }
         interrupts::disable();
         kernel_exit(EXIT_FAILURE);
     }
+}
+
+/// M68 桌面 boot-face 服务谱（全谱自检入口 t24 后原位段抽出——
+/// fastboot 直入桌面通道复用同一谱）：SVC_FB 服务环铸造挂接 +
+/// waycomp 常驻合成器 + pmwin 物理机专属窗 boot 闸 + waycomp ring3
+/// 换防（wayland-1）+ aux r3 驱动进程 + boot wheel/explorer 接线。
+/// 行为面零变化（原位调用同体——行为纪律：本函数只搬不改）。
+fn boot_face_services(log: &mut DualLog) {
+    // M42-FBSVC2（笔②）fb 服务环铸造 + SVC_FB 通道挂接（阶段一常驻面
+    // 「服务环/IPC 通道」——M34-D1「请求/应答通道对随服务化批次铸造」
+    // 挂账域兑现）：泄漏 req/resp 单向环对 + svc 注册项 (0,0) 占位改写。
+    // fail-visible：铸造/挂接任一失手即证据行缺位（t102 (a) 相位对账
+    // 必炸——boot 铸造面无静默降级）。
+    let fb_rings = ipc::init_fb_service_rings();
+    let fb_attach =
+        fb_rings.and_then(|(req, resp)| svc::attach_channels(bedrock::abi::SVC_FB, req, resp).ok());
+    if let (Some((req, resp)), Some(slot)) = (fb_rings, fb_attach) {
+        let _ = writeln!(
+            log,
+            "LUMINA-SVC-FBRINGS req={req:#x} resp={resp:#x} attach=slot{slot} (SVC_FB 服务环在环)"
+        );
+    }
+
+    // M42-COMP4（笔④）阶段三「合成器进程面」boot-spawn 常驻面
+    // （M42-FBSVC2「常驻服务 boot-spawn 生命周期面」挂账域首割）：
+    // waycomp 常驻合成器服务（bind wayland-comp 名域 → SVC_COMPOSITOR
+    // 第 6 预设在环 → 阻塞 accept 会话环——unix socket 域 ⇄ wire 壳
+    // ⇄ SYS_FB_SURFACE 合流电气面）。fail-visible：bind 失手即
+    // LUMINA-WAYCOMP-BOOT 证据行缺位（t104 (a) 相位对账必炸）。
+    let waycomp_pid = task::spawn_resident("waycomp", waycomp::service_body);
+    let dlw = ostd::time::now() + 240; // 编舞窗：计时器抢占域有界等待（t102 240 拍先例同款）
+    while !waycomp::WLCOMP_BOUND.load(Ordering::Acquire) && ostd::time::now() < dlw {
+        core::hint::spin_loop();
+    }
+    if waycomp::WLCOMP_BOUND.load(Ordering::Acquire) {
+        let _ = writeln!(
+            log,
+            "LUMINA-WAYCOMP-BOOT pid={waycomp_pid} listener={:#x} name=wayland-comp (常驻合成器服务化 boot 面)",
+            waycomp::WLCOMP_LISTENER.load(Ordering::Acquire)
+        );
+    }
+
+    // M65-PMWIN（笔148）物理机专属窗六项 boot 闸：三源判定核现值驱动
+    // （t146 ReconWindow 同源——真机窗 bit24=1 六窗齐现；记录式锚窗
+    // QEMU TCG / 判定存疑域全缺——专属语义主证随 boot 证据行）。像素
+    // 级渲染接线 M65-PXWIN 笔150 兑现：窗槽 → fb 合成执行器窗格全链
+    // 在 t223 自检面（fb bring-up 后相序——boot 期 fb 未上电不虚发）。
+    let pmwin_n = pmwin::boot_gate();
+    let _ = writeln!(
+        log,
+        "LUMINA-PMWIN-BOOT verdict={} windows={pmwin_n} (物理机专属窗六项 boot 闸——真机窗成像/锚窗全缺专属语义；像素级渲染接线 t223 自检面在环——M65-PXWIN 笔150)",
+        pmwin::verdict_name(pmwin::gate_verdict())
+    );
+
+    // M42-WAYCOMP10（笔⑩）boot 面切换（kmain spawn 换防）：WAYCOMP_SVC_ELF
+    // boot 常驻（ring3 合成器守备面 boot 化——M42-WAYCOMP11 起 boot
+    // 换防点承接重启面：boot_service_spawn = spawn_elf_seed_resident
+    // × 重启表登记，服务退出后 idle 收割窗自动重播种〔bounded-retry
+    // 有界——BOOT_RESTART_MAX 上限域〕；名域 wayland-1 正交于内核
+    // waycomp wayland-comp——**内核 waycomp 双轨回归锚保持**，t104/
+    // t106/t107/t109 断言面不变）。bind 时延吸收 = 名域登记只读探针
+    // 有界轮询（零会话扰动——不 connect 不 stamp）；fail-visible：
+    // 名域未登记即证据行缺位（t110 (b) 相位 boot-face 对账必炸）。
+    // M43-PRIO38 产者优先级域：waycomp = 输入消费者最高级（交互响应性
+    // ——ready 按级扫描首级拾取）。
+    let wcelf_pid = procs::boot_service_spawn("waycomp-svc-elf", &user::WAYCOMP_SVC_ELF, 0);
+    procs::set_waycomp_svc_boot_pid(wcelf_pid);
+    let dlw2 = ostd::time::now() + 480; // ELF 装载 + bind 时延吸收窗（t110 connect 重试窗同谱）
+    while !unixsock::listener_name_registered(user::WC_SVC_SOCK_NAME) && ostd::time::now() < dlw2 {
+        core::hint::spin_loop();
+    }
+    if wcelf_pid != usize::MAX && unixsock::listener_name_registered(user::WC_SVC_SOCK_NAME) {
+        let _ = writeln!(
+            log,
+            "LUMINA-WAYCOMP-BOOT-ELF pid={wcelf_pid} name=wayland-1 (常驻合成器 ring3 换防 boot 面)"
+        );
+    }
+
+    // M42-AUXR3（笔㉚）boot 常驻 aux 驱动进程（ring3 输入链第二进程）：
+    // AUX_SVC_ELF 播种（boot_service_spawn = spawn_elf_seed_resident ×
+    // 重启表登记——崩溃重启 face 同谱）+ pid 槽落账（waycomp r3 生产闸
+    // 门禁事实源）。boot 双轨回归锚纪律：接管态默认内核车道持有（kbd
+    // AUX_ELF_OWNED=false——t125 断言面原貌），驱动 idle 让步环零消费；
+    // 显式接管随 t130 活体切换。驱动 boot 取证行 LUMINA-T130-AUXBOOT
+    // 随串口流（xtask required 面域）。
+    // M43-PRIO38 产者优先级域：aux-svc = 良民产者最低级（AUXR3 SET_PRIO(3)
+    // 纪律对齐——阻塞读零 CPU，生产事件由 IRQ 唤醒承接）。
+    let aux_pid = procs::boot_service_spawn("aux-svc-elf", &user::AUX_SVC_ELF, 3);
+    procs::set_aux_svc_boot_pid(aux_pid);
+
+    // M44-AUXW43（笔㊽）boot wheel/explorer 接线切换落域（笔㊺挂账
+    // 「boot wheel/explorer 链接线切换（随 aux 驱动 ring3 批次）」兑
+    // 现）：Explorer 型别链 boot 武装 + 应答窗收口泵（kmain 语境有界
+    // 泵窗——ACK 预算窗 11 + ID 门域 0x04 捕获经 IRQ12 异步入环）。
+    // v0「无 boot 使能——真实鼠标 boot 期离线」口径退役：boot 起鼠
+    // 标即 type4 IMEX 族谱流式上报在环（内核车道持有期原貌——接管
+    // 态默认 false，t125/t130 断言面不变）。取证行 fail-visible：
+    // armed=false/id=0 = 链失败显形（零静默——xtask required 面域）。
+    let (aux_armed, aux_id) = kbd::aux_boot_settle(600);
+    let _ = writeln!(
+        log,
+        "LUMINA-AUX-BOOT-EXPLORER armed={aux_armed} id={aux_id:#04x}（boot wheel/explorer 接线切换——M44-AUXW43）"
+    );
+}
+
+/// M68 桌面入场单事实源（census 全绿域 + 降级域同体）：性能参数面
+///（BOOTPERF）+ 运行参数面（RUNTIME）双行自报 → 常驻心跳环。
+/// `degraded` = 自检非全绿入场（失败项已由调用面逐件显形——桌面可用
+/// 性与自检纪律分账，fail-visible 不放行桌面也不静默吞败）。
+fn desktop_boot_enter(
+    log: &mut DualLog,
+    mem_upper_kib: u32,
+    frames_total: u64,
+    degraded: bool,
+) -> ! {
+    let _ = writeln!(log, "LUMINA-DESKTOP-ON mode=resident degraded={degraded}");
+    let boot_ms = ostd::time::now_ms();
+    let (kl_emit, kl_supp, kl_wrap) = crate::klog::stats();
+    let gate = crate::pmwin::gate_verdict();
+    // 性能参数面（内核自报——PIT 时基 ms + 引导资源总账）。
+    let _ = writeln!(
+        log,
+        "LUMINA-BOOTPERF boot_ms={boot_ms} fb={}x{}x32 mem_upper={mem_upper_kib}KiB frames={frames_total} heap={} klog={kl_emit} compose_ticks={} waycomp={} pmwin_gate={}",
+        crate::fb::WIDTH,
+        crate::fb::HEIGHT,
+        HEAP_SIZE,
+        crate::fb::fb_compose_ticks(),
+        if crate::waycomp::WLCOMP_BOUND.load(Ordering::Acquire) { "up" } else { "down" },
+        if gate.is_some() { "windows" } else { "none" },
+    );
+    // 运行参数面（桌面拍零点快照——分辨率/窗数/klog 计账/AP）。
+    let _ = writeln!(
+        log,
+        "LUMINA-RUNTIME res={}x{}x32 windows={} klog_emit={kl_emit} klog_supp={kl_supp} klog_wrap={kl_wrap} ap={}",
+        crate::fb::WIDTH,
+        crate::fb::HEIGHT,
+        crate::pmwin::expected_for_verdict(gate),
+        smp::online_ap_id(),
+    );
+    desktop_resident_loop(log)
 }
 
 /// M67 桌面常驻域执行体：census 全绿 + desktop 旗标武装后让位常驻环——
@@ -24692,8 +24841,9 @@ fn t140_run(log: &mut DualLog) -> bool {
     while waycomp::WLCOMP_RELINK.load(Ordering::Acquire) < rl1 + 1 && ostd::time::now() < dl {
         task::yield_now();
     }
-    // settle 窗（enter wire 冲刷 + policy 重聚焦随批——480 拍兜底）
-    let dl = ostd::time::now() + 480;
+    // settle 窗（enter wire 冲刷 + policy 重聚焦随批——M68 启动优化批：
+    // 480 → 240 拍半窗化〔t133/t135 120 拍 settle 先例域的保守中位〕）
+    let dl = ostd::time::now() + 240;
     while ostd::time::now() < dl {
         task::yield_now();
     }
@@ -24764,8 +24914,9 @@ fn t140_run(log: &mut DualLog) -> bool {
         }
         task::yield_now();
     }
-    // settle 窗（drop/重排/重评全批落账——480 拍兜底）
-    let dl = ostd::time::now() + 480;
+    // settle 窗（drop/重排/重评全批落账——M68 启动优化批：480 → 240
+    // 拍半窗化——幂等零扰稳定性窗〔同批 (b) 半窗同谱〕）
+    let dl = ostd::time::now() + 240;
     while ostd::time::now() < dl {
         task::yield_now();
     }

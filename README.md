@@ -90,7 +90,7 @@ cargo run -p xtask -- image
 
 产物在 `lumina-build/artifacts/`：
 
-- `lumina-os-image-v0.52.0.tar.gz`，解包后含：
+- `lumina-os-image-v0.53.0.tar.gz`，解包后含：
   - `lumina-kernel.bin`——multiboot1 裸映像（32 位可装载）
   - `initrd/`——multiboot module 四件（busybox 静态、busybox-dynamic、musl
     loader、DejaVu 字体）
@@ -99,7 +99,7 @@ cargo run -p xtask -- image
   - `README.txt` 与 `SHA256SUMS`
 
 ```bash
-tar xzf lumina-os-image-v0.52.0.tar.gz && cd lumina-os-image-v0.52.0
+tar xzf lumina-os-image-v0.53.0.tar.gz && cd lumina-os-image-v0.53.0
 sh run-qemu.sh                     # 图形窗 + 串口控制台（前台）
 LUMINA_DISPLAY=none sh run-qemu.sh # 无显示环境
 ```
@@ -109,11 +109,11 @@ LUMINA_DISPLAY=none sh run-qemu.sh # 无显示环境
 ## 一键可引导 ISO
 
 ```bash
-cargo run -p xtask -- iso            # 构建 lumina-os-v0.52.0.iso
+cargo run -p xtask -- iso            # 构建 lumina-os-v0.53.0.iso
 cargo run -p xtask -- iso --boot-test # 构建 + QEMU 双固件引导实测（BIOS+UEFI）
 ```
 
-产物在 `lumina-build/artifacts/image/lumina-os-v0.52.0.iso`（约 11 MiB，
+产物在 `lumina-build/artifacts/image/lumina-os-v0.53.0.iso`（约 13 MiB，
 CD/DVD 刻录 + USB dd 双引导形态——BIOS + UEFI x64 双域：isohybrid MBR +
 GPT ESP 随行）。ISO 内嵌 multiboot1 裸映像 + multiboot2 内核 ELF +
 module 四件（与 image 包同谱），BIOS 引导器 = ISOLINUX `mboot.c32`，
@@ -122,6 +122,21 @@ UEFI 引导器 = GRUB EFI `multiboot2`（`EFI/BOOT/BOOTX64.EFI` memdisk cfg
 链贯通）+ `LUMINA-BOOTPERF`（桌面常驻域抵达）+ `LUMINA-DESKTOP-BEAT`×2
 （GUI 活体心跳）；性能/运行参数落 `logs/iso-bootperf-{bios,efi}.log`，
 串口全文落 `logs/iso-boottest-{bios,efi}.log`。
+
+### M68 双入口引导菜单（v0.53.0 起）
+
+ISO 引导菜单提供两个入口（BIOS `boot:` 提示符 / UEFI GRUB 菜单，缺省
+自动走全谱）：
+
+- **缺省入口（Full Self-Test）**：全谱 223 件自检 + 桌面常驻域（发布判据
+  域——BIOS 缺省 5s 自动引导 / UEFI 缺省 3s 自动引导）；自检非全绿时
+  桌面仍入场（`degraded=true` 标注 + 逐件 `[FAIL]` 行 fail-visible 原貌）。
+- **Fast Desktop 入口**（BIOS 键入 `fastboot` 回车 / UEFI 菜单选择）：
+  跳过自检套件，boot-face 最小集直入桌面——实测桌面抵达 ~5s（全谱域
+  ~136s，QEMU TCG 口径）。
+
+单核与多核均支持：单核域自检谱 SMP 族按预算收口快速显形（不再挂死/
+空转），桌面双入口均可达。
 
 ISO 工具链 = xorriso 单一构建器（完整性闸 fail-visible——ISOLINUX 件闸 +
 EFI 模块闸 + mtools 闸，零静默回退）。系统 PATH 与 `LUMINA_ISO_CLOSURE`

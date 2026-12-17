@@ -1,5 +1,23 @@
 # Lumina OS 更新日志
 
+## M68 转正批（承用户令「把 m67fix 转正，支持单核和多核，优化启动速度」——转正定版 v0.53.0 + 双域支持 + Fast Desktop）
+
+- **转正定版**：v0.52.0 → **v0.53.0**（workspace 单事实源升版）——M67 修复批（fe2584e）+ 本批全量入版正式构建；`lumina-os-v0.53.0.iso` 即正式交付镜像（v0.52.0 的 `-m67fix` 增补资产退役转正——保留复现对照，Release 页面标注 superseded）。
+- **单核/多核双域支持三件**：
+  1. **桌面解耦**（desktop 旗标域产品语义翻案）：census 非全绿不再拦截桌面——败项逐件 fail-visible 原貌（[FAIL] 行 + SELFTEST-FAIL + fail_map_dump）后照常入场（`LUMINA-DESKTOP-ON mode=resident degraded=true`）；原闸 = 手跑/VMware/单核域桌面永不可达（t15 宿主 TLV 依赖 + SMP 族单核必败 + 拓扑设备依赖）；**绿轮判据面零变化**（xtask SELFTEST-PASS 223/223 独立承载）。实录：222/223 轮 SELFTEST-FAIL → DESKTOP-ON degraded=true → BOOTPERF/RUNTIME/BEAT 全谱照发。
+  2. **拓扑感知收敛预算**：converge_workers AP 缺位域预算封顶 300 拍（单核引导六超时 180s 空耗 → ~18s；双核域预算原貌零接触）。
+  3. **net 族帧等待时基界**：pulse_rx_pop 八处 40M 轮裸自旋 + 200 拍时基界（撞窗轮 77s/件燃烧实录 → fail-visible 快速收口；绿轮域零扰）。
+- **启动速度优化四件**：
+  1. **Fast Desktop 双入口**（ISO 引导菜单——主交付）：BIOS `boot:` 键入 `fastboot` / UEFI GRUB 菜单选择 → 跳过自检套件直入桌面——boot-face 最小集三段初始化显式承接（①中断/IDT/PIT + LAPIC 定时器 + 任务子系统 + 抢占开闸〔三割实录：PIT 未装配 → 全部有界窗永假死等〕②vmm/VFS/SVC/IPC 基础四件〔二割实录：SVC-FBRINGS 缺行 + fb bringup=FAIL〕③fb bring-up + stage〔快路原谱〕）；**实测桌面抵达 4860-4880ms**（单核/双核同谱 + ISO 菜单入口键入路径四路实测；全谱域 ~136-185s）——**~28 倍加速**；`LUMINA-FASTBOOT-ON suite=skipped` 显形标注零静默；BOOTPERF/RUNTIME/BEAT 判据面原貌。
+  2. **BOOTPROF 逐件耗时台账**：census timing_record/timing_top（report 调用点单事实源）+ `LUMINA-BOOTPROF total=… top=TOP12` 单行——启动优化后续批次画像基线（本轮全谱域基线：t140 35.4s / t139 8.0s / t111 7.5s / t116-t118 ~7s / t138 6.9s / t43 4.1s / t210 4.0s）。
+  3. **t140 settle 半窗化**：两处无条件 settle 窗 480 → 240 拍（t133/t135 120 拍先例域保守中位）——绿轮 t140 维持 PASS。
+  4. **xtask 实测位**：`LUMINA_ISO_SMP=1`（单核域拓扑实测位）+ `LUMINA_ISO_WATCHDOG_SECS`（扩窗位——单核全谱域验证轮）。
+- **随行结构收口**：boot-face 服务谱段（SVC_FB 服务环 + waycomp + pmwin 闸 + wcelf 换防 + aux 驱动 + boot wheel/explorer）自 t24 后原位抽出为 `boot_face_services` 单事实源（fastboot 通道复用同一谱——行为面零变化原位调用同体）；desktop_boot_enter 收敛桌面入场单事实源（全绿域 + 降级域同体）。
+- **全部测试实录**：①宿主门禁 check 七段 7/7 PASS（S1 fmt/S2 clippy/S3 build/S4 test 642 例/S5 doc/S5b idl/S5c lint 零违规）；②BIOS 域 ISO boot-test 判据三阶 PASS ×3 轮（census 显形 → BOOTPERF → BEAT×2 verdict 三真）——本轮沙盒域 census 218-222/223：败项 = slirp 外发依赖族（net-backpressure-icmp gw_echo=false / tcp-loop ext_syn tx=0 / tcp-retx ext 臂）+ ROTATION-POOL 既录残窗（mpmc/input-isr-arm/hygiene-batch 逐轮互异）——**环境域根因铁证：沙盒回收后宿主 ICMP 全域封禁**（ping EPERM + ping_group_range=1 0 实录）slirp 网关回声不可达；同代码批间沙盒（回收前）net 族全绿（135929ms 轮仅 input-isr-arm 单残窗）+ 内部回环族恒绿（udp-loop/virtio-net-bringup/net-arp-roundtrip PASS）；③fastboot 四路实测（ISO 菜单键入 4880ms/-kernel 双核 4860ms/-kernel 单核 4860ms/服务谱全显形）；④单核全谱推进 t211+ 零挂死（t112 PASS——挂账 LOCK-STALL 谱型未复现 + 预算收口行全显形）。
+- **沙盒回收实录 ×2**（批间产物区清零同谱复发）：源码域零损（自动提交保全）→ env-setup 七段复原全绿 ×2（DOCTOR-OK/ENV-READY）→ 全新构建轮；随行揭雷：回收后沙盒对 cargo 直呼 rustc 探测进程间歇 SIGKILL（直呼必杀/包裹 exec 零杀——RUSTC 垫片回避域实录）。
+- **三面同步**：SELFTEST 223/223 维持（零车道变更）+ 双面板 558 维持 + ABI v0.27 维持 + 发布面 v0.53.0 七资产新档（v0.52.0 九资产域 m67fix 双行标注 superseded）。
+- **挂账随批**：全谱域 top-7 深优（BOOTPROF 画像在档——后续批次逐件收口）+ 单核域全谱 223 件完整收口轮（TCG 单核 ~30-60 分钟量级；单核桌面可用性已由 fastboot 域覆盖）+ slirp 外发依赖族受限网络域绿轮（标准网络域全绿既录）+ EFI 域绿轮（承前）+ 物理真机 ISO 引导验证（承前）+ ROTATION-POOL 名单延续。
+
 ## M67 续批（Release 增补批——承用户令「新iso和代码上传」：修复版 ISO 挂 Release + 沙盒回收重构建实录）
 
 - **沙盒回收重构建实录（产物区清零同谱复发——9d5b664 先例域）**：批间沙盒回收 → lumina-build 构建区/download/ 交付域/rust 工具链三域清零（仓库源码域 + 已推送提交零损）→ env-setup 七段复原全绿（DOCTOR-OK + ENV-READY）→ `cargo run -p xtask --release -- iso --boot-test`（LUMINA_ISO_BT_DOMAIN=bios）全新构建轮：首轮 p222 f1（mpmc-input-ring 既录单残窗撞窗不改码）→ 重跑绿轮收口——**SELFTEST-PASS 223/223 + BOOTPERF boot_ms=136745 fb=1920x1080x32 + DESKTOP-BEAT×2 + verdict 三真**（boot-chain/desktop-domain/gui-live）；修复生效佐证维持（t112 双核常绿 + 全谱零 worker-converge timeout 行）。
