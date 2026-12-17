@@ -135,8 +135,9 @@ ISO 引导菜单提供两个入口（BIOS `boot:` 提示符 / UEFI GRUB 菜单�
   跳过自检套件，boot-face 最小集直入桌面——实测桌面抵达 ~5s（全谱域
   ~136s，QEMU TCG 口径）。
 
-单核与多核均支持：单核域自检谱 SMP 族按预算收口快速显形（不再挂死/
-空转），桌面双入口均可达。
+单核与多核均支持：**单核域推荐 Fast Desktop 入口**（实测 ~5s 桌面抵达、
+零自检依赖——主路径）；全谱自检域在单核下存在既录 sched 锁同核重入族
+死锁挂账（M67 t112 谱同族——独立诊断批次裁决中），双核域全谱绿轮维持。
 
 ISO 工具链 = xorriso 单一构建器（完整性闸 fail-visible——ISOLINUX 件闸 +
 EFI 模块闸 + mtools 闸，零静默回退）。系统 PATH 与 `LUMINA_ISO_CLOSURE`

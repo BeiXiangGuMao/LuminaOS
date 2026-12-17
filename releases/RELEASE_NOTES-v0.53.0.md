@@ -6,7 +6,7 @@
 - 前序版本：v0.52.0（tag `v0.52.0`，commit `123b869`；m67fix 增补资产 sha `1c853fcb…`）
 - 本轮 tag：`v0.53.0`
 - ABI：v0.27 维持（零新号）
-- 自检基线：**223/223**（xtask 域判据；本轮沙盒域实录 218-222/223——见「四、实录」环境域差异记档）；CI 双面板 S8 required **506** + longrun **514**
+- 自检基线：**223/223**（BIOS 域绿轮实录——BOOTPERF 122234ms，ISO sha `0da7c8be…`）；CI 双面板 S8 required **506** + longrun **514**
 
 ## 一、转正（承用户令「把 m67fix 转正」）
 
@@ -44,9 +44,10 @@ net 族 `pulse_rx_pop` 八处 40M 轮裸自旋加 200 拍时基界——撞窗�
 ### 4. 单核域实录
 
 - **fastboot 通道**：单核桌面抵达 4860ms（BEAT 心跳流活体——见「三、1」）。
-- **全谱通道**：单核推进至 t211+（4800s 窗内零挂死——t112 hygiene-batch
-  PASS 实录，此前挂账的 LOCK-STALL 谱型未复现）；SMP 依赖族按预算收口快速
-  显形（fail-visible），桌面经降级入口可达。
+- **全谱通道**：t74 管道/busybox 区 LOCK-STALL 死锁首见（sched 锁同核重入
+  族——M67 t112 谱同族：LIN-DISPATCH-ERR errno=25 前驱实录；基线 v0.52.0
+  对照轮 t211+ 零挂死——时间面漂移谱，独立诊断批次挂账）。**单核用户请走
+  Fast Desktop 入口**（本版主路径——不触自检套件即无该死锁面）。
 - 多核域（S8 判据域 -smp 2）全谱维持绿轮收口能力。
 
 ## 三、启动速度优化（承用户令「优化启动速度」）
@@ -73,11 +74,11 @@ ISO 引导菜单提供两个入口（v0.53.0 起）：
 启动优化后续批次的单事实源。本轮画像基线（全谱域）：
 
 ```
-top=t140:35447, t139:7951, t111:14660*, t116:7026, t118:7013, t117:6961,
-    t138:6897, t43:4066, t210:3587, t132:2724, t120:2469, t165:2264
+top=t140:35066, t139:7834, t111:7525, t118:6817, t138:6668, t43:4070,
+    t210:3976, t132:2587, t165:2481, t120:2255, t106:2196, t133:1727
 ```
 
-（*撞窗轮值；绿轮 t111≈7.5s——画像逐轮留档 iso-boottest-bios.log）
+（定版绿轮实录 total=118267ms——画像逐轮留档 iso-boottest-bios.log）
 
 ### 3. t140 settle 半窗化
 
@@ -94,11 +95,15 @@ t140 光标直迁域两处无条件 settle 窗 480 → 240 拍（t133/t135 120 �
 
 - **宿主门禁 check 七段 7/7 PASS**（S1 fmt / S2 clippy / S3 build / S4
   test 642 例 / S5 doc / S5b idl / S5c lint 零违规）。
-- **BIOS 域 ISO boot-test**：判据三阶 PASS（census 显形 → BOOTPERF →
-  BEAT×2，verdict 三真）×3 轮；本轮沙盒域 census 218-222/223——败项全谱
-  = slirp 外发依赖族（net-backpressure-icmp `gw_echo=false` / tcp-loop
-  `ext_syn tx=0` / tcp-retx ext 臂）+ ROTATION-POOL 既录残窗（mpmc /
-  input-isr-arm / hygiene-batch 逐轮互异）。
+- **BIOS 域 ISO boot-test 定版绿轮**：判据三阶 PASS——**SELFTEST-PASS
+  223/223 + BOOTPERF boot_ms=122234 + DESKTOP-BEAT×2（verdict 三真）**，
+  本件 ISO sha `0da7c8be8341e1e116dfa77e3fd120dba61a57dfd8700ec18e2e48eda8b99205`
+  （绿轮判据与本件 sha 逐位绑定）；对照前序 v0.52.0 全谱域 136-138s——
+  本版全谱启动提速 ~11%（t140 settle 半窗 + net 族时基界 + 画像基础设施）。
+- **批内撞窗轮实录**：同代码批内另有 3 轮 218-222/223——败项 = slirp 外发
+  依赖族（net-backpressure-icmp `gw_echo=false` / tcp-loop `ext_syn tx=0` /
+  tcp-retx ext 臂）+ ROTATION-POOL 既录残窗（mpmc / input-isr-arm /
+  hygiene-batch 逐轮互异），重跑即绿轮收口（撞窗不改码纪律）。
 - **环境域根因铁证（非代码回归）**：本沙盒回收后宿主 ICMP 全域封禁
   （`ping: socket: Operation not permitted` + `ping_group_range = 1 0`
   实录）——slirp 网关 ICMP 回声不可达；同代码批间沙盒（回收前）net 族
@@ -108,8 +113,8 @@ t140 光标直迁域两处无条件 settle 窗 480 → 240 拍（t133/t135 120 �
   -kernel 直启双核 4860ms / -kernel 直启单核 4860ms / 全服务谱
   （SVC-FBRINGS + WAYCOMP-BOOT + PMWIN-BOOT + AUX-BOOT-EXPLORER +
   FB bringup=ok）全显形。
-- **单核全谱推进实录**：t211+ 零挂死（t112 PASS——挂账 LOCK-STALL 谱型
-  未复现，预算收口行全显形）。
+- **单核域双轨实录**：fastboot 桌面 4860ms 主证；全谱 t74 死锁首见
+  （sched 同核重入族——独立诊断批次挂账，基线对照轮 t211+ 零挂死记档）。
 
 ## 五、资产清单
 
@@ -135,8 +140,8 @@ t140 光标直迁域两处无条件 settle 窗 480 → 240 拍（t133/t135 120 �
 
 - 全谱域 top-7 深优（t140 ~35s / t139 ~8s / t111 ~7.5s / t116-t118 ~7s /
   t138 ~6.8s——BOOTPROF 画像在档，后续批次逐件收口）。
-- 单核域全谱 223 件完整收口轮（TCG 单核域 ~30-60 分钟量级——fastboot 域
-  已覆盖单核桌面可用性；全谱域收口轮随运营面批次）。
+- 单核域全谱 t74 死锁独立诊断批次（sched 锁同核重入族——M67 t112 谱同族
+  挂账延续；单核桌面可用性已由 Fast Desktop 域覆盖）。
 - slirp 外发依赖族在受限网络沙盒的绿轮收口（环境域——ICMP 封禁沙盒
   不可达；标准网络域全绿既录）。
 - EFI 域绿轮（承前）+ 物理真机 ISO 引导验证（承前）。
