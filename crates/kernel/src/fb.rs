@@ -187,6 +187,200 @@ pub fn bring_up(frames: &FrameAllocator) -> Option<(Framebuffer, u16)> {
     ))
 }
 
+// ---- M69-VMSVGA：VMware SVGA II 适配域（实机显示修复批）----
+//
+// 病灶（承用户报障「桌面无法启动显示」）：[`probe`] 严格匹配 QEMU
+// stdvga 的 PCI 1234:1111 + dispi 版本——VMware SVGA II（15ad:0405）
+// 域恒 None → bring_up 失败 → 图形模式永不设定 → 桌面常驻域无屏可画
+//（census 域 t66 FAIL 面 + stage/LFB 全链失效）。
+// 本节补第二车道：PCI 总线 0 扫描 15ad:0405 → BAR0（VRAM MMIO）+
+// BAR1（I/O 端口对）→ SVGA II 寄存器序列设 1920×1080@32bpp 直通帧
+// 缓冲模式。端口谱系与 bochs dispi 无关（SVGA 索引/数据双端口 =
+// BAR1 基 +0/+1，32 位 I/O）；寄存器号按 VMware SVGA II 规范
+//（svga_reg.h 谱系）：ID=0/ENABLE=1/WIDTH=2/HEIGHT=3/MAX_WIDTH=4/
+// MAX_HEIGHT=5/DEPTH=6/BITS_PER_PIXEL=7/RED_MASK=9/GREEN_MASK=10/
+// BLUE_MASK=11/BYTES_PER_LINE=12/FB_START=13/VRAM_SIZE=15/
+// CONFIG_DONE=20。直写帧缓冲语义：FIFO 零初始化（无加速命令面），
+// ENABLE=1 + CONFIG_DONE=1 后 VRAM 写即扫描输出。QEMU `-vga vmware`
+// 设备模型（vmsvga.c 同谱）与 VMware Workstation 同域——沙箱实测域。
+
+/// VMware SVGA II PCI 标识：vendor 15ad / device 0405（SVGA3D 0710 域外
+/// 挂账——仅直写帧缓冲面）。
+const VMSVGA_VENDOR: u16 = 0x15AD;
+const VMSVGA_DEVICE: u16 = 0x0405;
+/// SVGA II 接口魔数：SVGA_MAGIC<<8 | 2 = 0x90000002。
+const SVGA_ID_2: u32 = 0x9000_0002;
+
+/// SVGA 寄存器索引（VMware SVGA II 规范域）。
+mod svga {
+    /// 实现版本寄存器（写 SVGA_ID_2 宣告驱动，读回一致 = 接口在场）。
+    pub const ID: u32 = 0;
+    /// 使能寄存器（0 = VGA 兼容态，1 = SVGA 态）。
+    pub const ENABLE: u32 = 1;
+    pub const WIDTH: u32 = 2;
+    pub const HEIGHT: u32 = 3;
+    pub const MAX_WIDTH: u32 = 4;
+    pub const MAX_HEIGHT: u32 = 5;
+    pub const DEPTH: u32 = 6;
+    pub const BITS_PER_PIXEL: u32 = 7;
+    pub const RED_MASK: u32 = 9;
+    pub const GREEN_MASK: u32 = 10;
+    pub const BLUE_MASK: u32 = 11;
+    pub const BYTES_PER_LINE: u32 = 12;
+    pub const FB_START: u32 = 13;
+    pub const VRAM_SIZE: u32 = 15;
+    pub const CONFIG_DONE: u32 = 20;
+    /// 使能值（SVGA 态）。
+    pub const ENABLED: u32 = 1;
+}
+
+/// VMware SVGA II 探测结果。
+pub struct VmwareProbe {
+    /// VRAM 物理基址（PCI BAR0，32 位内存 BAR）。
+    pub vram_base: u64,
+    /// SVGA 寄存器 I/O 基址（PCI BAR1，I/O BAR——索引端口 +0 / 数据端口 +1）。
+    pub io_base: u16,
+}
+
+/// SVGA 寄存器写（索引端口 → 数据端口两拍，32 位 I/O）。
+fn svga_write(io_base: u16, index: u32, value: u32) {
+    ports::write_u32(io_base, index);
+    ports::write_u32(io_base + 1, value);
+}
+
+/// SVGA 寄存器读（索引端口 → 数据端口两拍，32 位 I/O）。
+fn svga_read(io_base: u16, index: u32) -> u32 {
+    ports::write_u32(io_base, index);
+    ports::read_u32(io_base + 1)
+}
+
+/// 探测 VMware SVGA II：PCI 总线 0 逐设备扫描 15ad:0405（QEMU
+/// `-vga vmware` 与 VMware Workstation 同谱）。fail-closed：标识不符 /
+/// BAR 形状不符（BAR0 非 32 位内存 BAR / BAR1 非 I/O BAR）返回 None。
+pub fn probe_vmware() -> Option<VmwareProbe> {
+    for dev in 0..32u8 {
+        let id = pci_read_dword(0, dev, 0, 0x00);
+        if id == 0xFFFF_FFFF {
+            continue; // 无设备（配置空间全 1）
+        }
+        if id & 0xFFFF != u32::from(VMSVGA_VENDOR) || id >> 16 != u32::from(VMSVGA_DEVICE) {
+            continue;
+        }
+        let bar0 = pci_read_dword(0, dev, 0, 0x10);
+        let bar1 = pci_read_dword(0, dev, 0, 0x14);
+        // BAR0 = 32 位内存 BAR（bit0=0 I/O、bit2=0 32 位；bit1 预取位合法）。
+        if bar0 & 0x1 != 0 || bar0 & 0x4 != 0 {
+            return None;
+        }
+        // BAR1 = I/O BAR（bit0=1）。
+        if bar1 & 0x1 != 1 {
+            return None;
+        }
+        let base0 = u64::from(bar0 & 0xFFFF_FFF0);
+        if base0 == 0 {
+            return None;
+        }
+        return Some(VmwareProbe {
+            vram_base: base0,
+            io_base: (bar1 & 0xFFFF_FFFC) as u16,
+        });
+    }
+    None
+}
+
+/// VMware SVGA II 上电序列：ID 握手 → 能力闸（VRAM ≥ 1080p 帧预算 +
+/// 设备最大几何覆盖目标分辨率）→ 停 → 几何四件 + 掩码三件 → FB_START
+/// 写读回 → 起 → 配置完成 → 设定回读对账（fail-closed：任一步不符即
+/// 拒收——文本态维持可辨）。成功返回（帧缓冲句柄，SVGA 版本 2）并登记
+/// [`FB_BASE`] 服务句柄（dispi 车道同款登记面）。
+pub fn bring_up_vmware(p: &VmwareProbe, frames: &FrameAllocator) -> Option<(Framebuffer, u16)> {
+    // ID 握手：SVGA II 接口在场判（旧版 SVGA_ID_1/VGA 兼容域拒收——
+    // 32bpp 直通几何仅 SVGA II 契约承载）。
+    svga_write(p.io_base, svga::ID, SVGA_ID_2);
+    if svga_read(p.io_base, svga::ID) != SVGA_ID_2 {
+        return None;
+    }
+    let vram = svga_read(p.io_base, svga::VRAM_SIZE);
+    let max_w = svga_read(p.io_base, svga::MAX_WIDTH);
+    let max_h = svga_read(p.io_base, svga::MAX_HEIGHT);
+    if u64::from(vram) < LFB_BYTES || max_w < WIDTH || max_h < HEIGHT {
+        return None;
+    }
+    // 序列：停 → 几何 → 掩码 → FB 基址 → 起 → 配置完成。
+    svga_write(p.io_base, svga::ENABLE, 0);
+    svga_write(p.io_base, svga::WIDTH, WIDTH);
+    svga_write(p.io_base, svga::HEIGHT, HEIGHT);
+    svga_write(p.io_base, svga::BITS_PER_PIXEL, 32);
+    svga_write(p.io_base, svga::DEPTH, 24);
+    svga_write(p.io_base, svga::RED_MASK, 0x00FF_0000);
+    svga_write(p.io_base, svga::GREEN_MASK, 0x0000_FF00);
+    svga_write(p.io_base, svga::BLUE_MASK, 0x0000_00FF);
+    svga_write(p.io_base, svga::BYTES_PER_LINE, WIDTH * 4);
+    // FB_START：写入 BAR0 基址（旧接口兼容），读回值承载设备侧解析的
+    // 帧缓冲物理基址（读零回退 BAR0——防御面）。
+    svga_write(p.io_base, svga::FB_START, p.vram_base as u32);
+    let fb_read = svga_read(p.io_base, svga::FB_START);
+    let fb_phys = if fb_read == 0 {
+        p.vram_base
+    } else {
+        u64::from(fb_read)
+    };
+    svga_write(p.io_base, svga::ENABLE, svga::ENABLED);
+    svga_write(p.io_base, svga::CONFIG_DONE, 1);
+    // 设定回读对账（fail-closed：设备未接受几何即拒收）。
+    if svga_read(p.io_base, svga::WIDTH) != WIDTH
+        || svga_read(p.io_base, svga::HEIGHT) != HEIGHT
+        || svga_read(p.io_base, svga::BITS_PER_PIXEL) != 32
+    {
+        return None;
+    }
+    map_lfb(frames, fb_phys, LFB_BYTES).ok()?;
+    FB_BASE.store(fb_phys, Ordering::Release);
+    FB_W.store(WIDTH, Ordering::Release);
+    FB_H.store(HEIGHT, Ordering::Release);
+    Some((
+        Framebuffer {
+            base: fb_phys,
+            w: WIDTH,
+            h: HEIGHT,
+            stride: WIDTH * 4,
+        },
+        0x0002, // SVGA 版本 2（证据域：与 dispi 0xB0Cx 谱系互斥可辨）
+    ))
+}
+
+/// 显示 bring-up 源标签（M69 双车道取证面）。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum FbSource {
+    /// QEMU stdvga bochs dispi（PCI 1234:1111 + IO 0x1CE/0x1CF）。
+    StdVgaDispi,
+    /// VMware SVGA II（PCI 15ad:0405 + BAR1 I/O 端口对）。
+    VmwareSvga2,
+}
+
+impl FbSource {
+    /// 证据行源名（t66/fastboot 证据域）。
+    pub fn name(self) -> &'static str {
+        match self {
+            FbSource::StdVgaDispi => "stdvga-dispi",
+            FbSource::VmwareSvga2 => "vmware-svga2",
+        }
+    }
+}
+
+/// 显示 bring-up 链（M69：stdvga dispi → VMware SVGA II 双车道）。QEMU
+/// 参考环境恒走 dispi 首车道（行为与 [`bring_up`] 逐位同谱——零回归
+/// 面）；VMware 域（实机/`-vga vmware`）回落第二车道。返回句柄 + 源
+/// 标签（证据行取证域）。
+pub fn bring_up_chain(frames: &FrameAllocator) -> Option<(Framebuffer, u16, FbSource)> {
+    if let Some((fb, id)) = bring_up(frames) {
+        return Some((fb, id, FbSource::StdVgaDispi));
+    }
+    let p = probe_vmware()?;
+    let (fb, v) = bring_up_vmware(&p, frames)?;
+    Some((fb, v, FbSource::VmwareSvga2))
+}
+
 // ---- M23-S2 文本渲染服务：8x16 位图字体 + SYS_FB_TEXT 主体 ----
 
 /// 文本前景色（xRGB 白）。
@@ -381,6 +575,27 @@ pub fn fb_compose_ticks() -> u64 {
 /// 帧损伤复位（合成器帧提交后清账；t72 相位隔离同用此口）。
 pub fn fb_damage_reset() {
     SYNC_DAMAGE.lock().clear();
+}
+
+/// 内核侧损伤入账（M69 桌面 face 域——face/时钟刷新的合成前置车道）：
+/// 矩形求交入账 [`SYNC_DAMAGE`]（细则策略面同 [`sys_fb_sync`]），零证据
+/// 行（face 每拍刷新高频域——活体取证由 COMPOSE_TICKS/ticks 递增承载）。
+pub fn fb_damage_mark_kernel(x: i32, y: i32, w: u32, h: u32) {
+    if w == 0 || h == 0 || x < 0 || y < 0 {
+        return;
+    }
+    let full = Rect {
+        x: 0,
+        y: 0,
+        w: WIDTH,
+        h: HEIGHT,
+    };
+    let req = Rect { x, y, w, h };
+    if let Some(c) = full.intersection(&req) {
+        if c.w > 0 && c.h > 0 {
+            SYNC_DAMAGE.lock().mark(c);
+        }
+    }
 }
 
 /// SYS_FB_MAP 主体（M23-S1）：把 LFB 映射进调用方任务根并登记 Surface。
@@ -673,11 +888,33 @@ static COMPOSE_TICKS: AtomicU64 = AtomicU64::new(0);
 /// 累计上屏像素（证据行取证域）。
 static COMPOSE_PX: AtomicU64 = AtomicU64::new(0);
 
+/// 显示服务在线读面（M69 face 域——fb 链成面判）。
+pub fn fb_online() -> bool {
+    FB_BASE.load(Ordering::Acquire) != 0
+}
+
+/// stage 在账读面（M69 face 域——stage 装填判）。
+pub fn stage_online() -> bool {
+    STAGE_PAGES.load(Ordering::Acquire) > 0
+}
+
 /// stage 页帧登记（内核侧初始化面，[`sys_fb_stage`] 与 t77 裸机活体同
 /// 源）：帧分配器取 LFB_BYTES 页 + 低 1 GiB 恒等域逐帧断言（fail-closed，
 /// 违域即整体放弃）+ 全零清洁（确定性基线——t77 哨兵/等值断言依赖）。
 /// 幂等：已登记返回既有首帧基址。失败返回 None。
 pub fn stage_init() -> Option<u64> {
+    stage_init_with(0)
+}
+
+/// stage 页帧登记（桌面 face 域变体——[`stage_init`] 同序，填充色由
+/// 调用方给定：M69 fastboot 桌面以背景色一次成面替代「零清洁 + 全幅
+/// 重涂」双 8 MiB 谱）。census 域维持 [`stage_init`] 全零基线零接触。
+pub fn stage_init_fill(fill: u32) -> Option<u64> {
+    stage_init_with(fill)
+}
+
+/// stage 登记执行体（单写者初始化窗口；fill = 逐像素初始化色）。
+fn stage_init_with(fill: u32) -> Option<u64> {
     let n = STAGE_PAGES.load(Ordering::Acquire);
     if n > 0 {
         return Some(STAGE_FRAMES[0].load(Ordering::Acquire));
@@ -702,7 +939,7 @@ pub fn stage_init() -> Option<u64> {
         slot.store(p, Ordering::Release);
     }
     STAGE_PAGES.store(pages as u64, Ordering::Release);
-    // 全零清洁（逐 u32 volatile 写；确定性基线）
+    // 逐 u32 volatile 写（确定性基线；fill=0 = 全零清洁同 [`stage_init`]）。
     for slot in STAGE_FRAMES.iter().take(pages) {
         let phys = slot.load(Ordering::Relaxed);
         for off in (0..4096).step_by(4) {
@@ -712,7 +949,7 @@ pub fn stage_init() -> Option<u64> {
             // 不变式 —— write_volatile 防合并；零化仅在装填 Latch 置位后
             //          消费前（单线程初始化窗口）。
             unsafe {
-                core::ptr::write_volatile(addr as *mut u32, 0);
+                core::ptr::write_volatile(addr as *mut u32, fill);
             }
         }
     }
@@ -809,6 +1046,64 @@ pub fn stage_px_write(x: i32, y: i32, color: u32) {
         // 不变式 —— write_volatile 防合并/重排；越域路径不可达（None 已滤）。
         unsafe { core::ptr::write_volatile(addr as *mut u32, color) };
     }
+}
+
+/// stage 文本绘制（M69 桌面 face 域）：8×16 位图字形逐字符写入 stage
+/// 后备（bg 整格承载 + fg 位展开；越屏经 [`stage_px_write`] 静默裁剪）。
+/// 返回前景像素数（取证面）。与 [`draw_text`] 的 LFB 直写车道相区分：
+/// 本口写 stage 后备缓冲，呈现经损伤入账 → [`fb_compose_tick`] 合成
+/// 车道（BEAT 心跳 ticks 增量的官方语义域）。
+pub fn stage_text(x: i32, y: i32, s: &[u8], fg: u32, bg: u32) -> u64 {
+    let mut fg_px = 0u64;
+    for (i, &c) in s.iter().enumerate() {
+        let gx = x + i as i32 * CELL_W as i32;
+        let glyph = if (0x20..=0x7E).contains(&c) {
+            &crate::font_gen::FONT8X16[(c as usize - 0x20) * 16..(c as usize - 0x20) * 16 + 16]
+        } else {
+            &crate::font_gen::FONT8X16[..16]
+        };
+        for row in 0..CELL_H as i32 {
+            let bits = glyph[row as usize];
+            for col in 0..CELL_W as i32 {
+                let on = bits & (0x80 >> col) != 0;
+                if on {
+                    fg_px += 1;
+                }
+                stage_px_write(gx + col, y + row, if on { fg } else { bg });
+            }
+        }
+    }
+    fg_px
+}
+
+/// stage 放大文本（face 欢迎横幅域）：字形位图 scale×scale 块展开
+///（bg 整格承载；越屏静默裁剪同 [`stage_px_write`]）。返回前景像素数。
+pub fn stage_text_scaled(x: i32, y: i32, s: &[u8], fg: u32, bg: u32, scale: i32) -> u64 {
+    let mut fg_px = 0u64;
+    for (i, &c) in s.iter().enumerate() {
+        let gx = x + i as i32 * CELL_W as i32 * scale;
+        let glyph = if (0x20..=0x7E).contains(&c) {
+            &crate::font_gen::FONT8X16[(c as usize - 0x20) * 16..(c as usize - 0x20) * 16 + 16]
+        } else {
+            &crate::font_gen::FONT8X16[..16]
+        };
+        for row in 0..CELL_H as i32 {
+            let bits = glyph[row as usize];
+            for col in 0..CELL_W as i32 {
+                let on = bits & (0x80 >> col) != 0;
+                if on {
+                    fg_px += u64::try_from(scale * scale).unwrap_or(0);
+                }
+                let color = if on { fg } else { bg };
+                for dy in 0..scale {
+                    for dx in 0..scale {
+                        stage_px_write(gx + col * scale + dx, y + row * scale + dy, color);
+                    }
+                }
+            }
+        }
+    }
+    fg_px
 }
 
 /// SYS_FB_STAGE 主体（M28-K1）：stage 后备缓冲登记 + 调用方任务根映射。

@@ -115,6 +115,15 @@ static DESKTOP_BOOT: AtomicU64 = AtomicU64::new(0);
 /// 「Fast Desktop」入口——启动速度产品域；S8/回归域零 cmdline 零扰动）。
 static FASTBOOT_BOOT: AtomicU64 = AtomicU64::new(0);
 
+/// M69 fastboot 延后谱上下文：multiboot 协议域（kmain 登记——媒体
+/// 暂存步进消费）。
+static FASTBOOT_MB2: AtomicBool = AtomicBool::new(false);
+/// M69 fastboot 延后谱上下文：multiboot 信息块物理地址。
+static FASTBOOT_INFO: AtomicU64 = AtomicU64::new(0);
+/// M69 桌面 face 已上屏旗（幂等闸——fastboot 域先绘则 census 入场
+/// 口跳过）。
+static DESKTOP_FACE_ON: AtomicBool = AtomicBool::new(false);
+
 /// 内核堆后备区域：静态 4 MiB、4 KiB 对齐（段放置见 KERNEL_HEAP）。
 #[repr(align(4096))]
 struct KernelHeap {
@@ -405,86 +414,20 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
         kernel_size / 1024
     );
 
+    // M69 fastboot 域判（desktop + fastboot 双武装——分支判据单事实源：
+    // 媒体暂存/weave 自举/服务谱延后闸共用）。
+    let fastboot_lane =
+        DESKTOP_BOOT.load(Ordering::Acquire) == 1 && FASTBOOT_BOOT.load(Ordering::Acquire) == 1;
+
     // ---- M33-F1 制备介质：multiboot module[0] → ramfs 媒体暂存面 ----
     // QEMU `-initrd` 在 multiboot1 装载面即首 module（busybox 介质契约，
     // xtask S8 参数面注入）。拷贝经 phys::read_u64 步进（低 1 GiB 恒等
     // 映射域）；无 module 防御式降级（t82 路径探针 fail-visible 兑底）。
-    let module_span = |idx: u32| {
-        if mb2 {
-            crate::multiboot2::module_span(info, idx)
-        } else {
-            multiboot1::module_span(info, idx)
-        }
-    };
-    match module_span(0) {
-        Some((start, end)) => {
-            let mut media = Vec::with_capacity((end - start) as usize);
-            let mut p = start;
-            while p + 8 <= end {
-                media.extend_from_slice(&ostd::hw::phys::read_u64(p).to_le_bytes());
-                p += 8;
-            }
-            while p < end {
-                media.push(ostd::hw::phys::read_u32(p) as u8);
-                p += 1;
-            }
-            let n = media.len();
-            vfs::stage_media(media);
-            let _ = writeln!(
-                log,
-                "vfs: busybox media staged (module 0: {:#x}..{:#x}, {n} bytes)",
-                start, end
-            );
-        }
-        None => {
-            let _ = writeln!(
-                log,
-                "vfs: no multiboot module media (mods_count=0 或防御拒收) — /bin/busybox 缺位"
-            );
-        }
-    }
-    // M50-MUSLRUN72 笔82：动态链真件媒体通道——module[1] = busybox-dyn
-    // → /bin/busybox-dyn；module[2] = ld-musl → /lib/ld-musl-x86_64.so.1
-    // （PT_INTERP 串原样路径解析域）。缺位防御式降级（t161 路径探针
-    // fail-visible 兑底；xtask S8 三模块注入面随行）。
-    // M51-VECFONT74 笔85：矢量字体真件媒体通道——module[3] =
-    // DejaVuSansMono.ttf → /lib/fonts/DejaVuSansMono.ttf（glyph::vecfont
-    // 语义面消费域——t163 活体；xtask S8 四模块注入面随行）。
-    for (idx, name, sink) in [
-        (1u32, "busybox-dyn", 1u8),
-        (2u32, "ld-musl-x86_64.so.1", 2u8),
-        (3u32, "DejaVuSansMono.ttf", 3u8),
-    ] {
-        match module_span(idx) {
-            Some((start, end)) => {
-                let mut media = Vec::with_capacity((end - start) as usize);
-                let mut p = start;
-                while p + 8 <= end {
-                    media.extend_from_slice(&ostd::hw::phys::read_u64(p).to_le_bytes());
-                    p += 8;
-                }
-                while p < end {
-                    media.push(ostd::hw::phys::read_u32(p) as u8);
-                    p += 1;
-                }
-                let n = media.len();
-                match sink {
-                    1 => vfs::stage_media_dyn(media),
-                    2 => vfs::stage_media_interp(media),
-                    _ => vfs::stage_media_font(media),
-                }
-                let _ = writeln!(
-                    log,
-                    "vfs: {name} media staged (module {idx}: {start:#x}..{end:#x}, {n} bytes)"
-                );
-            }
-            None => {
-                let _ = writeln!(
-                    log,
-                    "vfs: module {idx} media MISS — {name} 缺位（t161/t163 fail-visible 兑底）"
-                );
-            }
-        }
+    // M69：原位段抽出为 [`stage_boot_media`]（行为/证据行零变化）；
+    // fastboot 域延后至常驻环步进——MiB 级 phys 步进拷贝是启动关键
+    // 路径，桌面可见性优先（census 域调用位/序原貌）。
+    if !fastboot_lane {
+        stage_boot_media(&mut log, mb2, info);
     }
 
     // ---- M6-A SMP 前置：LAPIC 提前上线 + 探测 + 门钩子注册 ----
@@ -525,87 +468,105 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
     // 撕裂残槽显形丢弃）boot 期四相复演 + 内容寻址根装载同源对账；
     // 介质落盘随 crystal 块域挂账维持（WE-P03/07 不动，v0 内存库态）。
     // fail-visible：装载失败即退出（自举装载面破坏不进自检）。
-    let wb = weave::boot::bootstrap();
-    let _ = writeln!(
-        log,
-        "LUMINA-WEAVE-BOOT gen={} replay={}/{} residue={} store={} objs={} bytes={} root={} ok={}",
-        wb.gen,
-        wb.replay_pass,
-        wb.replay_total,
-        wb.residue_clean,
-        wb.store_ok,
-        wb.store_objects,
-        wb.store_bytes,
-        wb.root_ok,
-        wb.ok()
-    );
-    if !wb.ok() {
+    // M69：fastboot 域延后至常驻环步进（桌面先见谱——census 域位序
+    // 原貌；fastboot 域失败语义降级为 fail-visible 行〔桌面已驻留，
+    // 退出码通道退役〕）。
+    if !fastboot_lane {
+        let wb = weave::boot::bootstrap();
         let _ = writeln!(
             log,
-            "weave boot load failed: replay={}/{} residue={} store={} root={}",
-            wb.replay_pass, wb.replay_total, wb.residue_clean, wb.store_ok, wb.root_ok
+            "LUMINA-WEAVE-BOOT gen={} replay={}/{} residue={} store={} objs={} bytes={} root={} ok={}",
+            wb.gen,
+            wb.replay_pass,
+            wb.replay_total,
+            wb.residue_clean,
+            wb.store_ok,
+            wb.store_objects,
+            wb.store_bytes,
+            wb.root_ok,
+            wb.ok()
         );
-        kernel_exit(EXIT_FAILURE);
+        if !wb.ok() {
+            let _ = writeln!(
+                log,
+                "weave boot load failed: replay={}/{} residue={} store={} root={}",
+                wb.replay_pass, wb.replay_total, wb.residue_clean, wb.store_ok, wb.root_ok
+            );
+            kernel_exit(EXIT_FAILURE);
+        }
     }
 
-    // ---- M68 fastboot 直入桌面通道（desktop + fastboot 双旗标——ISO 引导
-    // 菜单「Fast Desktop」入口）----
-    // 启动速度产品域：全谱自检（223 件 + 固定收口窗）TCG 下 ~2 分钟、
-    // 真机/VMware 域数十秒——本通道跳过套件，boot-face 最小集
-    //（IPC + 服务谱 + fb bring-up/stage）直入桌面常驻域。自检证据面
-    // 由缺省入口承载（双入口分账——BOOTPERF/RUNTIME/BEAT 判据面原貌，
-    // 故障面无静默：fb bring-up 失败仍如实显形后入场）。
-    if DESKTOP_BOOT.load(Ordering::Acquire) == 1 && FASTBOOT_BOOT.load(Ordering::Acquire) == 1 {
+    // ---- M69 fastboot 最小集直入桌面（承用户令「启动加速到 1s 以内」）----
+    // M68 原谱：fastboot 分支先跑完整服务谱（vfs/weave/svc/ipc/
+    // boot_face_services——媒体暂存 + weave 自举更在分支前）再入场，
+    // TCG 实测桌面抵达 ~4.87s。本批重排为「桌面先见」：最小集
+    //（中断/定时器/任务/抢占 + vmm）→ fb 双车道链（dispi → VMware
+    // SVGA II）→ stage 背景一次成面 + face 绘制 + 合成首拍 →
+    // desktop_boot_enter 即刻入场（BOOTPERF/RUNTIME/BEAT 立即显形）。
+    // 服务谱全量延后至常驻环逐拍步进（媒体暂存 → weave → vfs →
+    // svc/ipc → boot_face_services → face 状态刷新——BEAT 心跳流
+    // 不断流，每拍一步）。census 域路径字节级零变化。
+    if fastboot_lane {
         let _ = writeln!(
             log,
-            "LUMINA-FASTBOOT-ON suite=skipped (boot-menu fast entry——desktop 直入通道)"
+            "LUMINA-FASTBOOT-ON suite=skipped+deferred (boot-menu fast entry——desktop-first 谱，服务谱延后步进)"
         );
+        // 延后谱上下文登记（常驻环步进消费）。
+        FASTBOOT_MB2.store(mb2, Ordering::Release);
+        FASTBOOT_INFO.store(u64::from(info), Ordering::Release);
         // 基础三件（全谱入口 t10/t11 域内初始化步——fastboot 通道显式
         // 承接：中断/IDT/PIT 装配 + LAPIC 定时器校准 + 任务子系统）。
-        // 无本三件：定时器节拍不进 → boot_face_services 全部有界窗
-        // 永假死等（首割实录：FASTBOOT-ON 后挂死——PIT 未装配方）。
+        // 无本三件：定时器节拍不进 → 常驻环节流窗永假死等（首割实录：
+        // FASTBOOT-ON 后挂死——PIT 未装配方）。
+        let fb_t0 = ostd::time::now_ms();
         let hz = interrupts::init_and_enable(&mut log);
+        let t_intr = ostd::time::now_ms();
         let counts = smp::timer_calibrate_and_start();
+        let t_timer = ostd::time::now_ms();
         let _ = (hz, counts);
         task::init();
         // 抢占开闸（全谱入口 t12 域内步——缺位即 waycomp 等任务永不入
         // 场：有界窗自旋无切换〔三割实录：waycomp=down——PREEMPT_
         // ENABLED 缺省 false〕）。
         task::set_preempt_enabled(true);
-        // 全谱入口 t20 域内基础四件（vmm 全局化〔含 #PF 恢复钩子〕+
-        // VFS 命名空间 + busybox 探针 + SVC 五驱动 boot 注册——fb
-        // bring-up/waycomp 服务谱全依赖链；缺位即 LFB 映射/服务环
-        // 挂空〔次割实录：SVC-FBRINGS/WAYCOMP 缺行 + bringup=FAIL〕）。
+        let t_task = ostd::time::now_ms();
+        // vmm 全局化（含 #PF 恢复钩子）——fb 映射/stage 帧分配依赖链
+        //（全谱入口 t20 域内步；VFS/SVC/IPC 全部延后——桌面 face 零依赖）。
         vmm::init(frames);
-        vfs::init();
-        match vfs::read_image("/bin/busybox") {
-            Some(b) => {
+        let t_vmm = ostd::time::now_ms();
+        // fb 双车道链（M69：dispi → VMware SVGA II——VMware 实机显示
+        // 修复主车道）+ stage 背景一次成面 + face 绘制 + 合成首拍。
+        let fb_src = vmm::global_frames().and_then(fb::bring_up_chain);
+        let t_fb = ostd::time::now_ms();
+        desktop_face_bringup();
+        let t_face = ostd::time::now_ms();
+        match &fb_src {
+            Some((_, _, src)) => {
                 let _ = writeln!(
                     log,
-                    "vfs: root ramfs mounted, /bin/busybox reachable ({} bytes)",
-                    b.len()
+                    "LUMINA-FASTBOOT-FB src={} stage={} face=ok (M69 双车道链——桌面 face 已上屏)",
+                    src.name(),
+                    crate::fb::stage_online()
                 );
             }
             None => {
-                let _ = writeln!(log, "vfs: /bin/busybox probe MISS (介质缺位或播种失败)");
+                let _ = writeln!(
+                    log,
+                    "LUMINA-FASTBOOT-FB bringup=FAIL (无 stdvga/vmware-svga 环境——桌面常驻域仍入场，文本控制台驻留 fail-visible)"
+                );
             }
         }
-        let svc_n = svc::init();
         let _ = writeln!(
             log,
-            "LUMINA-SVC-INIT n={svc_n} (fastboot 域——SVC_PRESET_COUNT=6 同闸)"
+            "LUMINA-BOOTPROF-FB intr={}ms timer={}ms task={}ms vmm={}ms fb={}ms stage+face={}ms total={}ms (desktop-first 谱——服务谱延后步进)",
+            t_intr - fb_t0,
+            t_timer - t_intr,
+            t_task - t_timer,
+            t_vmm - t_task,
+            t_fb - t_vmm,
+            t_face - t_fb,
+            t_face - fb_t0
         );
-        ipc::init();
-        boot_face_services(&mut log);
-        if vmm::global_frames().and_then(fb::bring_up).is_some() {
-            let _ = writeln!(log, "LUMINA-FASTBOOT-FB bringup=ok stage=on");
-            let _ = crate::fb::stage_init();
-        } else {
-            let _ = writeln!(
-                log,
-                "LUMINA-FASTBOOT-FB bringup=FAIL (无 stdvga 环境——桌面常驻域仍入场，compose 拍空转 fail-visible)"
-            );
-        }
         crate::desktop_boot_enter(&mut log, summary.upper_kib, fs.total, false);
     }
 
@@ -3614,25 +3575,27 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
     };
     report(&mut log, t65, "tty-getch-face");
 
-    // 66) M23-B stdvga LFB 面（PCI/dispi 探测 → 32bpp 线性模式 → 恒等
-    //     映射 → VRAM 写读回双角点）。fail-closed：非 QEMU stdvga 环境
-    //     bring-up 返回 None → 本项 FAIL（回归批恒为 QEMU pc 机器）。
-    let brought = vmm::global_frames().and_then(fb::bring_up);
+    // 66) M23-B stdvga LFB 面（M69 双车道链：PCI/dispi 探测 → VMware
+    //     SVGA II 二车道 → 32bpp 线性模式 → 恒等映射 → VRAM 写读回
+    //     双角点）。fail-closed：非 QEMU stdvga/VMware SVGA 环境两车道
+    //     皆 None → 本项 FAIL（回归批恒为 QEMU pc 机器——dispi 首车道
+    //     行为与 M23-B 逐位同谱）。
+    let brought = vmm::global_frames().and_then(fb::bring_up_chain);
     let t66 = match &brought {
-        Some((s, id)) => {
+        Some((s, id, src)) => {
             s.px(0, 0, 0x00FF_00AA);
             s.px(s.w as i32 - 1, s.h as i32 - 1, 0x0000_11FF);
             let rb1 = s.px_read(0, 0);
             let rb2 = s.px_read(s.w as i32 - 1, s.h as i32 - 1);
             let _ = writeln!(
                 log,
-                "fb: bar={:#x} id={:#06x} {}x{} stride={} rb1={:#010x} rb2={:#010x}",
-                s.base, id, s.w, s.h, s.stride, rb1, rb2
+                "fb: bar={:#x} id={:#06x} src={} {}x{} stride={} rb1={:#010x} rb2={:#010x}",
+                s.base, id, src.name(), s.w, s.h, s.stride, rb1, rb2
             );
             rb1 == 0x00FF_00AA && rb2 == 0x0000_11FF
         }
         None => {
-            let _ = writeln!(log, "fb: bring-up fail（无 stdvga?）");
+            let _ = writeln!(log, "fb: bring-up fail（无 stdvga/vmware-svga?）");
             false
         }
     };
@@ -3644,7 +3607,7 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
     //     重绘（≈21% 字节）；帧3 零损伤 → bounding_box None → 跳帧 0 字节。
     //     四点读回断言：背景渐变 / 窗 B 主体 / 旧窗位已还原背景 / 窗 B 边框。
     let t67 = match &brought {
-        Some((s, _)) => {
+        Some((s, _, _)) => {
             let win_a = mirror::Rect {
                 x: 220,
                 y: 140,
@@ -3888,7 +3851,7 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
     //         显形）→ 复位归零。fail-closed：无 fb 环境 → 本项 FAIL
     //         （回归批恒为 stdvga 机器）。
     let t72 = match &brought {
-        Some((s, _)) => {
+        Some((s, _, _)) => {
             let mut ok = true;
             // (a) 并集合并
             let mut d = mirror::DamageTracker::new();
@@ -14706,6 +14669,91 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
     }
 }
 
+/// M33-F1/M50/M51 制备介质暂存（multiboot modules 0-3 → vfs 媒体暂存
+/// 面）——kmain 原位段抽出（M69：行为/证据行逐字节原貌——census 域
+/// 调用位/序不变，fastboot 延后谱同体复用）。拷贝经 phys::read_u64
+/// 步进（低 1 GiB 恒等映射域）；无 module 防御式降级（fail-visible 兑底）。
+fn stage_boot_media(log: &mut DualLog, mb2: bool, info: u32) {
+    let module_span = |idx: u32| {
+        if mb2 {
+            crate::multiboot2::module_span(info, idx)
+        } else {
+            multiboot1::module_span(info, idx)
+        }
+    };
+    // module[0]：busybox 介质契约（M33-F1）。
+    match module_span(0) {
+        Some((start, end)) => {
+            let mut media = Vec::with_capacity((end - start) as usize);
+            let mut p = start;
+            while p + 8 <= end {
+                media.extend_from_slice(&ostd::hw::phys::read_u64(p).to_le_bytes());
+                p += 8;
+            }
+            while p < end {
+                media.push(ostd::hw::phys::read_u32(p) as u8);
+                p += 1;
+            }
+            let n = media.len();
+            vfs::stage_media(media);
+            let _ = writeln!(
+                log,
+                "vfs: busybox media staged (module 0: {:#x}..{:#x}, {n} bytes)",
+                start, end
+            );
+        }
+        None => {
+            let _ = writeln!(
+                log,
+                "vfs: no multiboot module media (mods_count=0 或防御拒收) — /bin/busybox 缺位"
+            );
+        }
+    }
+    // M50-MUSLRUN72 笔82：动态链真件媒体通道——module[1] = busybox-dyn
+    // → /bin/busybox-dyn；module[2] = ld-musl → /lib/ld-musl-x86_64.so.1
+    //（PT_INTERP 串原样路径解析域）。缺位防御式降级（t161 路径探针
+    // fail-visible 兑底；xtask S8 三模块注入面随行）。
+    // M51-VECFONT74 笔85：矢量字体真件媒体通道——module[3] =
+    // DejaVuSansMono.ttf → /lib/fonts/DejaVuSansMono.ttf（glyph::vecfont
+    // 语义面消费域——t163 活体；xtask S8 四模块注入面随行）。
+    for (idx, name, sink) in [
+        (1u32, "busybox-dyn", 1u8),
+        (2u32, "ld-musl-x86_64.so.1", 2u8),
+        (3u32, "DejaVuSansMono.ttf", 3u8),
+    ] {
+        match module_span(idx) {
+            Some((start, end)) => {
+                let mut media = Vec::with_capacity((end - start) as usize);
+                let mut p = start;
+                while p + 8 <= end {
+                    media.extend_from_slice(&ostd::hw::phys::read_u64(p).to_le_bytes());
+                    p += 8;
+                }
+                while p < end {
+                    media.push(ostd::hw::phys::read_u32(p) as u8);
+                    p += 1;
+                }
+                let n = media.len();
+                match sink {
+                    1 => vfs::stage_media_dyn(media),
+                    2 => vfs::stage_media_interp(media),
+                    _ => vfs::stage_media_font(media),
+                }
+                let _ = writeln!(
+                    log,
+                    "vfs: {name} media staged (module {idx}: {start:#x}..{end:#x}, {n} bytes)"
+                );
+            }
+            None => {
+                let _ = writeln!(
+                    log,
+                    "vfs: module {idx} media MISS — {name} 缺位（t161/t163 fail-visible 兑底）"
+                );
+            }
+        }
+    }
+}
+
 /// M68 桌面 boot-face 服务谱（全谱自检入口 t24 后原位段抽出——
 /// fastboot 直入桌面通道复用同一谱）：SVC_FB 服务环铸造挂接 +
 /// waycomp 常驻合成器 + pmwin 物理机专属窗 boot 闸 + waycomp ring3
@@ -14809,16 +14857,210 @@ fn boot_face_services(log: &mut DualLog) {
     );
 }
 
-/// M68 桌面入场单事实源（census 全绿域 + 降级域同体）：性能参数面
-///（BOOTPERF）+ 运行参数面（RUNTIME）双行自报 → 常驻心跳环。
-/// `degraded` = 自检非全绿入场（失败项已由调用面逐件显形——桌面可用
-/// 性与自检纪律分账，fail-visible 不放行桌面也不静默吞败）。
+// ---- M69 桌面 face 域（桌面可见性修复——桌面常驻域真画面）----
+//
+// 病灶（承用户报障「桌面无法启动显示」）：desktop_resident_loop 心跳
+// 在环但屏幕无画面——stage 全零 = 黑屏，pmwin 诊断窗仅 TLV hostlink
+// 域在场（ISO 引导/VMware/真机域全黑）。face = 内核侧官方车道绘制
+// 桌面真画面：stage 背景成面 + 顶栏（品名/版本/时钟）+ 欢迎横幅 +
+// 底部状态行；BEAT 每拍时钟刷新（损伤 + 合成一拍——BEAT 行 ticks
+// 递增 = GUI 活体自证，黑屏病灶由证据面直接翻账）。
+
+/// face 背景色（深蓝）。
+const DESKTOP_BG: u32 = 0x0010_1C2E;
+/// 顶栏色。
+const DESKTOP_BAR: u32 = 0x0022_3A5E;
+/// 顶栏文字前景。
+const DESKTOP_BAR_FG: u32 = 0x00E8_EEF4;
+/// 副文本前景。
+const DESKTOP_SUB_FG: u32 = 0x009F_B4CC;
+/// 状态行前景。
+const DESKTOP_STATUS_FG: u32 = 0x00B8_C4D4;
+/// 顶栏高（像素）。
+const DESKTOP_BAR_H: i32 = 28;
+/// 时钟区右缘留白（像素）。
+const DESKTOP_CLOCK_PAD: i32 = 16;
+/// 时钟损伤区宽（像素——右缘固定窗）。
+const DESKTOP_CLOCK_W: i32 = 160;
+/// 状态行区高（像素——屏底缘）。
+const DESKTOP_STATUS_H: i32 = 28;
+
+/// face 桌面上屏执行体（幂等——[`DESKTOP_FACE_ON`] 闸）：fb 链补装
+///（census 域 t66 单车道失败时 VMware 二车道机会）→ stage 成面/全幅
+/// 背景重涂 → face 元素 + 时钟 → 全屏损伤 + 合成首拍。fastboot 域
+/// 先绘（BOOTPROF-FB 计时窗内）则 census 入场口径跳过。无显示设备
+/// 整体退场（文本控制台驻留——BEAT ticks 恒 0 = 无画面域自证）。
+fn desktop_face_bringup() {
+    if DESKTOP_FACE_ON.load(Ordering::Acquire) {
+        return;
+    }
+    // fb 链补装（fastboot 域已装即秒过；census 域 t66 已装即秒过）。
+    if !crate::fb::fb_online() {
+        let _ = vmm::global_frames().and_then(fb::bring_up_chain);
+    }
+    if !crate::fb::fb_online() {
+        return; // 无显示设备——face 退场（fail-visible 域）
+    }
+    if crate::fb::stage_online() {
+        // stage 在账（census 域 t77 装填）——全幅背景重涂（face 全屏
+        // 语义；t 系断言均已消费完毕——census 收口后才入本口）。
+        let w = crate::fb::WIDTH as i32;
+        let h = crate::fb::HEIGHT as i32;
+        for y in 0..h {
+            for x in 0..w {
+                crate::fb::stage_px_write(x, y, DESKTOP_BG);
+            }
+        }
+    } else {
+        // stage 未装填（fastboot 域）——背景色一次成面（零清洁双谱优化）。
+        if crate::fb::stage_init_fill(DESKTOP_BG).is_none() {
+            return; // 帧耗尽——face 退场（fail-visible 域）
+        }
+    }
+    desktop_face_paint_elements();
+    desktop_face_clock();
+    crate::fb::fb_damage_mark_kernel(0, 0, crate::fb::WIDTH, crate::fb::HEIGHT);
+    crate::fb::fb_compose_tick();
+    DESKTOP_FACE_ON.store(true, Ordering::Release);
+}
+
+/// face 元素绘制（顶栏 + 品名/版本 + 欢迎横幅 + 副行 + 状态行）。
+fn desktop_face_paint_elements() {
+    let w = crate::fb::WIDTH as i32;
+    let h = crate::fb::HEIGHT as i32;
+    // 顶栏底色。
+    for y in 0..DESKTOP_BAR_H {
+        for x in 0..w {
+            crate::fb::stage_px_write(x, y, DESKTOP_BAR);
+        }
+    }
+    // 顶栏左：品名 + 版本（时钟区右侧由 desktop_face_clock 每拍重绘）。
+    let mut title = [0u8; 48];
+    title[..9].copy_from_slice(b"LUMINA OS");
+    let mut n = 9usize;
+    let ver = env!("CARGO_PKG_VERSION").as_bytes();
+    title[n] = b' ';
+    n += 1;
+    title[n..n + ver.len()].copy_from_slice(ver);
+    n += ver.len();
+    crate::fb::stage_text(16, 6, &title[..n], DESKTOP_BAR_FG, DESKTOP_BAR);
+    // 欢迎横幅（3× 放大）+ 副行。
+    let banner_y = h / 2 - 96;
+    crate::fb::stage_text_scaled(64, banner_y, b"LUMINA OS", DESKTOP_BAR_FG, DESKTOP_BG, 3);
+    crate::fb::stage_text(
+        64,
+        banner_y + 16 * 3 + 12,
+        b"Fast Desktop - fb compose lane - beat 500ms",
+        DESKTOP_SUB_FG,
+        DESKTOP_BG,
+    );
+    // 底部状态行（服务谱后置刷新——desktop_face_refresh_status）。
+    let mut status = [0u8; 48];
+    status[..16].copy_from_slice(b"desktop:resident");
+    let n = 16;
+    crate::fb::stage_text(
+        16,
+        h - DESKTOP_STATUS_H + 6,
+        &status[..n],
+        DESKTOP_STATUS_FG,
+        DESKTOP_BG,
+    );
+}
+
+/// face 时钟刷新（BEAT 每拍——「up Ns」顶栏右缘 + 损伤入账；下一拍
+/// compose 消费 → BEAT 行 ticks 单调递增 = GUI 活体自证）。
+fn desktop_face_clock() {
+    if !DESKTOP_FACE_ON.load(Ordering::Acquire) {
+        return;
+    }
+    let secs = ostd::time::now_ms() / 1000;
+    let mut b = [0u8; 20];
+    b[..3].copy_from_slice(b"up ");
+    let mut n = 3;
+    n += put_dec(&mut b[n..], secs);
+    b[n] = b's';
+    n += 1;
+    // 右对齐（时钟区右缘 = WIDTH - PAD——字符串只增宽，bg 整格承载
+    // 无残影；损伤区固定右缘窗覆盖全域）。
+    let x = crate::fb::WIDTH as i32 - DESKTOP_CLOCK_PAD - n as i32 * 8;
+    crate::fb::stage_text(x, 6, &b[..n], DESKTOP_BAR_FG, DESKTOP_BAR);
+    crate::fb::fb_damage_mark_kernel(
+        crate::fb::WIDTH as i32 - DESKTOP_CLOCK_PAD - DESKTOP_CLOCK_W,
+        0,
+        DESKTOP_CLOCK_W as u32,
+        DESKTOP_BAR_H as u32,
+    );
+}
+
+/// face 状态行刷新（fastboot 延后服务谱收尾——wayland 合成器状态上屏）。
+fn desktop_face_refresh_status() {
+    if !DESKTOP_FACE_ON.load(Ordering::Acquire) {
+        return;
+    }
+    let way = if crate::waycomp::WLCOMP_BOUND.load(Ordering::Acquire) {
+        "up"
+    } else {
+        "down"
+    };
+    let ap = smp::online_ap_id();
+    let mut status = [0u8; 64];
+    let mut n = 0;
+    let put = |s: &str, status: &mut [u8; 64], n: &mut usize| {
+        let b = s.as_bytes();
+        status[*n..*n + b.len()].copy_from_slice(b);
+        *n += b.len();
+    };
+    put("wayland:", &mut status, &mut n);
+    put(way, &mut status, &mut n);
+    put("  ap:", &mut status, &mut n);
+    n += put_dec(&mut status[n..], u64::from(ap));
+    crate::fb::stage_text(
+        16,
+        crate::fb::HEIGHT as i32 - DESKTOP_STATUS_H + 6,
+        &status[..n],
+        DESKTOP_STATUS_FG,
+        DESKTOP_BG,
+    );
+    crate::fb::fb_damage_mark_kernel(
+        0,
+        crate::fb::HEIGHT as i32 - DESKTOP_STATUS_H,
+        crate::fb::WIDTH,
+        DESKTOP_STATUS_H as u32,
+    );
+}
+
+/// 十进制 u64 → ASCII（无分配缓冲版；返回写入字节数）。
+fn put_dec(buf: &mut [u8], mut v: u64) -> usize {
+    if v == 0 {
+        buf[0] = b'0';
+        return 1;
+    }
+    let mut tmp = [0u8; 20];
+    let mut t = 0;
+    while v > 0 {
+        tmp[t] = b'0' + (v % 10) as u8;
+        v /= 10;
+        t += 1;
+    }
+    for k in 0..t {
+        buf[k] = tmp[t - 1 - k];
+    }
+    t
+}
+
+/// M68 桌面入场单事实源（census 全绿域 + 降级域同体）：桌面 face 上屏
+///（M69——入场即真画面）→ 性能参数面（BOOTPERF）+ 运行参数面
+///（RUNTIME）双行自报 → 常驻心跳环。`degraded` = 自检非全绿入场
+///（失败项已由调用面逐件显形——桌面可用性与自检纪律分账，fail-visible
+/// 不放行桌面也不静默吞败）。
 fn desktop_boot_enter(
     log: &mut DualLog,
     mem_upper_kib: u32,
     frames_total: u64,
     degraded: bool,
 ) -> ! {
+    // M69 桌面 face：入场即画面（fastboot 域已绘则幂等跳过）。
+    desktop_face_bringup();
     let _ = writeln!(log, "LUMINA-DESKTOP-ON mode=resident degraded={degraded}");
     let boot_ms = ostd::time::now_ms();
     let (kl_emit, kl_supp, kl_wrap) = crate::klog::stats();
@@ -14850,8 +15092,12 @@ fn desktop_boot_enter(
 /// 每拍 fb_compose_tick 损伤仲裁随行（静息零写）+ LUMINA-DESKTOP-BEAT
 /// 心跳行串口取证（500ms 拍距；宿主 boot-test 到时强杀——BEAT 单调/
 /// 连续/零故障判定）。裸机同谱：常驻环永续，GUI 活体不退场。
+/// M69 增量：face 时钟每拍刷新（损伤 + 合成——BEAT ticks 递增 = GUI
+/// 活体自证）+ fastboot 延后服务谱逐拍步进（桌面先见——服务后置）。
 fn desktop_resident_loop(log: &mut DualLog) -> ! {
     let mut beat: u64 = 0;
+    let mut defer_step: u8 = 0;
+    let fastboot = FASTBOOT_BOOT.load(Ordering::Acquire) == 1;
     loop {
         let _ = crate::fb::fb_compose_tick();
         beat += 1;
@@ -14866,7 +15112,89 @@ fn desktop_resident_loop(log: &mut DualLog) -> ! {
         while ostd::time::now_ms() < dl {
             core::hint::spin_loop();
         }
+        // face 时钟刷新（下一拍 compose 消费——ticks 单调递增）。
+        desktop_face_clock();
+        // fastboot 延后服务谱（每拍一步——BEAT 流不断流）。
+        if fastboot {
+            desktop_fastboot_deferred_step(log, &mut defer_step);
+        }
     }
+}
+
+/// M69 fastboot 延后服务谱（常驻环逐拍步进——桌面先见，服务后置）。
+/// 步序与 M68 fastboot 原谱同序：媒体暂存 → weave 自举 → vfs + busybox
+/// 探针 → svc/ipc → boot_face_services（waycomp/pmwin/aux/wheel 全谱）
+/// → face 状态刷新。全部 fail-visible（证据行原谱语义）；任何一步
+/// 失败不阻断桌面（BEAT 流持续——降级语义同 census 域）。
+fn desktop_fastboot_deferred_step(log: &mut DualLog, step: &mut u8) {
+    match *step {
+        0 => {
+            stage_boot_media(
+                log,
+                FASTBOOT_MB2.load(Ordering::Acquire),
+                FASTBOOT_INFO.load(Ordering::Acquire) as u32,
+            );
+        }
+        1 => {
+            let wb = weave::boot::bootstrap();
+            let _ = writeln!(
+                log,
+                "LUMINA-WEAVE-BOOT gen={} replay={}/{} residue={} store={} objs={} bytes={} root={} ok={}",
+                wb.gen,
+                wb.replay_pass,
+                wb.replay_total,
+                wb.residue_clean,
+                wb.store_ok,
+                wb.store_objects,
+                wb.store_bytes,
+                wb.root_ok,
+                wb.ok()
+            );
+            if !wb.ok() {
+                let _ = writeln!(
+                    log,
+                    "weave boot load failed (fastboot deferred——fail-visible 降级，桌面驻留保持): replay={}/{} residue={} store={} root={}",
+                    wb.replay_pass, wb.replay_total, wb.residue_clean, wb.store_ok, wb.root_ok
+                );
+            }
+        }
+        2 => {
+            vfs::init();
+            match vfs::read_image("/bin/busybox") {
+                Some(b) => {
+                    let _ = writeln!(
+                        log,
+                        "vfs: root ramfs mounted, /bin/busybox reachable ({} bytes)",
+                        b.len()
+                    );
+                }
+                None => {
+                    let _ = writeln!(log, "vfs: /bin/busybox probe MISS (介质缺位或播种失败)");
+                }
+            }
+        }
+        3 => {
+            let svc_n = svc::init();
+            let _ = writeln!(
+                log,
+                "LUMINA-SVC-INIT n={svc_n} (fastboot 延后域——SVC_PRESET_COUNT=6 同闸)"
+            );
+            ipc::init();
+        }
+        4 => {
+            boot_face_services(log);
+        }
+        5 => {
+            desktop_face_refresh_status();
+            let _ = writeln!(
+                log,
+                "LUMINA-FASTBOOT-SERVICES-UP ms={} (延后服务谱收口——wayland/aux/wheel 全谱入场)",
+                ostd::time::now_ms()
+            );
+        }
+        _ => {}
+    }
+    *step = (*step).saturating_add(1);
 }
 
 /// 用户任务占位入口（真实进入经 trampoline_user → 桥函数）。
