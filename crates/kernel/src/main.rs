@@ -3590,7 +3590,14 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
             let _ = writeln!(
                 log,
                 "fb: bar={:#x} id={:#06x} src={} {}x{} stride={} rb1={:#010x} rb2={:#010x}",
-                s.base, id, src.name(), s.w, s.h, s.stride, rb1, rb2
+                s.base,
+                id,
+                src.name(),
+                s.w,
+                s.h,
+                s.stride,
+                rb1,
+                rb2
             );
             rb1 == 0x00FF_00AA && rb2 == 0x0000_11FF
         }
@@ -14759,7 +14766,16 @@ fn stage_boot_media(log: &mut DualLog, mb2: bool, info: u32) {
 /// waycomp 常驻合成器 + pmwin 物理机专属窗 boot 闸 + waycomp ring3
 /// 换防（wayland-1）+ aux r3 驱动进程 + boot wheel/explorer 接线。
 /// 行为面零变化（原位调用同体——行为纪律：本函数只搬不改）。
+/// M69 A/B 拆段：census 域连调同体零变化；fastboot 延后谱分两拍
+/// 步进（A = 环 + waycomp + pmwin；B = WC_ELF 换防 + aux/wheel——
+/// BEAT 节流窗优先，bind 吸收窗预算分账）。
 fn boot_face_services(log: &mut DualLog) {
+    boot_face_services_a(log);
+    boot_face_services_b(log, 480);
+}
+
+/// A 段：SVC_FB 服务环 + waycomp 内核合成器 + pmwin boot 闸。
+fn boot_face_services_a(log: &mut DualLog) {
     // M42-FBSVC2（笔②）fb 服务环铸造 + SVC_FB 通道挂接（阶段一常驻面
     // 「服务环/IPC 通道」——M34-D1「请求/应答通道对随服务化批次铸造」
     // 挂账域兑现）：泄漏 req/resp 单向环对 + svc 注册项 (0,0) 占位改写。
@@ -14805,7 +14821,13 @@ fn boot_face_services(log: &mut DualLog) {
         "LUMINA-PMWIN-BOOT verdict={} windows={pmwin_n} (物理机专属窗六项 boot 闸——真机窗成像/锚窗全缺专属语义；像素级渲染接线 t223 自检面在环——M65-PXWIN 笔150)",
         pmwin::verdict_name(pmwin::gate_verdict())
     );
+}
 
+/// B 段：waycomp ring3 换防（WAYCOMP_SVC_ELF）+ aux r3 驱动进程 +
+/// boot wheel/explorer 接线。bind 吸收窗参数化：census 域 480 拍
+/// 原谱；fastboot 延后域 240 拍快收口（BEAT 节流窗优先——注册
+/// 失败 fail-visible 同谱，窗口预算分账）。
+fn boot_face_services_b(log: &mut DualLog, bind_budget_ticks: u64) {
     // M42-WAYCOMP10（笔⑩）boot 面切换（kmain spawn 换防）：WAYCOMP_SVC_ELF
     // boot 常驻（ring3 合成器守备面 boot 化——M42-WAYCOMP11 起 boot
     // 换防点承接重启面：boot_service_spawn = spawn_elf_seed_resident
@@ -14819,7 +14841,7 @@ fn boot_face_services(log: &mut DualLog) {
     // ——ready 按级扫描首级拾取）。
     let wcelf_pid = procs::boot_service_spawn("waycomp-svc-elf", &user::WAYCOMP_SVC_ELF, 0);
     procs::set_waycomp_svc_boot_pid(wcelf_pid);
-    let dlw2 = ostd::time::now() + 480; // ELF 装载 + bind 时延吸收窗（t110 connect 重试窗同谱）
+    let dlw2 = ostd::time::now() + bind_budget_ticks; // ELF 装载 + bind 时延吸收窗（t110 connect 重试窗同谱）
     while !unixsock::listener_name_registered(user::WC_SVC_SOCK_NAME) && ostd::time::now() < dlw2 {
         core::hint::spin_loop();
     }
@@ -15182,9 +15204,14 @@ fn desktop_fastboot_deferred_step(log: &mut DualLog, step: &mut u8) {
             ipc::init();
         }
         4 => {
-            boot_face_services(log);
+            boot_face_services_a(log);
         }
         5 => {
+            // B 段 bind 吸收窗 240 拍快收口（BEAT 节流窗优先——census
+            // 域 480 拍原谱由 boot_face_services 包装器承载）。
+            boot_face_services_b(log, 240);
+        }
+        6 => {
             desktop_face_refresh_status();
             let _ = writeln!(
                 log,

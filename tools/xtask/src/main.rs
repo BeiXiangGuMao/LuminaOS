@@ -912,6 +912,10 @@ fn smoke_inner_ex(iso_boot: Option<&str>, fw: Option<&BootDomain>) -> bool {
     let iso_t0 = Instant::now();
     let mut bootperf_ms: Option<u128> = None;
     let mut beats = 0usize;
+    // M69 引导菜单键选旗（ISO 缺省翻案 Fast Desktop 后，boot-test 需要
+    // 主动选全谱自检入口：BIOS 域 boot: 提示符键入 lumina\r；EFI 域
+    // GRUB 菜单下移+回车选第二项——串口 stdin 车道，单次注入）。
+    let mut menu_sent = false;
 
     loop {
         match stdout.read(&mut buf) {
@@ -943,6 +947,33 @@ fn smoke_inner_ex(iso_boot: Option<&str>, fw: Option<&BootDomain>) -> bool {
             qmp_inject_c2 = true;
             eprintln!("[S8-smoke] QMP 注入臂 C2 出发：T211-ARM2 显形 → usb-mouse 左键释放");
             spawn_qmp_injector_c2();
+        }
+        // M69 引导菜单键选（ISO 缺省 Fast Desktop 翻案——boot-test 主动
+        // 选全谱自检入口；S8 批跑域零消费零扰动）。
+        if iso_mode && !menu_sent {
+            match fw {
+                Some(BootDomain::Efi { .. }) => {
+                    // GRUB 菜单渲染到串口（terminal_output serial）——
+                    // 显形即下移+回车选第二项（Full Self-Test）。
+                    if find(all.as_slice(), b"Fast Desktop").is_some() {
+                        menu_sent = true;
+                        eprintln!("[iso] GRUB 菜单显形 → 串口下移+回车选 Full Self-Test 入口（M69 缺省翻案域）");
+                        let _ = stdin.write_all(b"\x1b[B\r");
+                        let _ = stdin.flush();
+                    }
+                }
+                _ => {
+                    // ISOLINUX boot: 提示符（boot.msg 文本显形即含）——
+                    // 键入 lumina 全谱标签（type-ahead：首字节即取消 1s
+                    // 菜单窗 TIMEOUT）。
+                    if find(all.as_slice(), b"boot:").is_some() {
+                        menu_sent = true;
+                        eprintln!("[iso] boot: 提示符显形 → 串口键入 lumina 全谱自检入口（M69 缺省翻案域）");
+                        let _ = stdin.write_all(b"lumina\r");
+                        let _ = stdin.flush();
+                    }
+                }
+            }
         }
         // M67 ISO 引导实测域判据：BOOTPERF（桌面常驻域抵达）+ BEAT×2
         // （GUI 活体心跳）即收——看门狗收旗 + 杀 QEMU + 跳出（desktop
@@ -4104,43 +4135,46 @@ fn run_iso(boot_test: bool) -> bool {
         }
     };
     // BIOS 配置（ISOLINUX）：desktop 旗标随行（M67 桌面常驻域——mboot.c32
-    // 首段 = 内核 cmdline；S8/回归域零 cmdline 零扰动）。M68 双入口引导菜单：
-    // 缺省 lumina（全谱自检 + 桌面）+ fastboot 直入桌面入口（boot: 提示符
-    // 键入 fastboot——PROMPT 1 + TIMEOUT 50 缺省 5s 自动走全谱；DISPLAY
-    // boot.msg 双入口说明）。
+    // 首段 = 内核 cmdline；S8/回归域零 cmdline 零扰动）。M69 启动速度产品
+    // 域翻案：**缺省 = fastboot（Fast Desktop）+ TIMEOUT 10（1s）**——
+    // 承用户令「启动加速到 1s 以内」：菜单等待 1s + 内核 desktop-first
+    // 谱 ~0.4s = 总抵达 ~1.5s；全谱自检入口降为可选标签（boot: 提示符
+    // 键入 lumina；boot-test harness 串口自动键选同谱）。boot.msg 双入
+    // 口说明随行翻案。
     if !cfg_write(
         &format!("{isl_dir}/isolinux.cfg"),
-        "SERIAL 0 115200\nDEFAULT lumina\nPROMPT 1\nTIMEOUT 50\nDISPLAY boot.msg\nLABEL lumina\n  KERNEL mboot.c32\n  APPEND /boot/lumina-kernel.bin desktop --- /boot/busybox --- /boot/busybox-dynamic --- /boot/ld-musl-x86_64.so.1 --- /boot/DejaVuSansMono.ttf\nLABEL fastboot\n  KERNEL mboot.c32\n  APPEND /boot/lumina-kernel.bin desktop fastboot --- /boot/busybox --- /boot/busybox-dynamic --- /boot/ld-musl-x86_64.so.1 --- /boot/DejaVuSansMono.ttf\n",
+        "SERIAL 0 115200\nDEFAULT fastboot\nPROMPT 1\nTIMEOUT 10\nDISPLAY boot.msg\nLABEL fastboot\n  KERNEL mboot.c32\n  APPEND /boot/lumina-kernel.bin desktop fastboot --- /boot/busybox --- /boot/busybox-dynamic --- /boot/ld-musl-x86_64.so.1 --- /boot/DejaVuSansMono.ttf\nLABEL lumina\n  KERNEL mboot.c32\n  APPEND /boot/lumina-kernel.bin desktop --- /boot/busybox --- /boot/busybox-dynamic --- /boot/ld-musl-x86_64.so.1 --- /boot/DejaVuSansMono.ttf\n",
     ) {
         return false;
     }
-    // boot.msg：ISOLINUX 双入口说明（boot: 提示符面——缺省自动走 lumina）。
+    // boot.msg：ISOLINUX 双入口说明（缺省自动走 Fast Desktop——1s 菜单窗）。
     if !cfg_write(
         &format!("{isl_dir}/boot.msg"),
-        "\n\n  Lumina OS\n  =========\n\n  Press ENTER or wait 5s : full boot (223-item self-test, then desktop)\n  Type fastboot + ENTER : fast desktop (skip self-test)\n\n  boot: \n",
+        "\n\n  Lumina OS\n  =========\n\n  Press ENTER or wait 1s : Fast Desktop (skip self-test, desktop in ~1s)\n  Type lumina + ENTER   : full boot (223-item self-test, then desktop)\n\n  boot: \n",
     ) {
         return false;
     }
     // UEFI 配置（GRUB EFI）：memdisk 内嵌 cfg + ISO fs 副本双落位
     // （desktop 旗标随行——search 定根 ISO9660 后 multiboot 装载）。
-    // M68 双入口引导菜单：缺省「Lumina OS」（全谱自检 + 桌面）+
-    // 「Lumina OS (Fast Desktop)」直入桌面入口（timeout 3s 自动走缺省）。
+    // M69 启动速度产品域翻案：**缺省「Lumina OS (Fast Desktop)」**
+    //（菜单首项 + default=0 + timeout=1——全谱自检降为第二项；boot-test
+    // harness 串口下移+回车选全谱入口）。
     let grub_cfg = "serial --unit=0 --speed=115200\n\
 terminal_input serial console\n\
 terminal_output serial console\n\
-set timeout=3\n\
+set timeout=1\n\
 set default=0\n\
-menuentry \"Lumina OS (Full Self-Test)\" {\n  \
+menuentry \"Lumina OS (Fast Desktop)\" {\n  \
 search --no-floppy --set=root --file /boot/lumina-kernel.bin\n  \
-multiboot2 /boot/lumina-kernel desktop\n  \
+multiboot2 /boot/lumina-kernel desktop fastboot\n  \
 module2 /boot/busybox\n  \
 module2 /boot/busybox-dynamic\n  \
 module2 /boot/ld-musl-x86_64.so.1\n  \
 module2 /boot/DejaVuSansMono.ttf\n\
 }\n\
-menuentry \"Lumina OS (Fast Desktop)\" {\n  \
+menuentry \"Lumina OS (Full Self-Test)\" {\n  \
 search --no-floppy --set=root --file /boot/lumina-kernel.bin\n  \
-multiboot2 /boot/lumina-kernel desktop fastboot\n  \
+multiboot2 /boot/lumina-kernel desktop\n  \
 module2 /boot/busybox\n  \
 module2 /boot/busybox-dynamic\n  \
 module2 /boot/ld-musl-x86_64.so.1\n  \

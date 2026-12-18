@@ -123,21 +123,34 @@ UEFI 引导器 = GRUB EFI `multiboot2`（`EFI/BOOT/BOOTX64.EFI` memdisk cfg
 （GUI 活体心跳）；性能/运行参数落 `logs/iso-bootperf-{bios,efi}.log`，
 串口全文落 `logs/iso-boottest-{bios,efi}.log`。
 
-### M68 双入口引导菜单（v0.53.0 起）
+### M69 双入口引导菜单（v0.54.0 起——缺省翻案 Fast Desktop）
 
-ISO 引导菜单提供两个入口（BIOS `boot:` 提示符 / UEFI GRUB 菜单，缺省
-自动走全谱）：
+ISO 引导菜单提供两个入口（BIOS `boot:` 提示符 / UEFI GRUB 菜单，**缺省
+自动走 Fast Desktop**——菜单等待 1s）：
 
-- **缺省入口（Full Self-Test）**：全谱 223 件自检 + 桌面常驻域（发布判据
-  域——BIOS 缺省 5s 自动引导 / UEFI 缺省 3s 自动引导）；自检非全绿时
-  桌面仍入场（`degraded=true` 标注 + 逐件 `[FAIL]` 行 fail-visible 原貌）。
-- **Fast Desktop 入口**（BIOS 键入 `fastboot` 回车 / UEFI 菜单选择）：
-  跳过自检套件，boot-face 最小集直入桌面——实测桌面抵达 ~5s（全谱域
-  ~136s，QEMU TCG 口径）。
+- **缺省入口（Fast Desktop）**：跳过自检套件，desktop-first 最小集
+  （中断/定时器/任务/抢占 + vmm + fb 双车道链 + stage 成面 + 桌面
+  face 上屏）直入桌面——**内核侧实测 ~360ms 桌面可见**（QEMU TCG 口
+  径；菜单 1s + 内核 ~0.4s ≈ 总抵达 ~1.5s）。服务谱（VFS/织网/SVC/
+  IPC/waycomp/aux/wheel）延后至桌面常驻环逐拍步进（~6.3s 收口），
+  BEAT 心跳流不断流。
+- **全谱自检入口**（BIOS 键入 `lumina` 回车 / UEFI 菜单第二项）：
+  全谱 223 件自检 + 桌面常驻域（发布判据域）；自检非全绿时桌面仍
+  入场（`degraded=true` 标注 + 逐件 `[FAIL]` 行 fail-visible 原貌）。
 
-单核与多核均支持：**单核域推荐 Fast Desktop 入口**（实测 ~5s 桌面抵达、
-零自检依赖——主路径）；全谱自检域在单核下存在既录 sched 锁同核重入族
-死锁挂账（M67 t112 谱同族——独立诊断批次裁决中），双核域全谱绿轮维持。
+单核与多核均支持：**Fast Desktop 缺省入口即单核推荐主路径**（~360ms
+桌面抵达、零自检依赖）；全谱自检域在单核下存在既录 SMP 族 fail-visible
+败项 + sched 锁同核重入族死锁挂账（M67 t112 谱同族——独立诊断批次裁
+决中），双核域全谱绿轮维持。
+
+### M69 显示双车道（v0.54.0 起——VMware 显示修复）
+
+内核 fb bring-up 链化：stdvga dispi（QEMU 参考环境首车道——行为与
+M23-B 逐位同谱）→ **VMware SVGA II 二车道**（PCI 15ad:0405 + BAR0
+I/O 端口对 + BAR1 VRAM——直写帧缓冲模式，QEMU `-vga vmware` 设备模
+型逐像素实测 PASS）。VMware/VMware 域从「fb 探测恒失败 → 桌面无屏
+可画」翻案为 1920×1080×32 双车道可达；桌面 face（顶栏/欢迎横幅/
+时钟/状态行）入场即真画面，BEAT 行 `ticks` 每拍递增 = GUI 活体自证。
 
 ISO 工具链 = xorriso 单一构建器（完整性闸 fail-visible——ISOLINUX 件闸 +
 EFI 模块闸 + mtools 闸，零静默回退）。系统 PATH 与 `LUMINA_ISO_CLOSURE`

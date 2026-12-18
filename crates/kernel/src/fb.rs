@@ -255,8 +255,11 @@ fn svga_read(io_base: u16, index: u32) -> u32 {
 }
 
 /// 探测 VMware SVGA II：PCI 总线 0 逐设备扫描 15ad:0405（QEMU
-/// `-vga vmware` 与 VMware Workstation 同谱）。fail-closed：标识不符 /
-/// BAR 形状不符（BAR0 非 32 位内存 BAR / BAR1 非 I/O BAR）返回 None。
+/// `-vga vmware` 与 VMware Workstation 同谱）。BAR 谱系（SVGA II 规范
+/// 布局，QEMU 实测对账）：BAR0 = I/O 端口域（16 B——SVGA 索引/数据
+/// 端口对）；BAR1 = 32 位可预取内存（VRAM）；BAR2 = FIFO（本驱动零
+/// 消费——直写帧缓冲域）。fail-closed：标识不符 / BAR 形状不符返回
+/// None。BAR0 未指派时回退传统基址 0x4560（实机域兼容面）。
 pub fn probe_vmware() -> Option<VmwareProbe> {
     for dev in 0..32u8 {
         let id = pci_read_dword(0, dev, 0, 0x00);
@@ -268,22 +271,25 @@ pub fn probe_vmware() -> Option<VmwareProbe> {
         }
         let bar0 = pci_read_dword(0, dev, 0, 0x10);
         let bar1 = pci_read_dword(0, dev, 0, 0x14);
-        // BAR0 = 32 位内存 BAR（bit0=0 I/O、bit2=0 32 位；bit1 预取位合法）。
-        if bar0 & 0x1 != 0 || bar0 & 0x4 != 0 {
+        // BAR0 = I/O BAR（bit0=1——SVGA 索引/数据端口域）；零值回退
+        // 传统基址 0x4560。
+        let io_base = if bar0 & 0x1 == 1 {
+            (bar0 & 0xFFFF_FFFC) as u16
+        } else if bar0 == 0 {
+            0x4560
+        } else {
+            return None;
+        };
+        // BAR1 = 32 位内存 BAR（bit0=0 I/O、bit2=0 32 位；bit1 预取位
+        // 合法）= VRAM 帧缓冲。
+        if bar1 & 0x5 != 0 {
             return None;
         }
-        // BAR1 = I/O BAR（bit0=1）。
-        if bar1 & 0x1 != 1 {
+        let vram_base = u64::from(bar1 & 0xFFFF_FFF0);
+        if vram_base == 0 {
             return None;
         }
-        let base0 = u64::from(bar0 & 0xFFFF_FFF0);
-        if base0 == 0 {
-            return None;
-        }
-        return Some(VmwareProbe {
-            vram_base: base0,
-            io_base: (bar1 & 0xFFFF_FFFC) as u16,
-        });
+        return Some(VmwareProbe { vram_base, io_base });
     }
     None
 }
