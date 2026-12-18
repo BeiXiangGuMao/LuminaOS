@@ -43,6 +43,29 @@ pub const WIDTH: u32 = 1920;
 /// 首帧分辨率：高（像素）。
 pub const HEIGHT: u32 = 1080;
 
+/// 运行时屏宽读面（M69b 屏幕自适应——bring_up 登记后的几何单一
+/// 事实源；未上电域回退 [`WIDTH`] 默认值）。face/waycomp/pmwin 消费
+/// 域统一经本口取值：QEMU 参考域恒等默认（dispi 车道定谱），
+/// VMware SVGA 域按固件模式自适应（见 [`bring_up_vmware`]）。
+pub fn width() -> u32 {
+    let v = FB_W.load(Ordering::Acquire);
+    if v == 0 {
+        WIDTH
+    } else {
+        v
+    }
+}
+
+/// 运行时屏高读面（M69b——同 [`width`] 谱）。
+pub fn height() -> u32 {
+    let v = FB_H.load(Ordering::Acquire);
+    if v == 0 {
+        HEIGHT
+    } else {
+        v
+    }
+}
+
 /// dispi 寄存器索引与使能位（bochs VBE DISPI 规范域）。
 mod dispi {
     /// 实现版本号寄存器。
@@ -294,11 +317,65 @@ pub fn probe_vmware() -> Option<VmwareProbe> {
     None
 }
 
-/// VMware SVGA II 上电序列：ID 握手 → 能力闸（VRAM ≥ 1080p 帧预算 +
-/// 设备最大几何覆盖目标分辨率）→ 停 → 几何四件 + 掩码三件 → FB_START
-/// 写读回 → 起 → 配置完成 → 设定回读对账（fail-closed：任一步不符即
-/// 拒收——文本态维持可辨）。成功返回（帧缓冲句柄，SVGA 版本 2）并登记
-/// [`FB_BASE`] 服务句柄（dispi 车道同款登记面）。
+/// 自适应固件模式地板：宽/高下限（BIOS 临态拒收域）。
+const FW_MIN_W: u32 = 800;
+/// 自适应固件模式地板：高下限（文本域 720×400 / logo 域 640×480 拒收）。
+const FW_MIN_H: u32 = 600;
+
+/// VMware SVGA II 单段模式设定（停 → 几何 → 掩码 → FB 基址 → 起 →
+/// 配置完成）。几何参数化（自适应目标几何消费）。
+fn vmware_setmode(p: &VmwareProbe, w: u32, h: u32) {
+    svga_write(p.io_base, svga::ENABLE, 0);
+    svga_write(p.io_base, svga::WIDTH, w);
+    svga_write(p.io_base, svga::HEIGHT, h);
+    svga_write(p.io_base, svga::BITS_PER_PIXEL, 32);
+    svga_write(p.io_base, svga::DEPTH, 24);
+    svga_write(p.io_base, svga::RED_MASK, 0x00FF_0000);
+    svga_write(p.io_base, svga::GREEN_MASK, 0x0000_FF00);
+    svga_write(p.io_base, svga::BLUE_MASK, 0x0000_00FF);
+    svga_write(p.io_base, svga::BYTES_PER_LINE, w * 4);
+    // FB_START：写入 BAR0 基址（旧接口兼容），读回值承载设备侧解析的
+    // 帧缓冲物理基址（读零回退 BAR0——防御面，[`fb_phys_vmware`] 消费）。
+    svga_write(p.io_base, svga::FB_START, p.vram_base as u32);
+    let _ = svga_read(p.io_base, svga::FB_START);
+    svga_write(p.io_base, svga::ENABLE, svga::ENABLED);
+    svga_write(p.io_base, svga::CONFIG_DONE, 1);
+}
+
+/// SVGA FB 物理基址解析（FB_START 读回值承载设备侧解析基址——读零
+/// 回退 BAR0/VRAM 基址防御面）。
+fn fb_phys_vmware(p: &VmwareProbe) -> u64 {
+    let fb_read = svga_read(p.io_base, svga::FB_START);
+    if fb_read == 0 {
+        p.vram_base
+    } else {
+        u64::from(fb_read)
+    }
+}
+
+/// VMware SVGA II 上电序列：ID 握手 → 能力闸（VRAM ≥ 8 MiB 映射窗预算 +
+/// 设备最大几何覆盖目标分辨率）→ **固件模式读取（M69b 屏幕自适应）**
+/// → 停 → 几何四件 + 掩码三件 → FB_START 写读回 → 起 → 配置完成 →
+/// 设定回读对账（fail-closed：任一步不符即拒收——文本态维持可辨）。
+/// 成功返回（帧缓冲句柄，SVGA 版本 2）并登记 [`FB_BASE`] 服务句柄
+///（dispi 车道同款登记面）。
+///
+/// **几何自适应梯（M69b）**：固件当前模式优先——VMware 域固件在
+/// 引导前已设的当前几何 = VM 显示尺寸代理（UEFI GOP 域 = 固件为
+/// 控制台选定的真实显示几何；读 SVGA_REG_WIDTH/HEIGHT，位于任何
+/// 几何写之前）。有效判据：≥ 800×600（地板拒收 BIOS 临态——文本域
+/// 720×400 / logo 域 640×480 非真实尺寸信号；QEMU BIOS 域实测
+/// fw=640×480/720×400 两谱均拒）+ ≤ 设备最大几何 + 帧预算 ≤
+/// [`LFB_BYTES`]（stage 8 MiB 后备同谱闸）。缺席/越界回退默认 1080p。
+///
+/// **QEMU 域谱系（实测）**：BIOS 域（SeaBIOS）固件模式读 640×480
+///（logo VBE 态）/720×400（文本态）——两谱均被地板拒收 → 恒回退
+/// 1080p（QEMU 证据域与 M69 逐位同谱零扰动）；UEFI 域（OVMF GOP
+/// ≥ 800×600）fw 命中 → 自适应几何采纳。**QEMU vmsvga 表面重建怪
+/// 疕实录**：vmsvga_check_size 仅在新几何与当前控制台表面【不同】时
+/// 才以 vram_ptr 重建表面——fw 恰等于初态表面的唯一怪癖域
+///（640×480）恰被地板拒收，回退 1080p ≠ 初态表面 → 表面重建恒触发
+///（直写 VRAM 上屏链路在环；BIOS 残影黑屏谱型不可达）。
 pub fn bring_up_vmware(p: &VmwareProbe, frames: &FrameAllocator) -> Option<(Framebuffer, u16)> {
     // ID 握手：SVGA II 接口在场判（旧版 SVGA_ID_1/VGA 兼容域拒收——
     // 32bpp 直通几何仅 SVGA II 契约承载）。
@@ -309,47 +386,74 @@ pub fn bring_up_vmware(p: &VmwareProbe, frames: &FrameAllocator) -> Option<(Fram
     let vram = svga_read(p.io_base, svga::VRAM_SIZE);
     let max_w = svga_read(p.io_base, svga::MAX_WIDTH);
     let max_h = svga_read(p.io_base, svga::MAX_HEIGHT);
-    if u64::from(vram) < LFB_BYTES || max_w < WIDTH || max_h < HEIGHT {
+    if u64::from(vram) < LFB_BYTES {
         return None;
     }
-    // 序列：停 → 几何 → 掩码 → FB 基址 → 起 → 配置完成。
-    svga_write(p.io_base, svga::ENABLE, 0);
-    svga_write(p.io_base, svga::WIDTH, WIDTH);
-    svga_write(p.io_base, svga::HEIGHT, HEIGHT);
-    svga_write(p.io_base, svga::BITS_PER_PIXEL, 32);
-    svga_write(p.io_base, svga::DEPTH, 24);
-    svga_write(p.io_base, svga::RED_MASK, 0x00FF_0000);
-    svga_write(p.io_base, svga::GREEN_MASK, 0x0000_FF00);
-    svga_write(p.io_base, svga::BLUE_MASK, 0x0000_00FF);
-    svga_write(p.io_base, svga::BYTES_PER_LINE, WIDTH * 4);
-    // FB_START：写入 BAR0 基址（旧接口兼容），读回值承载设备侧解析的
-    // 帧缓冲物理基址（读零回退 BAR0——防御面）。
-    svga_write(p.io_base, svga::FB_START, p.vram_base as u32);
-    let fb_read = svga_read(p.io_base, svga::FB_START);
-    let fb_phys = if fb_read == 0 {
-        p.vram_base
-    } else {
-        u64::from(fb_read)
-    };
-    svga_write(p.io_base, svga::ENABLE, svga::ENABLED);
-    svga_write(p.io_base, svga::CONFIG_DONE, 1);
+    // M69b 固件模式读取（任何几何写之前——当前模式 = 固件所设几何）。
+    let fw_w = svga_read(p.io_base, svga::WIDTH);
+    let fw_h = svga_read(p.io_base, svga::HEIGHT);
+    let fw_ok = fw_w >= FW_MIN_W
+        && fw_h >= FW_MIN_H
+        && fw_w <= max_w
+        && fw_h <= max_h
+        && u64::from(fw_w) * u64::from(fw_h) * 4 <= LFB_BYTES;
+    let (w, h) = if fw_ok { (fw_w, fw_h) } else { (WIDTH, HEIGHT) };
+    if max_w < w || max_h < h {
+        return None;
+    }
+    // 证据行（M69b）：vram/max 能力面 + fw 固件模式 + tgt 最终采纳几何。
+    {
+        let mut buf = [0u8; 112];
+        let mut n = put(&mut buf, 0, b"LUMINA-FB-VMSVGA vram=");
+        n = put_udec(&mut buf, n, u64::from(vram));
+        n = put(&mut buf, n, b" max=");
+        n = put_udec(&mut buf, n, u64::from(max_w));
+        n = put(&mut buf, n, b"x");
+        n = put_udec(&mut buf, n, u64::from(max_h));
+        n = put(&mut buf, n, b" fw=");
+        n = put_udec(&mut buf, n, u64::from(fw_w));
+        n = put(&mut buf, n, b"x");
+        n = put_udec(&mut buf, n, u64::from(fw_h));
+        n = put(&mut buf, n, b" tgt=");
+        n = put_udec(&mut buf, n, u64::from(w));
+        n = put(&mut buf, n, b"x");
+        n = put_udec(&mut buf, n, u64::from(h));
+        n = put(&mut buf, n, b" src=");
+        n = put(
+            &mut buf,
+            n,
+            if fw_ok {
+                b"fw-native"
+            } else {
+                b"default-1080p"
+            },
+        );
+        crate::console::serial_log_bytes(&buf[..n]);
+    }
+    // 单段式 setmode（M69b：fw==初态表面的 QEMU 表面重建怪癖域已被
+    // 地板拒收——回退 1080p ≠ 初态表面，表面重建恒触发；真机 SVGA II
+    // 按编程几何扫描，无怪癖域）。
+    vmware_setmode(p, w, h);
+    let fb_phys = fb_phys_vmware(p);
     // 设定回读对账（fail-closed：设备未接受几何即拒收）。
-    if svga_read(p.io_base, svga::WIDTH) != WIDTH
-        || svga_read(p.io_base, svga::HEIGHT) != HEIGHT
+    if svga_read(p.io_base, svga::WIDTH) != w
+        || svga_read(p.io_base, svga::HEIGHT) != h
         || svga_read(p.io_base, svga::BITS_PER_PIXEL) != 32
     {
         return None;
     }
+    // LFB 映射窗恒为 LFB_BYTES（8 MiB——QEMU 域恒等不变；自适应小屏
+    // 域越可见区的用户态写落入 VRAM 余量无效应，零页故障面）。
     map_lfb(frames, fb_phys, LFB_BYTES).ok()?;
     FB_BASE.store(fb_phys, Ordering::Release);
-    FB_W.store(WIDTH, Ordering::Release);
-    FB_H.store(HEIGHT, Ordering::Release);
+    FB_W.store(w, Ordering::Release);
+    FB_H.store(h, Ordering::Release);
     Some((
         Framebuffer {
             base: fb_phys,
-            w: WIDTH,
-            h: HEIGHT,
-            stride: WIDTH * 4,
+            w,
+            h,
+            stride: w * 4,
         },
         0x0002, // SVGA 版本 2（证据域：与 dispi 0xB0Cx 谱系互斥可辨）
     ))
@@ -403,17 +507,20 @@ const CELL_W: i64 = 8;
 const CELL_H: i64 = 16;
 
 /// 单帧缓冲句柄重建（FB_* 服务句柄 → [`Framebuffer`]；bring_up 登记
-/// 后调用——stride = WIDTH*4 恒等式，[`bring_up`] 构造同源）。
+/// 后调用——stride = 运行时屏宽×4 恒等式，[`bring_up`]/[`bring_up_vmware`]
+/// 构造同源〔M69b 自适应几何——QEMU 域与旧常量恒等〕）。
 fn fb_handle() -> Option<Framebuffer> {
     let base = FB_BASE.load(Ordering::Acquire);
     if base == 0 {
         return None;
     }
+    let w = FB_W.load(Ordering::Acquire);
+    let h = FB_H.load(Ordering::Acquire);
     Some(Framebuffer {
         base,
-        w: FB_W.load(Ordering::Acquire),
-        h: FB_H.load(Ordering::Acquire),
-        stride: WIDTH * 4,
+        w,
+        h,
+        stride: w * 4,
     })
 }
 
@@ -590,11 +697,12 @@ pub fn fb_damage_mark_kernel(x: i32, y: i32, w: u32, h: u32) {
     if w == 0 || h == 0 || x < 0 || y < 0 {
         return;
     }
+    // M69b：全幅基准 = 运行时几何（未上电域 FB_W=0 → 空交盒不入账）。
     let full = Rect {
         x: 0,
         y: 0,
-        w: WIDTH,
-        h: HEIGHT,
+        w: FB_W.load(Ordering::Acquire),
+        h: FB_H.load(Ordering::Acquire),
     };
     let req = Rect { x, y, w, h };
     if let Some(c) = full.intersection(&req) {
@@ -1468,8 +1576,10 @@ pub fn surf_register(id: u32, x: i32, y: i32, w: u32, h: u32, z: i32) -> Result<
         || h == 0
         || x < 0
         || y < 0
-        || i64::from(x) + i64::from(w) > i64::from(WIDTH)
-        || i64::from(y) + i64::from(h) > i64::from(HEIGHT)
+        // M69b：屏域界 = 运行时几何（QEMU 域与默认常量恒等；VMware
+        // 自适应域按实际几何拒收越屏面）。
+        || i64::from(x) + i64::from(w) > i64::from(width())
+        || i64::from(y) + i64::from(h) > i64::from(height())
     {
         return Err(EINVAL);
     }
@@ -1569,8 +1679,9 @@ pub fn surf_update(
         || h == 0
         || x < 0
         || y < 0
-        || i64::from(x) + i64::from(w) > i64::from(WIDTH)
-        || i64::from(y) + i64::from(h) > i64::from(HEIGHT)
+        // M69b：屏域界 = 运行时几何（同 [`surf_register`] 谱）。
+        || i64::from(x) + i64::from(w) > i64::from(width())
+        || i64::from(y) + i64::from(h) > i64::from(height())
     {
         return Err(EINVAL);
     }
@@ -1929,15 +2040,18 @@ fn compose_one(
     n
 }
 
-/// 片段拷入栈缓冲（界内截断；证据行组装专用）。
-fn put(buf: &mut [u8; 96], at: usize, src: &[u8]) -> usize {
-    let m = src.len().min(buf.len() - at);
-    buf[at..at + m].copy_from_slice(&src[..m]);
+/// 片段拷入栈缓冲（界内截断；证据行组装专用；M69b 切片化——
+/// 定长 96 域退役，自适应证据行 112 域随行）。
+fn put(buf: &mut [u8], at: usize, src: &[u8]) -> usize {
+    let m = src.len().min(buf.len().saturating_sub(at));
+    if at < buf.len() {
+        buf[at..at + m].copy_from_slice(&src[..m]);
+    }
     at + m
 }
 
 /// u64 十进制追加（无堆；0 特例先行）。
-fn put_udec(buf: &mut [u8; 96], at: usize, mut v: u64) -> usize {
+fn put_udec(buf: &mut [u8], at: usize, mut v: u64) -> usize {
     if v == 0 {
         return put(buf, at, b"0");
     }
@@ -1956,7 +2070,7 @@ fn put_udec(buf: &mut [u8; 96], at: usize, mut v: u64) -> usize {
 }
 
 /// i64 十进制追加（负号前置；坐标可负语义面）。
-fn put_i64(buf: &mut [u8; 96], at: usize, v: i64) -> usize {
+fn put_i64(buf: &mut [u8], at: usize, v: i64) -> usize {
     if v < 0 {
         let at = put(buf, at, b"-");
         return put_udec(buf, at, v.unsigned_abs());

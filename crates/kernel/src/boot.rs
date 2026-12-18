@@ -40,7 +40,8 @@ global_asm! {
     ".long 0x00100000",               // header_addr：头所在物理地址（链接基址）
     ".long 0x00100000",               // load_addr：映像装载物理基址
     ".long 0",                        // load_end_addr：0 = 装载整个文件
-    ".long 0",                        // bss_end_addr：0 = 无需清零（页表自清、堆栈免初始化）
+    ".long 0",                        // bss_end_addr：0 = 加载器无需清零（M69b：内核 _start
+                                       // 自清 .bss 单一事实源——温复位 RAM 残留域防御）
     ".long _start",                   // entry_addr：32 位入口（.multiboot 紧随其后）
 
     // ---- multiboot2 头（M67 UEFI x64 域——GRUB EFI multiboot2 命令承载）----
@@ -101,6 +102,30 @@ global_asm! {
     "_start:",
     "    cli",
     "    cld",
+    // ---- M69b 温复位防御：_start 自清 .bss ----
+    // 根因（实机报障「kernel heap rebind failed」QEMU system_reset
+    // 复现实锤）：内核 = objcopy 裸映像 + MB1 kludge 头
+    // bss_end_addr=0——加载器（mboot.c32 / QEMU -kernel）不清 .bss。
+    // 温复位（三重故障/手按 reset——软复位 RAM 保留）后二次引导：
+    // 文件域被重新拷贝而 .bss（NOLOAD）残留前次值 → 全局分配器
+    // cursor != 0 → rebind 拒绝 → main.rs:281 panic。QEMU 冷启
+    // 恒零 RAM 故从未显形。修法 = 内核自清单一事实源：
+    // [__bss_start, kern_end) rep stosl 清零（约 0.6 MiB——m68 实测
+    // 0x1600000..0x1698c20）。魔数/信息块（eax/ebx）经 edx/esi
+    // 中转保真跨清零窗（rep stosl 借道 eax 清零源）；MB_MAGIC/
+    // MB_INFO 本体在 .rodata 文件域（重装载即复位），不受本窗影响。
+    "    movl %eax, %edx",            // 中转 multiboot 魔数
+    "    movl %ebx, %esi",            // 中转信息块物理地址
+    "    movl $__bss_start, %edi",
+    "    movl $kern_end, %ecx",
+    "    subl %edi, %ecx",            // 字节跨度（向上下界对齐）
+    "    addl $3, %ecx",
+    "    andl $-4, %ecx",
+    "    shrl $2, %ecx",              // dword 计数
+    "    xorl %eax, %eax",           // 清零源
+    "    rep stosl",                 // cld 已正——正向清零
+    "    movl %edx, %eax",           // 回装 multiboot 魔数
+    "    movl %esi, %ebx",           // 回装信息块物理地址
     "    movl $boot_stack_top, %esp",
     "    xorl %ebp, %ebp",
     "    movl %eax, MB_MAGIC",        // 保存 multiboot 魔数

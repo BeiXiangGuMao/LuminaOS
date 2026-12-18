@@ -118,8 +118,21 @@ use crate::{fb, shm, task, unixsock};
 /// 合成器套接字名（平名命名域——`wayland-0` 名字域被 t103 回环面终身
 /// 占用〔对象存续纪律〕，常驻合成器名域正交登记如实记档）。
 pub const WAYCOMP_SOCK_NAME: &[u8] = b"wayland-comp";
-/// 策略面视口（stdvga LFB 全谱 1920×1080——fb WIDTH/HEIGHT 同源）。
+/// 策略面视口（stdvga LFB 全谱 1920×1080——默认口径 + 语义核测试
+/// 谱金值域〔测试面继续消费常量——QEMU 参考域与运行时恒等〕）。
 pub const VIEWPORT: (u32, u32) = (1920, 1080);
+
+/// 运行时视口（M69b 屏幕自适应——fb 在线取实际几何；文本域/未上电
+/// 域回退 [`VIEWPORT`] 默认 1080p。会话屏域/tiling 平面/hit-test
+/// 消费面统一经本口取值：QEMU 域与常量恒等零扰，VMware 自适应域
+/// 窗口布局随实际几何收口）。
+pub fn viewport() -> (u32, u32) {
+    if crate::fb::fb_online() {
+        (crate::fb::width(), crate::fb::height())
+    } else {
+        VIEWPORT
+    }
+}
 
 // --- 窗格标题栏带（M50-TEXT69 笔79——glyph::text 同源字体消费面） ---
 
@@ -530,8 +543,8 @@ static CUR_CELL: core::sync::atomic::AtomicI64 = core::sync::atomic::AtomicI64::
 /// 光标坐标寄存（M42-DMG28 笔㉘生产域——受理受理同源推进；屏域钳
 /// 制 fb::WIDTH/HEIGHT）。
 fn cursor_store(x: i32, y: i32) {
-    let cx = x.clamp(0, crate::fb::WIDTH as i32 - 1);
-    let cy = y.clamp(0, crate::fb::HEIGHT as i32 - 1);
+    let cx = x.clamp(0, crate::fb::width() as i32 - 1);
+    let cy = y.clamp(0, crate::fb::height() as i32 - 1);
     CUR_X.store(cx, Ordering::Release);
     CUR_Y.store(cy, Ordering::Release);
 }
@@ -613,8 +626,8 @@ static SPRITE_MOVED: core::sync::atomic::AtomicBool = core::sync::atomic::Atomic
 fn cursor_sprite_move(x: i32, y: i32) {
     let cw = mirror::CURSOR_W as i32;
     let ch = mirror::CURSOR_H as i32;
-    let sx = (x - mirror::CURSOR_HOT_X as i32).clamp(0, crate::fb::WIDTH as i32 - cw);
-    let sy = (y - mirror::CURSOR_HOT_Y as i32).clamp(0, crate::fb::HEIGHT as i32 - ch);
+    let sx = (x - mirror::CURSOR_HOT_X as i32).clamp(0, crate::fb::width() as i32 - cw);
+    let sy = (y - mirror::CURSOR_HOT_Y as i32).clamp(0, crate::fb::height() as i32 - ch);
     let packed = ((sx as i64) << 32) | (sy as i64 & 0xFFFF_FFFF);
     let prev = SPRITE_RECT.swap(packed, Ordering::AcqRel);
     if prev == packed {
@@ -659,8 +672,8 @@ pub static WLCOMP_CLICK_FOCUS: AtomicU64 = AtomicU64::new(0);
 /// 活纪律同谱——SpinLock 窗不越 ISR）。
 fn pointer_focus_link(x: i32, y: i32) {
     let g = mirror::POINTER_GRANULARITY;
-    let cx = x.clamp(0, crate::fb::WIDTH as i32 - 1).div_euclid(g);
-    let cy = y.clamp(0, crate::fb::HEIGHT as i32 - 1).div_euclid(g);
+    let cx = x.clamp(0, crate::fb::width() as i32 - 1).div_euclid(g);
+    let cy = y.clamp(0, crate::fb::height() as i32 - 1).div_euclid(g);
     let _ = crate::fb::sys_fb_sync_pointer(
         (cx * g).max(0) as u64,
         (cy * g).max(0) as u64,
@@ -1144,11 +1157,13 @@ fn session_loop(conn: u64) {
     let mut session = CompSession::new(GLOBALS);
     // M52-POPCON78 笔90：屏域约束域注入（place_in_bounds 屏域权威域——
     // VIEWPORT 全幅，popup 约束域收口事实源）。
+    // M69b 屏幕自适应：会话屏域 = 运行时视口（QEMU 域与 VIEWPORT 恒等）。
+    let vp = viewport();
     session.set_screen_bound((
         0,
         0,
-        i32::try_from(VIEWPORT.0).unwrap_or(0),
-        i32::try_from(VIEWPORT.1).unwrap_or(0),
+        i32::try_from(vp.0).unwrap_or(0),
+        i32::try_from(vp.1).unwrap_or(0),
     ));
     let mut windows: Vec<u64> = Vec::new(); // 创建序 = 焦点序（策略面输入）
     let mut slots: Vec<Window> = Vec::new();
@@ -1490,7 +1505,7 @@ fn drain_input(session: &mut CompSession, windows: &[u64]) {
                 let mut hit_id = 0u32;
                 let mut hit_lx = 0i32;
                 let mut hit_ly = 0i32;
-                if let Ok(plan) = cascade::tiling::tiling_plan(windows, VIEWPORT) {
+                if let Ok(plan) = cascade::tiling::tiling_plan(windows, viewport()) {
                     for (id, rect) in plan.panes.iter().rev() {
                         let r = *rect;
                         if cx >= r.x && cx < r.x + r.w as i32 && cy >= r.y && cy < r.y + r.h as i32
@@ -1533,7 +1548,7 @@ fn drain_input(session: &mut CompSession, windows: &[u64]) {
             cursor_sprite_move(x, y);
             // hit-test：z 序顶窗优先（cascade 平面逆序——master 顶层）
             let mut hit = (0u32, 0i32, 0i32);
-            if let Ok(plan) = cascade::tiling::tiling_plan(windows, VIEWPORT) {
+            if let Ok(plan) = cascade::tiling::tiling_plan(windows, viewport()) {
                 for (id, rect) in plan.panes.iter().rev() {
                     let r = *rect;
                     if x >= r.x && x < r.x + r.w as i32 && y >= r.y && y < r.y + r.h as i32 {
@@ -1668,7 +1683,7 @@ fn policy_sync(
             }
         }
     }
-    let Ok(plan) = cascade::tiling::tiling_plan(windows, VIEWPORT) else {
+    let Ok(plan) = cascade::tiling::tiling_plan(windows, viewport()) else {
         return; // 平面失败（视口越域等）——几何维持上轮态，fail-visible
     };
     for (id, rect) in plan.panes.iter() {
@@ -1779,7 +1794,7 @@ fn pointer_relink(session: &mut CompSession, windows: &[u64], stamp: &AtomicU64)
     let mut hit = 0u32;
     let mut hit_lx = 0i32;
     let mut hit_ly = 0i32;
-    if let Ok(plan) = cascade::tiling::tiling_plan(windows, VIEWPORT) {
+    if let Ok(plan) = cascade::tiling::tiling_plan(windows, viewport()) {
         for (id, rect) in plan.panes.iter().rev() {
             let r = *rect;
             if cx >= r.x && cx < r.x + r.w as i32 && cy >= r.y && cy < r.y + r.h as i32 {
@@ -1815,7 +1830,7 @@ fn pointer_relink(session: &mut CompSession, windows: &[u64], stamp: &AtomicU64)
 /// 重绘；移动域零重漆——store 面位置无关，bounds 平转即呈现域平
 /// 移）。[`WLCOMP_REWRITES`] 取证（t107 断言面）。
 fn policy_rewrite(session: &CompSession, windows: &[u64], slots: &mut [Window]) {
-    let Ok(plan) = cascade::tiling::tiling_plan(windows, VIEWPORT) else {
+    let Ok(plan) = cascade::tiling::tiling_plan(windows, viewport()) else {
         return; // 平面失败——台账维持上轮态，fail-visible
     };
     // 联合域批尾合成（M42-DMG20——N 窗改写的损伤矩形全谱入账〔tracker
@@ -1979,7 +1994,7 @@ fn apply_commits(
         let wl = rec.wl_id;
         // 策略面：cascade tiling 平面（窗口序 = 焦点序 v0 口径——
         // loom/cascade 承接域；平面失败即跳过发布，fail-visible）
-        let plan = match cascade::tiling::tiling_plan(windows, VIEWPORT) {
+        let plan = match cascade::tiling::tiling_plan(windows, viewport()) {
             Ok(p) => p,
             Err(_) => continue,
         };

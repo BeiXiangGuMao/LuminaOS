@@ -48,6 +48,10 @@ SECTIONS {
     }
 
     .bss (NOLOAD) : ALIGN(4096) {
+        /* M69b 温复位防御界：_start 自清 .bss 的起点符号（裸映像 +
+         * MB1 kludge 头 bss_end_addr=0——加载器不清 .bss，内核自清
+         * 单一事实源；QEMU 冷启恒零域自清幂等零扰）。 */
+        __bss_start = .;
         *(.boot.bss)
         *(COMMON)
         *(.bss .bss.*)

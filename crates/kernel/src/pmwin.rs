@@ -43,8 +43,9 @@ pub const PMWIN_SURF_ID_BASE: u32 = 0x700;
 pub const PMWIN_PANE_W: u32 = 224;
 /// 窗格高（像素——标题带 16 + 内域；GLYPH_H 同谱）。
 pub const PMWIN_PANE_H: u32 = 64;
-/// 窗格列 x（屏域绝对——右缘诊断列：1920 − 16 右距 − 224 宽 = 1680）。
-pub const PMWIN_PANE_X: i32 = 1680;
+/// 窗格列 x 右距（像素——右缘诊断列；M69b 自适应：列 x = 运行时屏宽
+/// − 右距 − 窗宽；QEMU 1080p 域 = 1920−16−224 = 1680 与旧常量恒等）。
+const PMWIN_PANE_PAD: i32 = 16;
 /// 窗格首行 y（屏域绝对——16 顶距）。
 pub const PMWIN_PANE_Y0: i32 = 16;
 /// 窗格行距（h 64 + 8 间隙——六窗纵列零重叠）。
@@ -54,11 +55,13 @@ pub const PMWIN_PANE_DY: i32 = 72;
 pub const PMWIN_EDGE: u32 = 0xFF3A_6EA5;
 
 /// 窗格屏域矩形（纯函数——lane i 固定列纵排：x 恒列，y = Y0 + i·DY；
-/// 六窗全谱界内：末窗 y+h = 16 + 5×72 + 64 = 440 ≤ 1080，x+w = 1904
-/// ≤ 1920——屏域收缩裁剪域之外的天然界内几何）。
+/// M69b 屏幕自适应：右缘列随运行时屏宽推导（QEMU 1080p 域 1680 金值
+/// 恒等；自适应小屏域列内推仍界内——六窗全谱末窗 y+h = 440 ≤ 480
+/// （VGA 地板几何），x+w = w−16 ≤ w 恒界内）。
 pub fn pane_rect(lane: usize) -> (i32, i32, u32, u32) {
+    let x = crate::fb::width() as i32 - PMWIN_PANE_PAD - PMWIN_PANE_W as i32;
     (
-        PMWIN_PANE_X,
+        x,
         PMWIN_PANE_Y0 + lane as i32 * PMWIN_PANE_DY,
         PMWIN_PANE_W,
         PMWIN_PANE_H,

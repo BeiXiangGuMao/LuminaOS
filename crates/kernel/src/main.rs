@@ -14579,15 +14579,15 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
                 let _ = writeln!(
                     log,
                     "LUMINA-LONGRUN-B-ON w={} h={} band=108 hb=16",
-                    crate::fb::WIDTH,
-                    crate::fb::HEIGHT
+                    crate::fb::width(),
+                    crate::fb::height()
                 );
                 let Some(_) = crate::fb::stage_init() else {
                     interrupts::disable();
                     kernel_exit(EXIT_FAILURE);
                 };
-                let w: i32 = crate::fb::WIDTH as i32;
-                let h: i32 = crate::fb::HEIGHT as i32;
+                let w: i32 = crate::fb::width() as i32;
+                let h: i32 = crate::fb::height() as i32;
                 let band: i32 = 108;
                 let hb_every: u64 = 16;
                 let mut tick: u64 = 0;
@@ -14926,8 +14926,8 @@ fn desktop_face_bringup() {
     if crate::fb::stage_online() {
         // stage 在账（census 域 t77 装填）——全幅背景重涂（face 全屏
         // 语义；t 系断言均已消费完毕——census 收口后才入本口）。
-        let w = crate::fb::WIDTH as i32;
-        let h = crate::fb::HEIGHT as i32;
+        let w = crate::fb::width() as i32;
+        let h = crate::fb::height() as i32;
         for y in 0..h {
             for x in 0..w {
                 crate::fb::stage_px_write(x, y, DESKTOP_BG);
@@ -14941,15 +14941,15 @@ fn desktop_face_bringup() {
     }
     desktop_face_paint_elements();
     desktop_face_clock();
-    crate::fb::fb_damage_mark_kernel(0, 0, crate::fb::WIDTH, crate::fb::HEIGHT);
+    crate::fb::fb_damage_mark_kernel(0, 0, crate::fb::width(), crate::fb::height());
     crate::fb::fb_compose_tick();
     DESKTOP_FACE_ON.store(true, Ordering::Release);
 }
 
 /// face 元素绘制（顶栏 + 品名/版本 + 欢迎横幅 + 副行 + 状态行）。
 fn desktop_face_paint_elements() {
-    let w = crate::fb::WIDTH as i32;
-    let h = crate::fb::HEIGHT as i32;
+    let w = crate::fb::width() as i32;
+    let h = crate::fb::height() as i32;
     // 顶栏底色。
     for y in 0..DESKTOP_BAR_H {
         for x in 0..w {
@@ -15004,10 +15004,10 @@ fn desktop_face_clock() {
     n += 1;
     // 右对齐（时钟区右缘 = WIDTH - PAD——字符串只增宽，bg 整格承载
     // 无残影；损伤区固定右缘窗覆盖全域）。
-    let x = crate::fb::WIDTH as i32 - DESKTOP_CLOCK_PAD - n as i32 * 8;
+    let x = crate::fb::width() as i32 - DESKTOP_CLOCK_PAD - n as i32 * 8;
     crate::fb::stage_text(x, 6, &b[..n], DESKTOP_BAR_FG, DESKTOP_BAR);
     crate::fb::fb_damage_mark_kernel(
-        crate::fb::WIDTH as i32 - DESKTOP_CLOCK_PAD - DESKTOP_CLOCK_W,
+        crate::fb::width() as i32 - DESKTOP_CLOCK_PAD - DESKTOP_CLOCK_W,
         0,
         DESKTOP_CLOCK_W as u32,
         DESKTOP_BAR_H as u32,
@@ -15038,15 +15038,15 @@ fn desktop_face_refresh_status() {
     n += put_dec(&mut status[n..], u64::from(ap));
     crate::fb::stage_text(
         16,
-        crate::fb::HEIGHT as i32 - DESKTOP_STATUS_H + 6,
+        crate::fb::height() as i32 - DESKTOP_STATUS_H + 6,
         &status[..n],
         DESKTOP_STATUS_FG,
         DESKTOP_BG,
     );
     crate::fb::fb_damage_mark_kernel(
         0,
-        crate::fb::HEIGHT as i32 - DESKTOP_STATUS_H,
-        crate::fb::WIDTH,
+        crate::fb::height() as i32 - DESKTOP_STATUS_H,
+        crate::fb::width(),
         DESKTOP_STATUS_H as u32,
     );
 }
@@ -15091,8 +15091,8 @@ fn desktop_boot_enter(
     let _ = writeln!(
         log,
         "LUMINA-BOOTPERF boot_ms={boot_ms} fb={}x{}x32 mem_upper={mem_upper_kib}KiB frames={frames_total} heap={} klog={kl_emit} compose_ticks={} waycomp={} pmwin_gate={}",
-        crate::fb::WIDTH,
-        crate::fb::HEIGHT,
+        crate::fb::width(),
+        crate::fb::height(),
         HEAP_SIZE,
         crate::fb::fb_compose_ticks(),
         if crate::waycomp::WLCOMP_BOUND.load(Ordering::Acquire) { "up" } else { "down" },
@@ -15102,8 +15102,8 @@ fn desktop_boot_enter(
     let _ = writeln!(
         log,
         "LUMINA-RUNTIME res={}x{}x32 windows={} klog_emit={kl_emit} klog_supp={kl_supp} klog_wrap={kl_wrap} ap={}",
-        crate::fb::WIDTH,
-        crate::fb::HEIGHT,
+        crate::fb::width(),
+        crate::fb::height(),
         crate::pmwin::expected_for_verdict(gate),
         smp::online_ap_id(),
     );
@@ -16483,7 +16483,7 @@ fn t102_run(log: &mut DualLog) -> bool {
     // ——paint 先于 reply 契约下应答落环即终态，零竞态）
     let mut paint_ok = base != 0 && r1 == 0 && replied1;
     if paint_ok {
-        let row1 = base + crate::fb::WIDTH as u64 * 4;
+        let row1 = base + crate::fb::width() as u64 * 4;
         for i in 0..64u64 {
             if ostd::hw::phys::read_u32(row1 + (8 + i) * 4) != user::FB_SVC_PAINT {
                 paint_ok = false;
@@ -16523,7 +16523,7 @@ fn t102_run(log: &mut DualLog) -> bool {
     // VRAM 快照（拒绝前域基线——组合态无关取证）
     let mut snap = [0u32; 64];
     if base != 0 {
-        let row1 = base + crate::fb::WIDTH as u64 * 4;
+        let row1 = base + crate::fb::width() as u64 * 4;
         for (i, s) in snap.iter_mut().enumerate() {
             *s = ostd::hw::phys::read_u32(row1 + (1900 + i as u64) * 4);
         }
@@ -16551,7 +16551,7 @@ fn t102_run(log: &mut DualLog) -> bool {
     // 拒绝不写显形：域基线快照零变（fail-visible 零副作用取证）
     let mut no_write = base != 0;
     if no_write {
-        let row1 = base + crate::fb::WIDTH as u64 * 4;
+        let row1 = base + crate::fb::width() as u64 * 4;
         for (i, s) in snap.iter().enumerate() {
             if ostd::hw::phys::read_u32(row1 + (1900 + i as u64) * 4) != *s {
                 no_write = false;
@@ -17989,7 +17989,7 @@ fn t108_run(log: &mut DualLog) -> bool {
     let replied1 = ipc::DIAG_SENDS.load(Ordering::Acquire) >= ds0 + 2;
     let mut paint_ok = base_v != 0 && r1 == 0 && replied1;
     if paint_ok {
-        let row1 = base_v + crate::fb::WIDTH as u64 * 4;
+        let row1 = base_v + crate::fb::width() as u64 * 4;
         for i in 0..64u64 {
             if ostd::hw::phys::read_u32(row1 + (8 + i) * 4) != user::FB_SVC_PAINT {
                 paint_ok = false;
@@ -18025,7 +18025,7 @@ fn t108_run(log: &mut DualLog) -> bool {
     req2[16..20].copy_from_slice(&0xDEAD_BEEFu32.to_le_bytes());
     let mut snap = [0u32; 64];
     if base_v != 0 {
-        let row1 = base_v + crate::fb::WIDTH as u64 * 4;
+        let row1 = base_v + crate::fb::width() as u64 * 4;
         for (i, s) in snap.iter_mut().enumerate() {
             *s = ostd::hw::phys::read_u32(row1 + (1900 + i as u64) * 4);
         }
@@ -18051,7 +18051,7 @@ fn t108_run(log: &mut DualLog) -> bool {
     }
     let mut no_write = base_v != 0;
     if no_write {
-        let row1 = base_v + crate::fb::WIDTH as u64 * 4;
+        let row1 = base_v + crate::fb::width() as u64 * 4;
         for (i, s) in snap.iter().enumerate() {
             if ostd::hw::phys::read_u32(row1 + (1900 + i as u64) * 4) != *s {
                 no_write = false;
@@ -22364,14 +22364,14 @@ fn t125_run(log: &mut DualLog) -> bool {
     }
     let _ = kbd::aux_pump();
     let cur2 = kbd::aux_cursor();
-    let clamp_ok = cur2.0 == crate::fb::WIDTH as i32 - 1;
+    let clamp_ok = cur2.0 == crate::fb::width() as i32 - 1;
     ok &= clamp_ok;
     let _ = writeln!(
         log,
         "LUMINA-T125-AUX clamp cur=({},{}), w={}",
         cur2.0,
         cur2.1,
-        crate::fb::WIDTH
+        crate::fb::width()
     );
 
     // (d) 负例域：溢出整包丢弃（bit6 在场 head=0x48——包计/光标零扰
@@ -22714,8 +22714,8 @@ fn t129_run(log: &mut DualLog) -> bool {
     ok &= mirror::cursor_px(0, 0) == mirror::CURSOR_CLEAR
         && mirror::cursor_px(15, 15) == mirror::CURSOR_CLEAR;
     let ((sx0, sy0), (cx0, cy0)) = waycomp::waycomp_cursor_sprite();
-    ok &= sx0 == (cx0 - 2).clamp(0, fb::WIDTH as i32 - 16)
-        && sy0 == (cy0 - 2).clamp(0, fb::HEIGHT as i32 - 16);
+    ok &= sx0 == (cx0 - 2).clamp(0, fb::width() as i32 - 16)
+        && sy0 == (cy0 - 2).clamp(0, fb::height() as i32 - 16);
     let _ = writeln!(
         log,
         "LUMINA-T129-SPRITE opaque={opaque} plane=({sx0},{sy0}) cursor=({cx0},{cy0})"
@@ -22839,15 +22839,15 @@ fn t129_run(log: &mut DualLog) -> bool {
     );
 
     // (d) 边缘钳制 + 回位（画布完整落屏——热点位移如实显形）
-    let m3 = waycomp::input_pointer_motion(fb::WIDTH as i32 - 1, fb::HEIGHT as i32 - 1);
+    let m3 = waycomp::input_pointer_motion(fb::width() as i32 - 1, fb::height() as i32 - 1);
     ok &= m3;
     let dl = ostd::time::now() + 4800;
-    while fb::fb_cursor_plane() != (fb::WIDTH as i32 - 16, fb::HEIGHT as i32 - 16)
+    while fb::fb_cursor_plane() != (fb::width() as i32 - 16, fb::height() as i32 - 16)
         && ostd::time::now() < dl
     {
         task::yield_now();
     }
-    ok &= fb::fb_cursor_plane() == (fb::WIDTH as i32 - 16, fb::HEIGHT as i32 - 16);
+    ok &= fb::fb_cursor_plane() == (fb::width() as i32 - 16, fb::height() as i32 - 16);
     ok &= fb::fb_damage_ptr_marks() == pm0 + 6; // (12,7)→(119,67) 跳变双标 + pane 外域 leave 联动 +1（笔㉛判据随行升级）
     let m4 = waycomp::input_pointer_motion(200, 120);
     ok &= m4;
@@ -22860,8 +22860,8 @@ fn t129_run(log: &mut DualLog) -> bool {
     let _ = writeln!(
         log,
         "LUMINA-T129-EDGE clamp=({},{}) marks=+{}",
-        fb::WIDTH as i32 - 16,
-        fb::HEIGHT as i32 - 16,
+        fb::width() as i32 - 16,
+        fb::height() as i32 - 16,
         fb::fb_damage_ptr_marks() - pm0
     );
 
@@ -22930,7 +22930,7 @@ fn t130_run(log: &mut DualLog) -> bool {
         ok &= e.entry == user::ELF_LANE_ENTRY; // gen ELF_ENTRY 对账
     }
     ok &= user::AUX_BOOT_EVID_LEN == 30; // "LUMINA-T130-AUXBOOT ring3 idle"（gen 域⑨字节数直报对账）
-    ok &= user::AUX_SCREEN_W == fb::WIDTH as i32 && user::AUX_SCREEN_H == fb::HEIGHT as i32; // 钳制上界 = fb 尺寸 − 1 同源
+    ok &= user::AUX_SCREEN_W == fb::width() as i32 && user::AUX_SCREEN_H == fb::height() as i32; // 钳制上界 = fb 尺寸 − 1 同源
     ok &= user::AUX_BTN_BASE == 0x110; // BTN_LEFT 官方 evdev 值
     ok &= user::AUX_PKT_EVID_LEN == 19 && user::AUX_PKT_EVID_OFF == 0x48;
     let _ = writeln!(

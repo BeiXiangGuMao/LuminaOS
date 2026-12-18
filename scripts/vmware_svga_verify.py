@@ -1,12 +1,18 @@
 #!/usr/bin/env python3
-"""M69 vmware-svga 显示验证：QEMU -vga vmware + fastboot + QMP screendump 像素分析。
+"""M69/M69b vmware-svga 显示验证：QEMU -vga vmware + fastboot + QMP screendump 像素分析。
 
 用法: python3 vmware_svga_verify.py <kernel.bin> <initrd串> <seabios> <qemudata> <qemu-bin> <out-log>
 判定:
-  1. 串口证据 src=vmware-svga2 + BOOTPERF + ticks>=1
-  2. screendump PPM 非黑像素占比 + 顶栏/背景/时钟采样色对账
+  1. 串口证据 src=vmware-svga2 + BOOTPERF + ticks>=1 + LUMINA-FB-VMSVGA 自适应证据行
+  2. screendump 像素对账——**几何自适应（M69b）**：屏宽高从串口证据行
+     解析（tgt=WxH），采样点按实际几何推导（顶栏/背景/时钟区）；
+     非黑占比 + 采样色双判据。
+  3. M69b 双段式 setmode：QEMU vmsvga 表面重建怪癖（fw == 初态表面 →
+     单段永不重建）→ 挂 -vnc 监听（DCL 注册 → gui 定时器在环 →
+     1080p→fw 两段各自重建表面）。无 -display none（无 DCL 无定时器）。
 """
 import os
+import re
 import socket as socketmod
 import subprocess
 import sys
@@ -25,7 +31,8 @@ cmd = [
     "-L", seabios, "-L", qemudata,
     "-kernel", kernel, "-initrd", initrd, "-append", "desktop fastboot",
     "-m", "256M", "-cpu", "qemu64,+tsc-deadline", "-smp", "2",
-    "-vga", "vmware", "-display", "none",
+    "-vga", "vmware",
+    "-vnc", "127.0.0.1:0",  # M69b：DCL 注册 → gui 定时器在环（双段 setmode 表面重建域）
     "-serial", "file:" + outlog,
     "-qmp", f"unix:{sock},server,nowait",
     "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04",
@@ -34,6 +41,57 @@ cmd = [
 env = dict(os.environ)
 env["LD_LIBRARY_PATH"] = os.path.dirname(qemu) + "/../lib/x86_64-linux-gnu"
 proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+
+
+def rfb_client_connect(port=5900, timeout_s=20):
+    """最小 RFB 3.8 握手（QEMU VNC DCL 域驱动——客户端在环 → vnc_refresh
+    30Hz 调 graphic_hw_update → vmsvga 双段式 setmode 的表面重建拍在环；
+    无客户端域 vnc_refresh 直接 idle（3000ms）不驱动设备更新——揭雷实录）。
+    握手完成即客户端入 vd->clients，本脚本保持连接至 screendump 之后。"""
+    t0 = time.time()
+    while time.time() - t0 < timeout_s:
+        try:
+            c = socketmod.create_connection(("127.0.0.1", port), timeout=1.0)
+            c.settimeout(2.0)
+            ver = c.recv(12)
+            if len(ver) < 12:
+                raise OSError("short banner")
+            c.sendall(b"RFB 003.008\n")
+            import struct as _s
+            # RFB 3.8：u8 类型数 N + N 个 u8 类型（0 = 失败 + u32 原因）
+            head = c.recv(1)
+            if not head:
+                raise OSError("no security header")
+            ntypes = head[0]
+            if ntypes == 0:
+                raise OSError("server refused security")
+            types = c.recv(ntypes)
+            if len(types) < ntypes or 1 not in types:
+                raise OSError("no None security type")
+            c.sendall(b"\x01")  # 选 None
+            res = c.recv(4)
+            if _s.unpack(">I", res)[0] != 0:
+                raise OSError("auth failed")
+            c.sendall(b"\x01")  # ClientInit shared=1
+            si = b""
+            while len(si) < 24:
+                chunk = c.recv(24 - len(si))
+                if not chunk:
+                    raise OSError("short ServerInit")
+                si += chunk
+            namelen = _s.unpack(">I", si[20:24])[0]
+            while namelen > 0:
+                got = c.recv(namelen)
+                if not got:
+                    raise OSError("short name")
+                namelen -= len(got)
+            return c
+        except OSError:
+            time.sleep(0.2)
+    return None
+
+
+rfb = None
 ok = True
 try:
     # 等 QMP 就位 → 快照（桌面 + 数拍时钟后）
@@ -70,10 +128,21 @@ try:
         except Exception:
             pass
     send('{"execute":"qmp_capabilities"}')
+    # M69b：VNC 客户端在环（vnc_refresh → graphic_hw_update 30Hz——
+    # 双段式 setmode 表面重建拍驱动；无客户端域设备更新恒缺位）。
+    rfb = rfb_client_connect()
+    if rfb is None:
+        print("FAIL: VNC RFB client handshake")
+        ok = False
     time.sleep(9)  # 桌面上屏 + 服务谱数拍
     send('{"execute":"screendump","arguments":{"filename":"%s"}}' % shot)
     time.sleep(2.5)
 finally:
+    if rfb is not None:
+        try:
+            rfb.close()
+        except Exception:
+            pass
     proc.kill()
     proc.wait()
 
@@ -85,6 +154,17 @@ for needle in ["src=vmware-svga2", "LUMINA-BOOTPERF", "LUMINA-DESKTOP-BEAT"]:
     ok &= hit
 ticks1 = "ticks=1 " in log or "ticks=1\r" in log or " ticks=1 " in (" " + log.replace("\r", " "))
 print(f"[serial] first-beat ticks=1: {'OK' if ticks1 else 'MISS'}")
+ok &= ticks1
+# M69b 自适应证据行：tgt=WxH + src 车道标签
+m = re.search(r"LUMINA-FB-VMSVGA.*?fw=(\d+)x(\d+).*?tgt=(\d+)x(\d+).*?src=(\S+)", log)
+if m:
+    fw_w, fw_h, tw, th, src = m.groups()
+    print(f"[serial] adaptive: fw={fw_w}x{fw_h} tgt={tw}x{th} src={src}: OK")
+    if src == "fw-native":
+        print(f"[serial] fw-native lane adopted: OK")
+else:
+    print("[serial] adaptive evidence line: MISS")
+    ok = False
 
 # 像素判定
 if not os.path.isfile(shot):
@@ -109,18 +189,22 @@ idx += 1
 w, h, _ = dims
 px = data[idx:]
 print(f"[shot] {w}x{h} {len(px)}B")
+if m:
+    print(f"[shot] serial-tgt={tw}x{th} vs shot {w}x{h}: {'OK' if (w, h) == (int(tw), int(th)) else 'FAIL'}")
+    ok &= (w, h) == (int(tw), int(th))
 def get(x, y):
     o = (y * w + x) * 3
     return (px[o] << 16) | (px[o + 1] << 8) | px[o + 2]
-# face 采样：顶栏 0x223A5E（(100,10)）；背景 0x101C2E（(100,540)/(1500,800)）
+# face 采样（几何自适应——顶栏 y<28 / 背景 / 屏底状态行上沿；采样点
+# 避开文字域）：顶栏 (w/2, 3) + (w/4, 26)；背景 (w/4, h*5//8) +
+# (w*15//16, h*23//24)。
 def near(c, want, tol=0x12):
     return all(abs(((c >> s) & 0xFF) - ((want >> s) & 0xFF)) <= tol for s in (0, 8, 16))
 checks = [
-    # 顶栏采样避开标题文字（文字区 y=6..21、x=16..~300——右移避让）。
-    ("topbar(1000,3)", get(1000, 3), 0x223A5E),
-    ("topbar(400,26)", get(400, 26), 0x223A5E),
-    ("bg(100,540)", get(100, 540), 0x101C2E),
-    ("bg(1500,800)", get(1500, 800), 0x101C2E),
+    (f"topbar({w//2},3)", get(w // 2, 3), 0x223A5E),
+    (f"topbar({w//4},26)", get(w // 4, 26), 0x223A5E),
+    (f"bg({w//4},{h*5//8})", get(w // 4, h * 5 // 8), 0x101C2E),
+    (f"bg({w*15//16},{h*23//24})", get(w * 15 // 16, h * 23 // 24), 0x101C2E),
 ]
 for name, c, want in checks:
     good = near(c, want)

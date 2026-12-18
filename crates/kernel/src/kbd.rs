@@ -536,8 +536,8 @@ fn aux_emit_packet(head: u8, dx_raw: u8, dy_raw: u8) -> (i32, i32) {
     } else {
         i32::from(dy_raw)
     };
-    let w = crate::fb::WIDTH as i32;
-    let h = crate::fb::HEIGHT as i32;
+    let w = crate::fb::width() as i32;
+    let h = crate::fb::height() as i32;
     let nx = (AUX_CUR_X.load(core::sync::atomic::Ordering::Acquire) + dxi).clamp(0, w - 1);
     // 正 dy = 向上 = 屏 y 递减（PS/2 极性反转在包出口）。
     let ny = (AUX_CUR_Y.load(core::sync::atomic::Ordering::Acquire) - dyi).clamp(0, h - 1);
