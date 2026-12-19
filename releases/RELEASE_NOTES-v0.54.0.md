@@ -77,7 +77,7 @@ fb: bar=… id=0xb0c5 src=stdvga-dispi 1920x1080 …  ← t66 源标签取证行
 
 ## 七、使用指引
 
-- **VMware 用户（报障场景）**：直接引导本 ISO 即可看到桌面（SVGA II 二车道自动接管；无需任何配置）。处理器 1 核或 2 核均可——缺省 Fast Desktop 单核同谱 360ms。
+- **VMware 用户（报障场景）**：请引导本 Release 的 **M69b 修复版 ISO**（`lumina-os-v0.54.0-m69bfix.iso`，见下方增补节——实机温复位二次引导 panic 根修 + fb 几何自适应，本表主件为 tag 定版快照）。处理器 1 核或 2 核均可——缺省 Fast Desktop 单核同谱 360ms。
 - **想看全谱自检**：BIOS 在 `boot:` 提示符键入 `lumina` 回车；UEFI 在 GRUB 菜单选第二项。全谱自检推荐 2 核（单核域 SMP 族六件 fail-visible + 既录死锁挂账——见 v0.53.0 说明）。
 - **已知域限（挂账）**：fastboot 域 waycomp-svc-elf「wayland-1」名域注册未达（240 拍窗内；census 域恒显形——独立诊断批次）；EFI 域绿轮与物理真机验证承前挂账。
 
@@ -87,7 +87,18 @@ fb: bar=… id=0xb0c5 src=stdvga-dispi 1920x1080 …  ← t66 源标签取证行
 |---|---|
 | `lumina-os-v0.54.0.iso` | 主交付镜像（13,312 KiB，双固件 BIOS+UEFI + isohybrid USB dd 形态） |
 | `lumina-os-v0.54.0.iso.sha256` | 校验单件（与 Release 页面 digest 逐位对账） |
-| `SHA256SUMS` | 资产清单（本版三行口径） |
+| `lumina-os-v0.54.0-m69bfix.iso` | M69b 修复版 ISO（13,312 KiB 双固件——源 main `2456765` 修复批构建：**温复位 .bss 残留 panic 根修**〔实机 VMware 软复位二次引导 `kernel heap rebind failed` 报障〕+ fb 几何自适应域；BIOS 域绿轮实测 verdict 三真 + SELFTEST 221/223 + 本件构建温复位复刻 PASS〔boot-count=2 panic=0 rebind-panic=0 beats=21〕；**VMware/温复位报障域请用本件**） |
+| `lumina-os-v0.54.0-m69bfix.iso.sha256` | 修复版 ISO SHA256 校验单件（随镜像成对交付） |
+| `SHA256SUMS` | 资产清单（本版四行口径——NOTES sha 随增补批刷新） |
 | `RELEASE_NOTES-v0.54.0.md` | 本文件 |
 | `image` / `ISO` / `NOTES` | tag 快照域资产（构建域与发布面对账用） |
 | 源码 | tag `v0.54.0`（workspace 单事实源，版本号 0.54.0 随内核横幅/桌面 face 同源） |
+
+### M69b 修复批增补（2026-12-19，增补不改史）——温复位 panic 根修 + fb 几何自适应
+
+- 本增补 = M69b 批（源 main `2456765`，记档 `afe1c6b`）修复版 ISO 重打包交付，修复用户实机 VMware 域两报障：
+  1. **温复位 .bss 残留 panic 根修**：实机软复位（RAM 保留）二次引导 `KERNEL-PANIC main.rs:281 kernel heap rebind failed`——内核 objcopy 裸映像 + MB1 kludge `bss_end_addr=0`（加载器不清 .bss），温复位后 .bss（NOLOAD）残留前次值 → 分配器 cursor 残留 → rebind 拒绝；QEMU 冷启恒零 RAM 故从未显形。修法 = `_start` 自清 .bss 单一事实源（`[__bss_start, kern_end)` `rep stosl` + 魔数/信息块 edx/esi 中转保真；MB1/MB2 双头同链）。**本件构建温复位复刻实测（QMP system_reset 桌面域中途复位）**：二次引导干净进桌面（`boot-count=2 fastboot-on=2 panic=0 rebind-panic=0 beats=21`——.bss 自清生效）。
+  2. **fb 几何自适应域**：`bring_up_vmware` fw-native 几何自适应（FW_MIN 800x600 地板 + 设定回读对账 fail-closed + `LUMINA-FB-VMSVGA fw/tgt/src` 证据行）——非 1080p 宿主几何（如 640x480 初态表面）自动拒收回退 1080p 表面重建；全谱消费面接线（kbd/pmwin/waycomp/桌面 face）。
+- 原 `lumina-os-v0.54.0.iso` 保留为 tag 定版快照（复现对照）——修复版以 `-m69bfix` 后缀成对增补。
+- 实测证据：BIOS 域 boot-test 判据三阶全达（census 显形 → `BOOTPERF boot_ms=145242` → BEAT×2；verdict 三真 boot-chain/desktop-domain/gui-live；SELFTEST 221/223——f2 两件均既录残窗〔isr-arm-pointer-axis-ext + waycomp-input-chain〕零 NEW-FAIL；严格绿轮判据由 S8 域 223/223 独立承载——M68 纪律）；ISO 构建谱 5 轮：BOOT-CRASH ×1（M66 TCG 冷启域既录类）→ PASS ×2 → LOCK-STALL ×1（M65/M69b 既录看门狗收束谱型）→ **PASS 绿轮收口**；构建 sha256 `9e983ddfea02d879f4c1b126d2171e83c09f55972cab8a53708515edc169fc37`（绿轮与本件 sha 逐位绑定）。
+- 运行口径：VMware/QEMU 手跑域请用本增补 ISO；**处理器 2 核及以上**（单核域全谱死锁承前挂账）+ 内存 ≥256M + 固件 BIOS/UEFI 均可。
