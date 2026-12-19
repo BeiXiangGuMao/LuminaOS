@@ -124,6 +124,12 @@ static FASTBOOT_INFO: AtomicU64 = AtomicU64::new(0);
 /// 口跳过）。
 static DESKTOP_FACE_ON: AtomicBool = AtomicBool::new(false);
 
+/// M70 引导协议域旗（MB2 = GRUB EFI UEFI 域 / false = MB1 QEMU -kernel
+/// / mboot.c32 BIOS 域）——桌面 face 信息行消费。
+static BOOT_PROTO_MB2: AtomicBool = AtomicBool::new(false);
+/// M70 可用内存上界（KiB——kmain 登记，桌面 face 信息行消费）。
+static BOOT_MEM_UPPER_KIB: AtomicU64 = AtomicU64::new(0);
+
 /// 内核堆后备区域：静态 4 MiB、4 KiB 对齐（段放置见 KERNEL_HEAP）。
 #[repr(align(4096))]
 struct KernelHeap {
@@ -311,11 +317,35 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
     // M67 双协议信息块分派位（MB1 = QEMU -kernel / mboot.c32 BIOS 域；
     // MB2 = GRUB EFI UEFI 域——multiboot2.rs 同谱 API，EAX 魔数单事实源）。
     let mb2 = crate::multiboot2::is_boot_magic(magic);
+    // M70 引导协议域旗 + MB2 帧缓冲上下文登记（任何 bring_up_chain 消费
+    // 之前——kmain 最早窗；GRUB EFI GOP tag 8 交接面 → fb.rs 第三车道）。
+    BOOT_PROTO_MB2.store(mb2, Ordering::Release);
     let summary = if mb2 {
         crate::multiboot2::summarize(info)
     } else {
         multiboot1::summarize(info)
     };
+    BOOT_MEM_UPPER_KIB.store(u64::from(summary.upper_kib), Ordering::Release);
+    if mb2 {
+        if let Some(f) = crate::multiboot2::framebuffer_info(info) {
+            let _ = writeln!(
+                log,
+                "LUMINA-FB-MB2-CTX addr={:#x} {}x{} pitch={} bpp={} type={} (GRUB 帧缓冲 tag 在场——fb 第三车道上下文登记)",
+                f.addr,
+                f.w,
+                f.h,
+                f.pitch,
+                f.bpp,
+                f.fb_type
+            );
+            fb::set_mb2_fb(f);
+        } else {
+            let _ = writeln!(
+                log,
+                "LUMINA-FB-MB2-CTX absent (GRUB 未交帧缓冲 tag——文本控制台/无 GOP 域，fb 第三车道缺席)",
+            );
+        }
+    }
     let _ = writeln!(
         log,
         "mem: lower={}KiB upper={}KiB info-flags={:#x}",
@@ -14879,39 +14909,74 @@ fn boot_face_services_b(log: &mut DualLog, bind_budget_ticks: u64) {
     );
 }
 
-// ---- M69 桌面 face 域（桌面可见性修复——桌面常驻域真画面）----
+// ---- M70 桌面 face 域（视觉升级 + 黑屏收口）----
 //
-// 病灶（承用户报障「桌面无法启动显示」）：desktop_resident_loop 心跳
-// 在环但屏幕无画面——stage 全零 = 黑屏，pmwin 诊断窗仅 TLV hostlink
-// 域在场（ISO 引导/VMware/真机域全黑）。face = 内核侧官方车道绘制
-// 桌面真画面：stage 背景成面 + 顶栏（品名/版本/时钟）+ 欢迎横幅 +
-// 底部状态行；BEAT 每拍时钟刷新（损伤 + 合成一拍——BEAT 行 ticks
-// 递增 = GUI 活体自证，黑屏病灶由证据面直接翻账）。
+// M69 谱（承「桌面无法启动显示」修复）：stage 背景成面 + 顶栏/横幅/
+// 状态行三元素——单色底 + 平面文本，屏幕常驻域真画面翻账。M70 谱
+//（承「美化升级桌面」）：垂直渐变底（深空蓝→靛蓝逐行插值——验证
+// 脚本同谱镜像对账）+ 顶/底双面板化（面板底色 + 青绿强调线）+ 4×
+// wordmark 前景位放大（无色块衬底）+ 居中副标题 + 三行系统信息面
+//（display/memory/boot——显示车道源与引导协议域实机判读锚点直读）
+// + 状态栏条带重绘（wayland/ap/compose 活体指标）。BEAT 每拍时钟
+// 刷新语义不变（损伤 + 合成一拍——ticks 单调递增 = GUI 活体自证）。
 
-/// face 背景色（深蓝）。
-const DESKTOP_BG: u32 = 0x0010_1C2E;
-/// 顶栏色。
-const DESKTOP_BAR: u32 = 0x0022_3A5E;
-/// 顶栏文字前景。
-const DESKTOP_BAR_FG: u32 = 0x00E8_EEF4;
-/// 副文本前景。
-const DESKTOP_SUB_FG: u32 = 0x009F_B4CC;
-/// 状态行前景。
-const DESKTOP_STATUS_FG: u32 = 0x00B8_C4D4;
+/// face 背景渐变顶色（深空蓝）。
+const DESKTOP_BG_TOP: u32 = 0x000A_1228;
+/// face 背景渐变底色（靛蓝）。
+const DESKTOP_BG_BOT: u32 = 0x0014_264F;
+/// 顶/底面板底色（近黑蓝）。
+const DESKTOP_PANEL_BG: u32 = 0x000B_1322;
+/// 面板强调色（青绿——面板缘装饰线/横幅下划线）。
+const DESKTOP_ACCENT: u32 = 0x002F_E6C8;
+/// 面板前景（品牌/时钟/状态行文字）。
+const DESKTOP_BAR_FG: u32 = 0x00EA_F2FF;
+/// 横幅 wordmark 主色（纯白）。
+const DESKTOP_BANNER_FG: u32 = 0x00FF_FFFF;
+/// 副标题色（浅青）。
+const DESKTOP_SUB_FG: u32 = 0x008F_D8CE;
+/// 信息行标签色（蓝灰）。
+const DESKTOP_INFO_LABEL: u32 = 0x007F_A3D9;
+/// 信息行值色（雾白蓝）。
+const DESKTOP_INFO_VALUE: u32 = 0x00C9_D8F0;
+/// 状态行前景（蓝灰）。
+const DESKTOP_STATUS_FG: u32 = 0x009F_B4D8;
 /// 顶栏高（像素）。
-const DESKTOP_BAR_H: i32 = 28;
+const DESKTOP_BAR_H: i32 = 36;
 /// 时钟区右缘留白（像素）。
 const DESKTOP_CLOCK_PAD: i32 = 16;
 /// 时钟损伤区宽（像素——右缘固定窗）。
-const DESKTOP_CLOCK_W: i32 = 160;
+const DESKTOP_CLOCK_W: i32 = 192;
 /// 状态行区高（像素——屏底缘）。
-const DESKTOP_STATUS_H: i32 = 28;
+const DESKTOP_STATUS_H: i32 = 32;
+/// 信息行标签列宽（像素——标签/值两色列位）。
+const DESKTOP_INFO_COL: i32 = 80;
+/// 信息行行距（像素）。
+const DESKTOP_INFO_STEP: i32 = 24;
+
+/// 背景渐变行色（y ∈ [0, h) 线性插值 top→bot；t = y×256/(h-1) 整数
+/// 近似——逐行单色。Python 验证脚本同谱镜像对账〔vmware_svga_verify
+/// .py bg_row()〕）。
+fn desktop_bg_row_color(y: i32, h: i32) -> u32 {
+    if h <= 1 {
+        return DESKTOP_BG_TOP;
+    }
+    let t = (y.clamp(0, h - 1) as i64 * 256) / (h as i64 - 1);
+    let ch = |top: u32, bot: u32| -> u32 {
+        let v = top as i64 + ((bot as i64 - top as i64) * t) / 256;
+        v.clamp(0, 255) as u32
+    };
+    (ch((DESKTOP_BG_TOP >> 16) & 0xFF, (DESKTOP_BG_BOT >> 16) & 0xFF) << 16)
+        | (ch((DESKTOP_BG_TOP >> 8) & 0xFF, (DESKTOP_BG_BOT >> 8) & 0xFF) << 8)
+        | ch(DESKTOP_BG_TOP & 0xFF, DESKTOP_BG_BOT & 0xFF)
+}
 
 /// face 桌面上屏执行体（幂等——[`DESKTOP_FACE_ON`] 闸）：fb 链补装
-///（census 域 t66 单车道失败时 VMware 二车道机会）→ stage 成面/全幅
-/// 背景重涂 → face 元素 + 时钟 → 全屏损伤 + 合成首拍。fastboot 域
-/// 先绘（BOOTPROF-FB 计时窗内）则 census 入场口径跳过。无显示设备
-/// 整体退场（文本控制台驻留——BEAT ticks 恒 0 = 无画面域自证）。
+///（M70 三车道链：MB2 GOP → dispi → VMware SVGA II〔实机 BAR 双布局〕
+///——census 域 t66 单车道失败时的多车道机会）→ stage 成面（M70：
+/// 零填基线 + 渐变背景一次成面）→ face 元素 + 时钟 → 全屏损伤 +
+/// 合成首拍。fastboot 域先绘（BOOTPROF-FB 计时窗内）则 census 入场
+/// 口跳过。无显示设备整体退场（文本控制台驻留——BEAT ticks 恒 0 =
+/// 无画面域自证）。
 fn desktop_face_bringup() {
     if DESKTOP_FACE_ON.load(Ordering::Acquire) {
         return;
@@ -14923,22 +14988,13 @@ fn desktop_face_bringup() {
     if !crate::fb::fb_online() {
         return; // 无显示设备——face 退场（fail-visible 域）
     }
-    if crate::fb::stage_online() {
-        // stage 在账（census 域 t77 装填）——全幅背景重涂（face 全屏
-        // 语义；t 系断言均已消费完毕——census 收口后才入本口）。
-        let w = crate::fb::width() as i32;
-        let h = crate::fb::height() as i32;
-        for y in 0..h {
-            for x in 0..w {
-                crate::fb::stage_px_write(x, y, DESKTOP_BG);
-            }
-        }
-    } else {
-        // stage 未装填（fastboot 域）——背景色一次成面（零清洁双谱优化）。
-        if crate::fb::stage_init_fill(DESKTOP_BG).is_none() {
-            return; // 帧耗尽——face 退场（fail-visible 域）
-        }
+    // stage 成面（M70：census 域 t77 已装即秒过；fastboot 域零填
+    // 基线装填——渐变背景随后一次成面覆盖全幅；未装填且装填失败 = 帧耗
+    // 尽——face 退场 fail-visible 域）。
+    if !crate::fb::stage_online() && crate::fb::stage_init_fill(0).is_none() {
+        return;
     }
+    desktop_face_paint_bg();
     desktop_face_paint_elements();
     desktop_face_clock();
     crate::fb::fb_damage_mark_kernel(0, 0, crate::fb::width(), crate::fb::height());
@@ -14946,17 +15002,33 @@ fn desktop_face_bringup() {
     DESKTOP_FACE_ON.store(true, Ordering::Release);
 }
 
-/// face 元素绘制（顶栏 + 品名/版本 + 欢迎横幅 + 副行 + 状态行）。
+/// face 背景成面（M70：垂直渐变逐行填充 + 顶/底面板条带 + 面板缘
+/// 青绿强调线；census 全幅重涂谱与 fastboot 首涂同体）。
+fn desktop_face_paint_bg() {
+    let w = crate::fb::width() as i32;
+    let h = crate::fb::height() as i32;
+    // 渐变背景（全幅——顶/底面板随后覆盖其区间）。
+    for y in 0..h {
+        let c = desktop_bg_row_color(y, h);
+        for x in 0..w {
+            crate::fb::stage_px_write(x, y, c);
+        }
+    }
+    // 顶面板 + 下缘强调线。
+    crate::fb::stage_fill_rect(0, 0, w, DESKTOP_BAR_H, DESKTOP_PANEL_BG);
+    crate::fb::stage_fill_rect(0, DESKTOP_BAR_H, w, 2, DESKTOP_ACCENT);
+    // 底状态面板 + 上缘强调线。
+    let sy = h - DESKTOP_STATUS_H;
+    crate::fb::stage_fill_rect(0, sy, w, DESKTOP_STATUS_H, DESKTOP_PANEL_BG);
+    crate::fb::stage_fill_rect(0, sy, w, 2, DESKTOP_ACCENT);
+}
+
+/// face 元素绘制（M70：品牌栏 + 4× wordmark + 副标题 + 三行系统信息面
+/// + 底栏驻留占位。信息面承载显示车道源、内存、引导协议域三目）。
 fn desktop_face_paint_elements() {
     let w = crate::fb::width() as i32;
     let h = crate::fb::height() as i32;
-    // 顶栏底色。
-    for y in 0..DESKTOP_BAR_H {
-        for x in 0..w {
-            crate::fb::stage_px_write(x, y, DESKTOP_BAR);
-        }
-    }
-    // 顶栏左：品名 + 版本（时钟区右侧由 desktop_face_clock 每拍重绘）。
+    // 顶栏左：品牌 + 版本（时钟区右侧由 desktop_face_clock 每拍重绘）。
     let mut title = [0u8; 48];
     title[..9].copy_from_slice(b"LUMINA OS");
     let mut n = 9usize;
@@ -14965,27 +15037,79 @@ fn desktop_face_paint_elements() {
     n += 1;
     title[n..n + ver.len()].copy_from_slice(ver);
     n += ver.len();
-    crate::fb::stage_text(16, 6, &title[..n], DESKTOP_BAR_FG, DESKTOP_BAR);
-    // 欢迎横幅（3× 放大）+ 副行。
-    let banner_y = h / 2 - 96;
-    crate::fb::stage_text_scaled(64, banner_y, b"LUMINA OS", DESKTOP_BAR_FG, DESKTOP_BG, 3);
-    crate::fb::stage_text(
-        64,
-        banner_y + 16 * 3 + 12,
-        b"Fast Desktop - fb compose lane - beat 500ms",
-        DESKTOP_SUB_FG,
-        DESKTOP_BG,
+    crate::fb::stage_text(16, 10, &title[..n], DESKTOP_BAR_FG, DESKTOP_PANEL_BG);
+    // 中央横幅：4× 前景位 wordmark + 强调线 + 副标题（水平居中）。
+    let banner = b"LUMINA OS";
+    let scale = 4i32;
+    let bw = banner.len() as i32 * 8 * scale;
+    let bx = (w - bw) / 2;
+    let by = h / 2 - 110;
+    crate::fb::stage_text_scaled_fg(bx, by, banner, DESKTOP_BANNER_FG, scale);
+    crate::fb::stage_fill_rect(bx, by + 16 * scale + 10, bw, 2, DESKTOP_ACCENT);
+    let sub = b"fast desktop  -  compose lane  -  beat 500ms";
+    let sx = (w - sub.len() as i32 * 8) / 2;
+    crate::fb::stage_text_fg(sx, by + 16 * scale + 34, sub, DESKTOP_SUB_FG);
+    // 系统信息面（三行：display / memory / boot——标签/值两色列）。
+    let iy = by + 16 * scale + 74;
+    // 行一：display —— 运行时几何 + 车道源（实机黑屏判读锚点）。
+    let src = crate::fb::fb_source().map(|s| s.name()).unwrap_or("none");
+    crate::fb::stage_text_fg(bx, iy, b"display", DESKTOP_INFO_LABEL);
+    let mut v = [0u8; 48];
+    let mut vn = 0usize;
+    let push = |v: &mut [u8; 48], vn: &mut usize, b: &[u8]| {
+        v[*vn..*vn + b.len()].copy_from_slice(b);
+        *vn += b.len();
+    };
+    push(&mut v, &mut vn, b"  ");
+    let mut g = [0u8; 16];
+    let gn = put_dec(&mut g, u64::from(crate::fb::width()));
+    v[vn..vn + gn].copy_from_slice(&g[..gn]);
+    vn += gn;
+    push(&mut v, &mut vn, b"x");
+    let mut g2 = [0u8; 16];
+    let g2n = put_dec(&mut g2, u64::from(crate::fb::height()));
+    v[vn..vn + g2n].copy_from_slice(&g2[..g2n]);
+    vn += g2n;
+    push(&mut v, &mut vn, b"  ");
+    push(&mut v, &mut vn, src.as_bytes());
+    crate::fb::stage_text_fg(bx + DESKTOP_INFO_COL, iy, &v[..vn], DESKTOP_INFO_VALUE);
+    // 行二：memory —— 可用内存上界（MiB）。
+    let mem_mib = BOOT_MEM_UPPER_KIB.load(Ordering::Acquire) / 1024;
+    let mut v = [0u8; 48];
+    let mut vn = 0usize;
+    let mut g = [0u8; 16];
+    let gn = put_dec(&mut g, mem_mib);
+    v[vn..vn + gn].copy_from_slice(&g[..gn]);
+    vn += gn;
+    push(&mut v, &mut vn, b" MiB usable");
+    crate::fb::stage_text_fg(bx, iy + DESKTOP_INFO_STEP, b"memory", DESKTOP_INFO_LABEL);
+    crate::fb::stage_text_fg(
+        bx + DESKTOP_INFO_COL,
+        iy + DESKTOP_INFO_STEP,
+        &v[..vn],
+        DESKTOP_INFO_VALUE,
     );
-    // 底部状态行（服务谱后置刷新——desktop_face_refresh_status）。
-    let mut status = [0u8; 48];
-    status[..16].copy_from_slice(b"desktop:resident");
-    let n = 16;
+    // 行三：boot —— 引导协议域 + 桌面车道。
+    let proto = if BOOT_PROTO_MB2.load(Ordering::Acquire) {
+        "uefi (multiboot2)"
+    } else {
+        "bios (multiboot1)"
+    };
+    crate::fb::stage_text_fg(bx, iy + DESKTOP_INFO_STEP * 2, b"boot", DESKTOP_INFO_LABEL);
+    crate::fb::stage_text_fg(
+        bx + DESKTOP_INFO_COL,
+        iy + DESKTOP_INFO_STEP * 2,
+        proto.as_bytes(),
+        DESKTOP_INFO_VALUE,
+    );
+    // 底部状态栏驻留占位（服务谱后置刷新——desktop_face_refresh_status
+    // 全条带重绘）。
     crate::fb::stage_text(
         16,
-        h - DESKTOP_STATUS_H + 6,
-        &status[..n],
+        h - DESKTOP_STATUS_H + 8,
+        b"desktop:resident",
         DESKTOP_STATUS_FG,
-        DESKTOP_BG,
+        DESKTOP_PANEL_BG,
     );
 }
 
@@ -15005,7 +15129,7 @@ fn desktop_face_clock() {
     // 右对齐（时钟区右缘 = WIDTH - PAD——字符串只增宽，bg 整格承载
     // 无残影；损伤区固定右缘窗覆盖全域）。
     let x = crate::fb::width() as i32 - DESKTOP_CLOCK_PAD - n as i32 * 8;
-    crate::fb::stage_text(x, 6, &b[..n], DESKTOP_BAR_FG, DESKTOP_BAR);
+    crate::fb::stage_text(x, 10, &b[..n], DESKTOP_BAR_FG, DESKTOP_PANEL_BG);
     crate::fb::fb_damage_mark_kernel(
         crate::fb::width() as i32 - DESKTOP_CLOCK_PAD - DESKTOP_CLOCK_W,
         0,
@@ -15014,38 +15138,43 @@ fn desktop_face_clock() {
     );
 }
 
-/// face 状态行刷新（fastboot 延后服务谱收尾——wayland 合成器状态上屏）。
+/// face 状态行刷新（fastboot 延后服务谱收尾——wayland 合成器状态上屏；
+/// M70：底栏面板条带全幅重绘〔面板底色覆盖旧文防残影〕+ compose 活体
+/// 指标随行）。
 fn desktop_face_refresh_status() {
     if !DESKTOP_FACE_ON.load(Ordering::Acquire) {
         return;
     }
+    let w = crate::fb::width() as i32;
+    let h = crate::fb::height() as i32;
     let way = if crate::waycomp::WLCOMP_BOUND.load(Ordering::Acquire) {
         "up"
     } else {
         "down"
     };
     let ap = smp::online_ap_id();
-    let mut status = [0u8; 64];
-    let mut n = 0;
-    let put = |s: &str, status: &mut [u8; 64], n: &mut usize| {
+    let ticks = crate::fb::fb_compose_ticks();
+    let mut status = [0u8; 96];
+    let mut n = 0usize;
+    let put = |s: &str, status: &mut [u8; 96], n: &mut usize| {
         let b = s.as_bytes();
         status[*n..*n + b.len()].copy_from_slice(b);
         *n += b.len();
     };
-    put("wayland:", &mut status, &mut n);
+    put("desktop:resident", &mut status, &mut n);
+    put("  -  wayland:", &mut status, &mut n);
     put(way, &mut status, &mut n);
-    put("  ap:", &mut status, &mut n);
+    put("  -  ap:", &mut status, &mut n);
     n += put_dec(&mut status[n..], u64::from(ap));
-    crate::fb::stage_text(
-        16,
-        crate::fb::height() as i32 - DESKTOP_STATUS_H + 6,
-        &status[..n],
-        DESKTOP_STATUS_FG,
-        DESKTOP_BG,
-    );
+    put("  -  compose:", &mut status, &mut n);
+    n += put_dec(&mut status[n..], ticks);
+    // 条带全幅重绘（面板底色覆盖旧文——变宽零残影）。
+    let ty = h - DESKTOP_STATUS_H + 8;
+    crate::fb::stage_fill_rect(16, ty, w - 32, 16, DESKTOP_PANEL_BG);
+    crate::fb::stage_text(16, ty, &status[..n], DESKTOP_STATUS_FG, DESKTOP_PANEL_BG);
     crate::fb::fb_damage_mark_kernel(
         0,
-        crate::fb::height() as i32 - DESKTOP_STATUS_H,
+        h - DESKTOP_STATUS_H,
         crate::fb::width(),
         DESKTOP_STATUS_H as u32,
     );

@@ -77,7 +77,7 @@ fb: bar=… id=0xb0c5 src=stdvga-dispi 1920x1080 …  ← t66 源标签取证行
 
 ## 七、使用指引
 
-- **VMware 用户（报障场景）**：请引导本 Release 的 **M69b 修复版 ISO**（`lumina-os-v0.54.0-m69bfix.iso`，见下方增补节——实机温复位二次引导 panic 根修 + fb 几何自适应，本表主件为 tag 定版快照）。处理器 1 核或 2 核均可——缺省 Fast Desktop 单核同谱 360ms。
+- **VMware 用户 / 引导黑屏报障域（请优先本件）**：请引导本 Release 的 **M70 修复版 ISO**（`lumina-os-v0.54.0-m70fix.iso`，见下方增补节——引导后全黑屏三病灶根修〔实机 VMware BAR 谱系 + UEFI GOP 第三车道 + GRUB 图形模式〕+ 桌面美化升级；温复位 panic 修复〔M69b 域〕随链继承）。处理器 1 核或 2 核均可——缺省 Fast Desktop 单核同谱。
 - **想看全谱自检**：BIOS 在 `boot:` 提示符键入 `lumina` 回车；UEFI 在 GRUB 菜单选第二项。全谱自检推荐 2 核（单核域 SMP 族六件 fail-visible + 既录死锁挂账——见 v0.53.0 说明）。
 - **已知域限（挂账）**：fastboot 域 waycomp-svc-elf「wayland-1」名域注册未达（240 拍窗内；census 域恒显形——独立诊断批次）；EFI 域绿轮与物理真机验证承前挂账。
 
@@ -89,6 +89,8 @@ fb: bar=… id=0xb0c5 src=stdvga-dispi 1920x1080 …  ← t66 源标签取证行
 | `lumina-os-v0.54.0.iso.sha256` | 校验单件（与 Release 页面 digest 逐位对账） |
 | `lumina-os-v0.54.0-m69bfix.iso` | M69b 修复版 ISO（13,312 KiB 双固件——源 main `2456765` 修复批构建：**温复位 .bss 残留 panic 根修**〔实机 VMware 软复位二次引导 `kernel heap rebind failed` 报障〕+ fb 几何自适应域；BIOS 域绿轮实测 verdict 三真 + SELFTEST 221/223 + 本件构建温复位复刻 PASS〔boot-count=2 panic=0 rebind-panic=0 beats=21〕；**VMware/温复位报障域请用本件**） |
 | `lumina-os-v0.54.0-m69bfix.iso.sha256` | 修复版 ISO SHA256 校验单件（随镜像成对交付） |
+| `lumina-os-v0.54.0-m70fix.iso` | M70 修复版 ISO（13,312 KiB 双固件——源 main M70 批构建：**引导黑屏三病灶根修**〔实机 VMware BAR 谱系拒绝 / UEFI GOP 第三车道缺席 / GRUB 图形模式未触发〕+ **桌面美化升级**〔渐变底 + 双面板 + 4× wordmark + 系统信息面〕；BIOS 域绿轮实测 verdict 三真〔f0 全绿轮〕+ EFI 域 PASS + vmware/UEFI 像素验证双 PASS + 温复位复刻 PASS；**黑屏报障域请用本件**） |
+| `lumina-os-v0.54.0-m70fix.iso.sha256` | M70 修复版 ISO SHA256 校验单件（随镜像成对交付） |
 | `SHA256SUMS` | 资产清单（本版四行口径——NOTES sha 随增补批刷新） |
 | `RELEASE_NOTES-v0.54.0.md` | 本文件 |
 | `image` / `ISO` / `NOTES` | tag 快照域资产（构建域与发布面对账用） |
@@ -102,3 +104,14 @@ fb: bar=… id=0xb0c5 src=stdvga-dispi 1920x1080 …  ← t66 源标签取证行
 - 原 `lumina-os-v0.54.0.iso` 保留为 tag 定版快照（复现对照）——修复版以 `-m69bfix` 后缀成对增补。
 - 实测证据：BIOS 域 boot-test 判据三阶全达（census 显形 → `BOOTPERF boot_ms=145242` → BEAT×2；verdict 三真 boot-chain/desktop-domain/gui-live；SELFTEST 221/223——f2 两件均既录残窗〔isr-arm-pointer-axis-ext + waycomp-input-chain〕零 NEW-FAIL；严格绿轮判据由 S8 域 223/223 独立承载——M68 纪律）；ISO 构建谱 5 轮：BOOT-CRASH ×1（M66 TCG 冷启域既录类）→ PASS ×2 → LOCK-STALL ×1（M65/M69b 既录看门狗收束谱型）→ **PASS 绿轮收口**；构建 sha256 `9e983ddfea02d879f4c1b126d2171e83c09f55972cab8a53708515edc169fc37`（绿轮与本件 sha 逐位绑定）。
 - 运行口径：VMware/QEMU 手跑域请用本增补 ISO；**处理器 2 核及以上**（单核域全谱死锁承前挂账）+ 内存 ≥256M + 固件 BIOS/UEFI 均可。
+
+### M70 修复批增补（2026-12-19，增补不改史）——引导黑屏三病灶根修 + 桌面美化升级
+
+- 本增补 = M70 批修复版 ISO 重打包交付，承用户报障「**引导启动后全黑屏**，修复和美化升级桌面」。判因三病灶（全部实锤记档）：
+  1. **实机 VMware BAR 谱系拒绝**：旧 `probe_vmware` 只认 QEMU `-vga vmware` 布局（BAR0=I/O）；VMware Workstation/ESX 实机布局为 **BAR0=MMIO（寄存器+FIFO）+ BAR1=VRAM + BAR2=I/O 端口对**——BAR0=MMIO 恒 `None` → 显示车道永不设定 → 实机黑屏（QEMU 实测域无法显形的谱系盲区）。修法 = VRAM 恒取 BAR1（双布局一致）+ I/O 基址三梯 BAR0(I/O)→BAR2(I/O)→传统 0x4560，错梯由 SVGA II ID 握手 fail-closed 兜底。
+  2. **MB2 帧缓冲第三车道缺席**（M68 起挂账项收口）：UEFI 域 GRUB 已设图形模式（GOP）而内核无车道消费 → 真机 UEFI 引导全黑屏。修法 = multiboot2 framebuffer tag（type 8）解析 + `bring_up_mb2` 第三车道（车道优先序 MB2→dispi→vmware；type=1 RGB + 32bpp + 掩码 xRGB 采纳契约；LUMINA-FB-MB2 证据行族）+ pitch/bpp/画布运行时化全链。
+  3. **GRUB 图形模式从未触发**：旧 grub.cfg `terminal_output serial console` + 内核 MB2 头无 framebuffer 请求 tag——GRUB 恒交 type=1 文本 tag（规范常量谱：**1=RGB/2=EGA 文本**，tag 头 hex 实录 `type=01 size=0x26` 翻账记档）。修法 = 内核 MB2 头 framebuffer 请求 tag（type 5，w/h/d 三零=any）——MB2 规范机制：内核头携带即触发引导器设定图形模式（GRUB `grub_video_set_mode(auto)` → GOP 线性 LFB → tag 8 type=1 RGB 交接）。
+- **揭雷记档**：①MB2 头 tag 间 8 字节对齐补齐（缺补齐 = GRUB 头解析崩零引导——`.balign 8` 收口）；②OVMF QemuVideoDxe GOP 模式表 = VBE 24bpp 谱——用户态 fbdev/waycomp 域 32bpp 帧布局契约破坏（EFI 域全谱 27 败件 + t159 挂死实录）→ 24bpp 拒收回落 dispi 承载（真机 GOP 恒 32bpp 域采纳；内核侧 24bpp 渲染像素级 PASS 证据已收〔800x600x24 全采样精确 + 100% 非黑〕，24bpp 用户态面挂账）；③q35 域 VGA PCI 槽位漂移 00:02.0→00:01.0（dispi 探测固定槽位扫空——验证域 i440fx 同谱收口）。
+- **桌面美化升级（face 域改版）**：垂直渐变底（深空蓝→靛蓝逐行插值，验证脚本同谱镜像对账）+ 顶/底双面板化（面板底色 + 青绿强调线）+ 4× 前景位 wordmark（无色块衬底）+ 居中副标题 + 三行系统信息面（display 车道源/memory/boot 协议域——实机判读锚点直读）+ 状态栏条带重绘（wayland/ap/compose 活体指标）。绘制原语三件随批（stage_fill_rect/stage_text_fg/stage_text_scaled_fg）。
+- 实测证据：**BIOS 域 boot-test 两轮 PASS**（轮 1 f1 既录族 + 轮 2 **f0 全绿**〔n216 p216〕——verdict 三真双达）；**EFI 域 PASS**（MB2 24bpp 拒收 fail-visible → dispi 承载 1080p，f26 全既录家族——fb 域 27 败件家族清零）；**-vga vmware 像素验证 PASS**（`src=vmware-svga2` + 1080p 新桌面全采样精确 + 非黑 100.0%）；**OVMF UEFI 像素验证 PASS**（MB2 tag 在场 → 24bpp 拒收 → 车道链回退 dispi + 桌面 100% 非黑）；**温复位复刻 PASS**（`boot-count=2 panic=0 rebind-panic=0 beats=21`——.bss 自清〔M69b 域〕随链继承）；构建 sha256 `959392412934a7d25e632f1275706382b4a3bd3832785f8adc3b22d6dbedb047`（绿轮与本件 sha 逐位绑定）。
+- 运行口径：黑屏/VMware/UEFI 报障域请用本增补 ISO；**处理器 2 核及以上**（单核域全谱死锁承前挂账）+ 内存 ≥256M + 固件 BIOS/UEFI 均可；实机 SVGA II 域（VMware）自动 fw-native 几何自适应（M69b 域随链继承）。

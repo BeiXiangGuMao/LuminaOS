@@ -19,7 +19,7 @@
 //! 端口 IO 一律经 [`ostd::hw::ports`] 白名单原语，VRAM 访问逐处携带
 //! SAFETY 注释并做界内断言（像素坐标先钳制后寻址，无越界写路径）。
 
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use mirror::{DamageTracker, Rect};
 use ostd::hw::control::read_cr3;
 use ostd::hw::ports;
@@ -61,6 +61,18 @@ pub fn height() -> u32 {
     let v = FB_H.load(Ordering::Acquire);
     if v == 0 {
         HEIGHT
+    } else {
+        v
+    }
+}
+
+/// 运行时行距读面（M70——pitch 单一事实源；MB2 GOP 车道谱 pitch 可
+/// 含对齐填充 ≠ w×4。未上电域回退 `width()×4` 恒等式——dispi/vmware
+/// 车道即此谱，QEMU 参考域零扰动）。
+pub fn stride() -> u32 {
+    let v = FB_STRIDE.load(Ordering::Acquire);
+    if v == 0 {
+        width() * 4
     } else {
         v
     }
@@ -199,12 +211,18 @@ pub fn bring_up(frames: &FrameAllocator) -> Option<(Framebuffer, u16)> {
     FB_BASE.store(p.vram_base, Ordering::Release);
     FB_W.store(WIDTH, Ordering::Release);
     FB_H.store(HEIGHT, Ordering::Release);
+    // M70 车道登记面：stride = w×4 恒等谱 + dispi 源标签 + 映射预算。
+    FB_STRIDE.store(WIDTH * 4, Ordering::Release);
+    FB_BPP.store(32, Ordering::Release);
+    FB_SRC.store(FbSource::StdVgaDispi.code(), Ordering::Release);
+    FB_MAP_BYTES.store(bytes, Ordering::Release);
     Some((
         Framebuffer {
             base: p.vram_base,
             w: WIDTH,
             h: HEIGHT,
             stride: WIDTH * 4,
+            bpp: 32,
         },
         p.dispi_id,
     ))
@@ -259,9 +277,10 @@ mod svga {
 
 /// VMware SVGA II 探测结果。
 pub struct VmwareProbe {
-    /// VRAM 物理基址（PCI BAR0，32 位内存 BAR）。
+    /// VRAM 物理基址（PCI BAR1，32 位内存 BAR——QEMU/实机双布局一致）。
     pub vram_base: u64,
-    /// SVGA 寄存器 I/O 基址（PCI BAR1，I/O BAR——索引端口 +0 / 数据端口 +1）。
+    /// SVGA 寄存器 I/O 基址（I/O BAR 三梯：QEMU BAR0 / 实机 BAR2 /
+    /// 传统基址 0x4560——索引端口 +0 / 数据端口 +1，见 [`probe_vmware`]）。
     pub io_base: u16,
 }
 
@@ -277,12 +296,19 @@ fn svga_read(io_base: u16, index: u32) -> u32 {
     ports::read_u32(io_base + 1)
 }
 
-/// 探测 VMware SVGA II：PCI 总线 0 逐设备扫描 15ad:0405（QEMU
-/// `-vga vmware` 与 VMware Workstation 同谱）。BAR 谱系（SVGA II 规范
-/// 布局，QEMU 实测对账）：BAR0 = I/O 端口域（16 B——SVGA 索引/数据
-/// 端口对）；BAR1 = 32 位可预取内存（VRAM）；BAR2 = FIFO（本驱动零
-/// 消费——直写帧缓冲域）。fail-closed：标识不符 / BAR 形状不符返回
-/// None。BAR0 未指派时回退传统基址 0x4560（实机域兼容面）。
+/// 探测 VMware SVGA II（M70 实机 BAR 谱系双布局收口）：PCI 总线 0
+/// 逐设备扫描 15ad:0405。
+///
+/// **双布局揭雷（M70 黑屏报障判因实锤）**：QEMU `-vga vmware` 域 =
+/// BAR0 I/O 端口对 + BAR1 VRAM；VMware Workstation/ESX 实机域 =
+/// BAR0 **MMIO**（寄存器 + FIFO）+ BAR1 VRAM + **BAR2 I/O 端口对**
+///（SVGA II 规范谱系）。M69b 前谱仅认 QEMU 布局——实机 BAR0=MMIO
+///（bit0=0 非零）恒 `return None` → 显示车道永不设定 → 实机全黑屏
+///（QEMU 实测域无法显形的谱系盲区）。修法 = VRAM 恒取 BAR1（双布局
+/// 一致）+ I/O 基址三梯：BAR0(I/O)【QEMU】→ BAR2(I/O)【实机】→
+/// 传统基址 0x4560（SVGA_LEGACY_BASE 规范兼容域）。错梯由
+/// [`bring_up_vmware`] ID 握手 fail-closed 兑底（读回不符即拒收）。
+/// fail-closed：标识不符 / VRAM BAR 形状不符返回 None。
 pub fn probe_vmware() -> Option<VmwareProbe> {
     for dev in 0..32u8 {
         let id = pci_read_dword(0, dev, 0, 0x00);
@@ -294,17 +320,9 @@ pub fn probe_vmware() -> Option<VmwareProbe> {
         }
         let bar0 = pci_read_dword(0, dev, 0, 0x10);
         let bar1 = pci_read_dword(0, dev, 0, 0x14);
-        // BAR0 = I/O BAR（bit0=1——SVGA 索引/数据端口域）；零值回退
-        // 传统基址 0x4560。
-        let io_base = if bar0 & 0x1 == 1 {
-            (bar0 & 0xFFFF_FFFC) as u16
-        } else if bar0 == 0 {
-            0x4560
-        } else {
-            return None;
-        };
-        // BAR1 = 32 位内存 BAR（bit0=0 I/O、bit2=0 32 位；bit1 预取位
-        // 合法）= VRAM 帧缓冲。
+        let bar2 = pci_read_dword(0, dev, 0, 0x18);
+        // BAR1 = VRAM（32 位内存 BAR：bit0=0 非 I/O、bit2=0 非 64 位；
+        // bit1 预取位合法——双布局一致承载）。零基址拒收。
         if bar1 & 0x5 != 0 {
             return None;
         }
@@ -312,6 +330,15 @@ pub fn probe_vmware() -> Option<VmwareProbe> {
         if vram_base == 0 {
             return None;
         }
+        // I/O 基址三梯（M70）：BAR0 I/O（QEMU 布局）→ BAR2 I/O（实机
+        // 布局）→ 传统基址 0x4560（规范兼容域——BAR 未指派谱）。
+        let io_base = if bar0 & 0x1 == 1 {
+            (bar0 & 0xFFFF_FFFC) as u16
+        } else if bar2 & 0x1 == 1 {
+            (bar2 & 0xFFFF_FFFC) as u16
+        } else {
+            0x4560
+        };
         return Some(VmwareProbe { vram_base, io_base });
     }
     None
@@ -448,24 +475,33 @@ pub fn bring_up_vmware(p: &VmwareProbe, frames: &FrameAllocator) -> Option<(Fram
     FB_BASE.store(fb_phys, Ordering::Release);
     FB_W.store(w, Ordering::Release);
     FB_H.store(h, Ordering::Release);
+    // M70 车道登记面：stride = w×4 恒等谱 + vmware 源标签 + 映射预算。
+    FB_STRIDE.store(w * 4, Ordering::Release);
+    FB_BPP.store(32, Ordering::Release);
+    FB_SRC.store(FbSource::VmwareSvga2.code(), Ordering::Release);
+    FB_MAP_BYTES.store(LFB_BYTES, Ordering::Release);
     Some((
         Framebuffer {
             base: fb_phys,
             w,
             h,
             stride: w * 4,
+            bpp: 32,
         },
         0x0002, // SVGA 版本 2（证据域：与 dispi 0xB0Cx 谱系互斥可辨）
     ))
 }
 
-/// 显示 bring-up 源标签（M69 双车道取证面）。
+/// 显示 bring-up 源标签（M69 双车道取证面；M70 第三车道扩容）。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum FbSource {
     /// QEMU stdvga bochs dispi（PCI 1234:1111 + IO 0x1CE/0x1CF）。
     StdVgaDispi,
-    /// VMware SVGA II（PCI 15ad:0405 + BAR1 I/O 端口对）。
+    /// VMware SVGA II（PCI 15ad:0405 + I/O 端口对三梯）。
     VmwareSvga2,
+    /// MB2 引导器帧缓冲（M70 第三车道——GRUB EFI GOP/VBE tag 8 交接；
+    /// 真机 UEFI 域主车道）。
+    Mb2Gop,
 }
 
 impl FbSource {
@@ -474,15 +510,141 @@ impl FbSource {
         match self {
             FbSource::StdVgaDispi => "stdvga-dispi",
             FbSource::VmwareSvga2 => "vmware-svga2",
+            FbSource::Mb2Gop => "mb2-gop",
+        }
+    }
+
+    /// 车道编码（FB_SRC static u8 域；0 保留 = 未上电）。
+    fn code(self) -> u8 {
+        match self {
+            FbSource::StdVgaDispi => 1,
+            FbSource::VmwareSvga2 => 2,
+            FbSource::Mb2Gop => 3,
+        }
+    }
+
+    /// 车道解码（[`fb_source`] 消费面；非法编码 = None 防御式拒收）。
+    fn from_code(v: u8) -> Option<FbSource> {
+        match v {
+            1 => Some(FbSource::StdVgaDispi),
+            2 => Some(FbSource::VmwareSvga2),
+            3 => Some(FbSource::Mb2Gop),
+            _ => None,
         }
     }
 }
 
-/// 显示 bring-up 链（M69：stdvga dispi → VMware SVGA II 双车道）。QEMU
-/// 参考环境恒走 dispi 首车道（行为与 [`bring_up`] 逐位同谱——零回归
-/// 面）；VMware 域（实机/`-vga vmware`）回落第二车道。返回句柄 + 源
-/// 标签（证据行取证域）。
+/// MB2 引导器帧缓冲上下文（M70 第三车道数据面——kmain MB2 域经
+/// [`set_mb2_fb`] 登记，[`bring_up_chain`] 消费；MB1 域恒 None）。
+static MB2_FB: SpinLock<Option<crate::multiboot2::Mb2Fb>> = SpinLock::new(None);
+
+/// MB2 帧缓冲上下文登记（kmain 引导早期——任何 bring_up_chain 消费
+/// 之前；重复登记后者胜）。
+pub fn set_mb2_fb(f: crate::multiboot2::Mb2Fb) {
+    *MB2_FB.lock() = Some(f);
+}
+
+/// MB2 帧缓冲车道字节预算上限（M70）：stage 画布容量闸 8192 页 ×
+/// 4 KiB = 32 MiB（4K 域 3840×2160×4 ≈ 29.5 MiB 覆盖；越界模式
+/// 拒收 fail-visible——5K+ GOP 模式实务域不可达，GRUB 菜单控制台模式
+/// 恒远小于面板原生几何）。
+const MB2_FB_MAX_BYTES: u64 = 32 * 1024 * 1024;
+
+/// MB2 引导器帧缓冲第三车道（M70 黑屏收口主车道——真机 UEFI 域
+/// GRUB GOP 已设图形模式而内核无车道消费 = 全黑屏病灶；本车道直绘
+/// 固件祝福模式，不重编程显示〔GRUB 菜单已在该模式绘制 = 模式可用性
+/// 由引导器在环自证〕）。采纳契约：type=2 RGB 直色 + bpp=32 + 掩码
+/// 位序 xRGB（16/8/0——GOP 标准谱）+ 几何 sane + pitch 预算 ≤
+/// 32 MiB。拒收谱面串口 fail-visible 显形（`LUMINA-FB-MB2 reject=`）。
+fn bring_up_mb2(f: &crate::multiboot2::Mb2Fb, frames: &FrameAllocator) -> Option<Framebuffer> {
+    let reject = |reason: &str| {
+        let mut buf = [0u8; 96];
+        let mut n = put(&mut buf, 0, b"LUMINA-FB-MB2 reject=");
+        n = put(&mut buf, n, reason.as_bytes());
+        n = put(&mut buf, n, b" type=");
+        n = put_udec(&mut buf, n, u64::from(f.fb_type));
+        n = put(&mut buf, n, b" bpp=");
+        n = put_udec(&mut buf, n, u64::from(f.bpp));
+        crate::console::serial_log_bytes(&buf[..n]);
+    };
+    // 采纳契约（M70 定谱）：type=1 RGB（MB2 规范常量——见 multiboot2.rs
+    // 揭雷记档）+ **bpp = 32**（真机 GOP 恒 32bpp 谱）+ 掩码位序
+    // xRGB（16/8/0）。24bpp 拒收回落（OVMF QemuVideoDxe VBE 24bpp
+    // 沙盒谱——用户态 fbdev/waycomp 域 32bpp 帧布局契约破坏实录：
+    // ISO EFI 域全谱 27 败件 + t159 挂死；内核侧 face 24bpp 渲染
+    // 逐像素 PASS 证据已收〔m70_uefi_gop_verify 800x600x24 采纳轮〕
+    // ——24bpp 用户态面挂账）。拒收 = 车道链回退 dispi/vmware 承载。
+    if f.fb_type != 1 || f.bpp != 32 {
+        reject("type-or-bpp");
+        return None;
+    }
+    if f.r_pos != 16 || f.g_pos != 8 || f.b_pos != 0 {
+        reject("mask-layout");
+        return None;
+    }
+    if !(320..=8192).contains(&f.w) || !(200..=8192).contains(&f.h) {
+        reject("geometry");
+        return None;
+    }
+    let pitch = u64::from(f.pitch);
+    let min_pitch = u64::from(f.w) * u64::from(f.bpp) / 8;
+    // 32bpp 域 4 字节对齐闸（u32 单写谱）；24bpp 域逐字节写无对齐需求。
+    let align_ok = f.bpp == 24 || pitch % 4 == 0;
+    if pitch < min_pitch || !align_ok || pitch > (1 << 20) {
+        reject("pitch");
+        return None;
+    }
+    let budget = pitch * u64::from(f.h);
+    if budget > MB2_FB_MAX_BYTES {
+        reject("budget");
+        return None;
+    }
+    if f.addr == 0 {
+        reject("addr");
+        return None;
+    }
+    let bytes = budget.next_multiple_of(4096);
+    map_lfb(frames, f.addr, bytes).ok()?;
+    FB_BASE.store(f.addr, Ordering::Release);
+    FB_W.store(f.w, Ordering::Release);
+    FB_H.store(f.h, Ordering::Release);
+    FB_STRIDE.store(f.pitch, Ordering::Release);
+    FB_BPP.store(u32::from(f.bpp), Ordering::Release);
+    FB_SRC.store(FbSource::Mb2Gop.code(), Ordering::Release);
+    FB_MAP_BYTES.store(bytes, Ordering::Release);
+    // 采纳证据行（几何/基址/pitch 全谱显形——实机域黑屏判读锚点）。
+    {
+        let mut buf = [0u8; 128];
+        let mut n = put(&mut buf, 0, b"LUMINA-FB-MB2 addr=");
+        n = put_udec(&mut buf, n, f.addr);
+        n = put(&mut buf, n, b" w=");
+        n = put_udec(&mut buf, n, u64::from(f.w));
+        n = put(&mut buf, n, b" h=");
+        n = put_udec(&mut buf, n, u64::from(f.h));
+        n = put(&mut buf, n, b" pitch=");
+        n = put_udec(&mut buf, n, pitch);
+        crate::console::serial_log_bytes(&buf[..n]);
+    }
+    Some(Framebuffer {
+        base: f.addr,
+        w: f.w,
+        h: f.h,
+        stride: f.pitch,
+        bpp: u32::from(f.bpp),
+    })
+}
+
+/// 显示 bring-up 链（M69 双车道 → M70 三车道）。序：**MB2 引导器帧
+/// 缓冲优先**〔固件祝福模式——真机 UEFI 域主车道〕→ stdvga dispi
+///〔QEMU 参考域——MB1/`-kernel` 恒无 MB2 上下文即本车道承载，行为
+/// 与 M69 逐位同谱零回归〕→ VMware SVGA II〔实机/QEMU `-vga vmware`
+/// 域——M70 实机 BAR 双布局收口〕。返回句柄 + 源标签（证据行取证域）。
 pub fn bring_up_chain(frames: &FrameAllocator) -> Option<(Framebuffer, u16, FbSource)> {
+    if let Some(f) = *MB2_FB.lock() {
+        if let Some(fb) = bring_up_mb2(&f, frames) {
+            return Some((fb, 0, FbSource::Mb2Gop));
+        }
+    }
     if let Some((fb, id)) = bring_up(frames) {
         return Some((fb, id, FbSource::StdVgaDispi));
     }
@@ -516,11 +678,14 @@ fn fb_handle() -> Option<Framebuffer> {
     }
     let w = FB_W.load(Ordering::Acquire);
     let h = FB_H.load(Ordering::Acquire);
+    let s = FB_STRIDE.load(Ordering::Acquire);
+    let b = FB_BPP.load(Ordering::Acquire);
     Some(Framebuffer {
         base,
         w,
         h,
-        stride: w * 4,
+        stride: if s == 0 { w * 4 } else { s },
+        bpp: if b == 0 { 32 } else { b },
     })
 }
 
@@ -624,6 +789,25 @@ static FB_BASE: AtomicU64 = AtomicU64::new(0);
 /// 屏宽/屏高（bring_up 登记后只读；sys_fb_sync 求交域）。
 static FB_W: AtomicU32 = AtomicU32::new(0);
 static FB_H: AtomicU32 = AtomicU32::new(0);
+/// 帧缓冲行距 pitch（bring_up 登记后只读；M70 MB2 GOP 车道谱。0 =
+/// 未上电——消费面 [`stride`] 回退 w×4 恒等式）。
+static FB_STRIDE: AtomicU32 = AtomicU32::new(0);
+/// 帧缓冲每像素位数（bring_up 登记后只读；M70 MB2 GOP 车道 24bpp
+/// 采纳域——0/32 = 未上电或 32bpp 旧谱恒等）。
+static FB_BPP: AtomicU32 = AtomicU32::new(0);
+/// 显示车道源标签（M70——u8 编码 [`FbSource::code`]；0 = 未上电。
+/// 桌面 face 信息行 / 取证行消费面）。
+static FB_SRC: AtomicU8 = AtomicU8::new(0);
+/// LFB 映射字节预算（bring_up 登记后只读；sys_fb_map 用户窗取
+/// `max(LFB_BYTES, 本值)`——QEMU 1080p 域与既有 8 MiB 窗恒等，
+/// M70 MB2 大几何域扩容承载）。
+static FB_MAP_BYTES: AtomicU64 = AtomicU64::new(0);
+
+/// 显示车道源读面（M70——bring_up 登记后非 None；桌面 face 信息行
+/// `src=` 域消费：`fb::fb_source().map(|s| s.name())`）。
+pub fn fb_source() -> Option<FbSource> {
+    FbSource::from_code(FB_SRC.load(Ordering::Acquire))
+}
 
 /// LFB 物理基址读出（t101 (g) 成像对账面——fbdev 用户态直写 × 内核
 /// 侧 VRAM 物理读回同源锚；bring_up 登记后非零，未上电 = 0）。
@@ -729,11 +913,15 @@ pub fn sys_fb_map(va: u64) -> u64 {
     if base == 0 {
         return ENODEV;
     }
+    // 用户窗字节预算（M70）：max(LFB_BYTES, 车道映射预算)——QEMU
+    // 1080p 域恒等 LFB_BYTES（旧谱零扰动），MB2 GOP 大几何域扩容
+    // （窗口上限 1 GiB 恒容纳——FB_VA_BASE..FB_VA_LIMIT 域）。
+    let bytes = LFB_BYTES.max(FB_MAP_BYTES.load(Ordering::Acquire));
     // 纵深防御：abi parse 层已检域，此处双检（防未来绕过 parse 的路径）
     if !(bedrock::abi::FB_VA_BASE..bedrock::abi::FB_VA_LIMIT).contains(&va)
         || va & 0xFFF != 0
         || va
-            .checked_add(LFB_BYTES)
+            .checked_add(bytes)
             .is_none_or(|end| end > bedrock::abi::FB_VA_LIMIT)
     {
         return EFAULT;
@@ -759,7 +947,7 @@ pub fn sys_fb_map(va: u64) -> u64 {
         SURFACE_OWNER.store(SURFACE_FREE, Ordering::Release);
         return EFAULT;
     }
-    let pages = LFB_BYTES / 4096;
+    let pages = bytes / 4096;
     let mut walker = Walker {
         mem: &mut IdentityAccess,
         alloc_table: || frames.alloc(),
@@ -790,14 +978,14 @@ pub fn sys_fb_map(va: u64) -> u64 {
     // 新建分支逐级 OR USER：PML4[0]（用户空间既有链，构建器已带 U，
     // 幂等再 OR）→ PDPT[va>>30] → 窗口覆盖的全部 PD 槽。叶子已带
     // USER（本函数映射 flags）；补齐后无需 INVLPG（新建项无陈旧译作）。
-    or_user_chain(user_root, va, va + LFB_BYTES);
+    or_user_chain(user_root, va, va + bytes);
     let mut buf = [0u8; 96];
     let mut n = put(&mut buf, 0, b"LUMINA-FB-SURFACE pid=");
     n = put_udec(&mut buf, n, crate::procs::current_pid());
     n = put(&mut buf, n, b" va=");
     n = put_udec(&mut buf, n, va);
     n = put(&mut buf, n, b" bytes=");
-    n = put_udec(&mut buf, n, LFB_BYTES);
+    n = put_udec(&mut buf, n, bytes);
     crate::console::serial_log_bytes(&buf[..n]);
     0
 }
@@ -984,9 +1172,27 @@ fn cursor_plane_stamp(x: i32, y: i32, rgb: u32) -> u32 {
 // 交盒外字节零触碰（t77 哨兵面证）。v0 单层（stage 全屏覆盖），多 Surface
 // 表扩容挂账。
 
-/// stage 页帧表容量（页数上限：1080p LFB = 2026 页 < 2048，M28-R1 切换
-/// 后仍容纳；u64 × 2048 = 16 KiB 静态域）。
-const STAGE_MAX_PAGES: usize = 2048;
+/// stage 页帧表容量（页数上限：M70 大几何域 8192 页 = 32 MiB 画布——
+/// 4K〔3840×2160×4 ≈ 29.5 MiB〕覆盖；QEMU 1080p 域恒 2048 页与旧谱
+/// 恒等。u64 × 8192 = 64 KiB 静态域）。
+const STAGE_MAX_PAGES: usize = 8192;
+/// stage 画布行距（字节；装填时由运行时 fb pitch 锁定——M70 前
+/// WIDTH×4 常量谱在 MB2 GOP 大几何域产生行重叠〔w > 1920 时〕/稀疏
+/// 〔w < 1920〕错谱，本口单一事实源。0 = 未装填——回退 WIDTH×4
+/// 既有谱〔QEMU 1080p 域恒等〕）。
+static STAGE_STRIDE: AtomicU32 = AtomicU32::new(0);
+
+/// stage 画布行距读面（未装填域回退 [`WIDTH`]×4 旧谱——QEMU 域恒等；
+/// 装填后恒等 fb 运行时 pitch〔与 fb_handle 同源〕）。
+#[inline]
+fn stage_stride_now() -> u32 {
+    let s = STAGE_STRIDE.load(Ordering::Acquire);
+    if s == 0 {
+        WIDTH * 4
+    } else {
+        s
+    }
+}
 
 /// stage 页帧表（物理基址逐页；stage_init 装填后不可变——读面用
 /// Relaxed 免伪共享开销，装填/消费以 [`STAGE_PAGES`] 计数发布/订阅）。
@@ -1034,7 +1240,19 @@ fn stage_init_with(fill: u32) -> Option<u64> {
         return Some(STAGE_FRAMES[0].load(Ordering::Acquire));
     }
     let alloc = crate::vmm::global_frames()?;
-    let pages = (LFB_BYTES / 4096) as usize;
+    // M70 运行时几何：画布容量 = max(LFB_BYTES, pitch×h)（QEMU 1080p
+    // 域恒等 LFB_BYTES——既有谱零扰动；MB2 GOP 大几何域扩容承载），
+    // 上限 [`STAGE_MAX_PAGES`]（容量闸与 fb.rs [`crate::fb`] MB2 预算
+    // 闸同源）。未上电域回退 LFB_BYTES 旧谱（census 无 fb 域防御面）。
+    let sw = FB_W.load(Ordering::Acquire);
+    let sh = FB_H.load(Ordering::Acquire);
+    let need = if sw == 0 || sh == 0 {
+        0
+    } else {
+        u64::from(stride()) * u64::from(sh)
+    };
+    let bytes = LFB_BYTES.max(need).next_multiple_of(4096);
+    let pages = (bytes / 4096) as usize;
     if pages == 0 || pages > STAGE_MAX_PAGES {
         return None;
     }
@@ -1069,7 +1287,8 @@ fn stage_init_with(fill: u32) -> Option<u64> {
     }
     // M37-A1b：stage = 合成栈底入表（id 0 保留层，z=0 全屏）——
     // SurfaceTable 电气化的栈底锚；空表首插结构性不可满（Err 域不可达
-    // ——fail-closed 不吞：回滚 Latch 整体放弃）。
+    // ——fail-closed 不吞：回滚 Latch 整体放弃）。M70：bounds = 运行时
+    // 几何（QEMU 1080p 域与 WIDTH/HEIGHT 常量恒等；未上电回退常量旧谱）。
     {
         let mut table = SURFACES.lock();
         if table
@@ -1080,8 +1299,8 @@ fn stage_init_with(fill: u32) -> Option<u64> {
                 bounds: Rect {
                     x: 0,
                     y: 0,
-                    w: WIDTH,
-                    h: HEIGHT,
+                    w: if sw == 0 { WIDTH } else { sw },
+                    h: if sh == 0 { HEIGHT } else { sh },
                 },
             })
             .is_err()
@@ -1091,6 +1310,7 @@ fn stage_init_with(fill: u32) -> Option<u64> {
             return None;
         }
     }
+    STAGE_STRIDE.store(stride(), Ordering::Release);
     STAGE_ACTIVE.store(true, Ordering::Release);
     Some(STAGE_FRAMES[0].load(Ordering::Acquire))
 }
@@ -1142,7 +1362,7 @@ pub fn stage_probe_px_read(x: i32, y: i32) -> u32 {
     if pages == 0 || x < 0 || y < 0 {
         return 0;
     }
-    stage_px_read(pages, WIDTH * 4, x, y)
+    stage_px_read(pages, stage_stride_now(), x, y)
 }
 
 /// stage 像素写（t77 裸机活体组帧面——ring3 写后备缓冲语义的内核侧
@@ -1152,7 +1372,7 @@ pub fn stage_px_write(x: i32, y: i32, color: u32) {
     if pages == 0 || x < 0 || y < 0 {
         return;
     }
-    let stride = WIDTH * 4;
+    let stride = stage_stride_now();
     let off = (y as u64) * stride as u64 + (x as u64) * 4;
     if let Some(addr) = stage_addr(pages, off) {
         // SAFETY: 前置条件 —— addr 自 stage_addr 界内翻译（页帧恒等映射，
@@ -1160,6 +1380,19 @@ pub fn stage_px_write(x: i32, y: i32, color: u32) {
         // 不变式 —— write_volatile 防合并/重排；越域路径不可达（None 已滤）。
         unsafe { core::ptr::write_volatile(addr as *mut u32, color) };
     }
+}
+
+/// stage 矩形填充（M70 face 域——色块/条带/装饰线绘制原语；越屏
+/// 静默裁剪同 [`stage_px_write`]）。返回填充像素数（取证面）。
+pub fn stage_fill_rect(x: i32, y: i32, w: i32, h: i32, color: u32) -> u64 {
+    let mut n = 0u64;
+    for dy in 0..h {
+        for dx in 0..w {
+            stage_px_write(x + dx, y + dy, color);
+            n += 1;
+        }
+    }
+    n
 }
 
 /// stage 文本绘制（M69 桌面 face 域）：8×16 位图字形逐字符写入 stage
@@ -1190,9 +1423,34 @@ pub fn stage_text(x: i32, y: i32, s: &[u8], fg: u32, bg: u32) -> u64 {
     fg_px
 }
 
-/// stage 放大文本（face 欢迎横幅域）：字形位图 scale×scale 块展开
-///（bg 整格承载；越屏静默裁剪同 [`stage_px_write`]）。返回前景像素数。
-pub fn stage_text_scaled(x: i32, y: i32, s: &[u8], fg: u32, bg: u32, scale: i32) -> u64 {
+/// stage 前景位文本（M70 face 渐变域——bg 不整格承载，仅 fg 位展开：
+/// 渐变背景上文字无色块衬底；越屏静默裁剪同 [`stage_px_write`]）。
+/// 返回前景像素数（取证面）。
+pub fn stage_text_fg(x: i32, y: i32, s: &[u8], fg: u32) -> u64 {
+    let mut fg_px = 0u64;
+    for (i, &c) in s.iter().enumerate() {
+        let gx = x + i as i32 * CELL_W as i32;
+        let glyph = if (0x20..=0x7E).contains(&c) {
+            &crate::font_gen::FONT8X16[(c as usize - 0x20) * 16..(c as usize - 0x20) * 16 + 16]
+        } else {
+            &crate::font_gen::FONT8X16[..16]
+        };
+        for row in 0..CELL_H as i32 {
+            let bits = glyph[row as usize];
+            for col in 0..CELL_W as i32 {
+                if bits & (0x80 >> col) != 0 {
+                    stage_px_write(gx + col, y + row, fg);
+                    fg_px += 1;
+                }
+            }
+        }
+    }
+    fg_px
+}
+
+/// stage 前景位放大文本（M70 face 渐变域 wordmark——bg 不承载，
+/// scale×scale 块展开）。返回前景像素数。
+pub fn stage_text_scaled_fg(x: i32, y: i32, s: &[u8], fg: u32, scale: i32) -> u64 {
     let mut fg_px = 0u64;
     for (i, &c) in s.iter().enumerate() {
         let gx = x + i as i32 * CELL_W as i32 * scale;
@@ -1204,15 +1462,13 @@ pub fn stage_text_scaled(x: i32, y: i32, s: &[u8], fg: u32, bg: u32, scale: i32)
         for row in 0..CELL_H as i32 {
             let bits = glyph[row as usize];
             for col in 0..CELL_W as i32 {
-                let on = bits & (0x80 >> col) != 0;
-                if on {
-                    fg_px += u64::try_from(scale * scale).unwrap_or(0);
-                }
-                let color = if on { fg } else { bg };
-                for dy in 0..scale {
-                    for dx in 0..scale {
-                        stage_px_write(gx + col * scale + dx, y + row * scale + dy, color);
+                if bits & (0x80 >> col) != 0 {
+                    for dy in 0..scale {
+                        for dx in 0..scale {
+                            stage_px_write(gx + col * scale + dx, y + row * scale + dy, fg);
+                        }
                     }
+                    fg_px += u64::try_from(scale * scale).unwrap_or(0);
                 }
             }
         }
@@ -1984,7 +2240,7 @@ fn sample_snap(
     id: u32,
 ) -> prism::Argb {
     if id == STAGE_LAYER_ID {
-        let v = stage_px_read(stage_pages, WIDTH * 4, x, y);
+        let v = stage_px_read(stage_pages, stage_stride_now(), x, y);
         return prism::Argb {
             a: 255,
             r: (v >> 16) as u8,
@@ -2114,7 +2370,10 @@ pub(crate) fn or_user_chain(root: u64, va_start: u64, va_end: u64) {
     }
 }
 
-/// 线性帧缓冲句柄（XRGB32 像素：`0x00RRGGBB`，内存字节序 B-G-R-X）。
+/// 线性帧缓冲句柄（像素色值 `0x00RRGGBB`——bpp = 32〔XRGB：内存
+/// 字节序 B-G-R-X，u32 单写〕或 24〔RGB 三字节包：B-G-R 逐字节写——
+/// M70 MB2 GOP 车道 OVMF VBE 24bpp 模式谱〕；[`Framebuffer::px`] /
+/// [`Framebuffer::px_read`] 内部逐 bpp 分派，消费面无感）。
 pub struct Framebuffer {
     /// VRAM 物理基址 == 恒等映射线性基址。
     pub base: u64,
@@ -2124,12 +2383,15 @@ pub struct Framebuffer {
     pub h: u32,
     /// 行距（字节）。
     pub stride: u32,
+    /// 每像素位数（24 或 32；M70 MB2 GOP 车道 24bpp 采纳域）。
+    pub bpp: u32,
 }
 
 impl Framebuffer {
-    /// 像素坐标 → 帧内字节偏移（调用方保证界内；内部仅做寻址）。
+    /// 像素坐标 → 帧内字节偏移（调用方保证界内；内部仅做寻址——
+    /// 24bpp 三字节步、32bpp 四字节步）。
     fn off(&self, x: i32, y: i32) -> usize {
-        y as usize * self.stride as usize + x as usize * 4
+        y as usize * self.stride as usize + x as usize * if self.bpp == 24 { 3 } else { 4 }
     }
 
     /// 像素写（越界静默丢弃——损伤盒裁剪后仍可能贴边出界，丢弃即合成语义）。
@@ -2139,12 +2401,20 @@ impl Framebuffer {
         }
         let addr = self.base as usize + self.off(x, y);
         // SAFETY: 前置条件 —— 坐标已界内检查（off < stride*h ≤ 映射长度），
-        //          基址自 map_lfb 起恒等映射且 4 字节对齐（BAR0 + 像素步长）。
-        // 不变式 —— write_volatile 防合并/重排；32 位 VRAM 写为单总线事务。
+        //          基址自 map_lfb 起恒等映射；写分派保证字节/4 字节对齐
+        //          语义（24bpp 逐字节、32bpp 4 字节）。
+        // 不变式 —— write_volatile 防合并/重排；24bpp 域三相邻字节写为
+        //          独立字节事务（回避非对齐 u32 跨字节撕裂面）。
         // 并发 —— 首帧绘制限 kmain 自检段（引导根单语境），无并发写者。
         // 违反后果 —— 界内断言使越界路径不可达；错基址将误写映射邻区。
         unsafe {
-            core::ptr::write_volatile(addr as *mut u32, color);
+            if self.bpp == 24 {
+                core::ptr::write_volatile(addr as *mut u8, (color & 0xFF) as u8);
+                core::ptr::write_volatile((addr + 1) as *mut u8, ((color >> 8) & 0xFF) as u8);
+                core::ptr::write_volatile((addr + 2) as *mut u8, ((color >> 16) & 0xFF) as u8);
+            } else {
+                core::ptr::write_volatile(addr as *mut u32, color);
+            }
         }
     }
 
@@ -2155,10 +2425,19 @@ impl Framebuffer {
         }
         let addr = self.base as usize + self.off(x, y);
         // SAFETY: 前置条件 —— 坐标已界内检查，映射面同 [`Framebuffer::px`]。
-        // 不变式 —— read_volatile 防删除/合并。
+        // 不变式 —— read_volatile 防删除/合并；24bpp 域三字节包读归一。
         // 并发 —— 自检段单语境读（无并发写者）。
         // 违反后果 —— 同 [`Framebuffer::px`]。
-        unsafe { core::ptr::read_volatile(addr as *mut u32) }
+        unsafe {
+            if self.bpp == 24 {
+                let b = core::ptr::read_volatile(addr as *const u8) as u32;
+                let g = core::ptr::read_volatile((addr + 1) as *const u8) as u32;
+                let r = core::ptr::read_volatile((addr + 2) as *const u8) as u32;
+                (r << 16) | (g << 8) | b
+            } else {
+                core::ptr::read_volatile(addr as *const u32)
+            }
+        }
     }
 
     /// 损伤盒重绘：bbox 先与屏幕全幅求交（mirror [`Rect`] 语义）裁剪，

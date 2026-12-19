@@ -53,6 +53,15 @@ global_asm! {
     // mboot.c32/QEMU -kernel 扫描域只取 MB1 头，零互扰。最小头 = 魔数
     // 0xE85250D6 + arch i386 + 长度 + 校验和 + end tag（v0 无信息请求 tag
     // ——mmap/cmdline/module 均由引导器默认集提供）。
+    //
+    // M70 framebuffer 请求 tag（type 5）：**UEFI 黑屏病灶的第二半收口**
+    // ——M67–M69b 谱 GRUB 恒交 type=1 文本 fb tag（grub.cfg 文本控制台
+    // 域 GRUB 从未设图形模式 → 内核旧谱无车道消费 = 真机 UEFI 全黑屏）
+    // ——MB2 规范谱系：内核头携带 framebuffer tag 即触发引导器设定图形
+    // 模式（GRUB multiboot_mbi2 域：grub_video_set_mode(auto) → GOP
+    // 线性 LFB → 交接 tag type=2 RGB + 几何/pitch 全谱）。width/height/
+    // depth 三零 = any——GRUB auto 取 GOP 优选模式（OVMF 实测谱在
+    // m70_uefi_gop_verify.py 证据域）。
     ".section .multiboot2, \"a\", @progbits",
     ".balign 8",
     "mb2_header_start:",
@@ -60,6 +69,12 @@ global_asm! {
     ".long 0",                        // arch：i386 保护模式
     ".long mb2_header_end - mb2_header_start", // 头总长（含 end tag）
     ".long -(0xE85250D6 + 0 + (mb2_header_end - mb2_header_start))", // 校验和 = -(魔数+arch+头长)
+    ".short 5, 0",                    // M70 framebuffer 请求 tag：type=5，flags=0（可选）
+    ".long 20",                       // tag 长 = 8 头 + 12 域
+    ".long 0",                        // width = 0（any——GRUB auto 取 GOP 优选）
+    ".long 0",                        // height = 0
+    ".long 0",                        // depth = 0
+    ".balign 8",                      // spec 补齐：tag 尾（16+20=36）非 8 倍数——next tag 须 8 字节界（首割实录：缺补齐 = GRUB 头解析崩 → 零引导）
     ".short 0", ".short 0", ".long 8", // end tag：type=0 flags=0 size=8
     "mb2_header_end:",
 

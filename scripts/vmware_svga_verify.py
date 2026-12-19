@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""M69/M69b vmware-svga 显示验证：QEMU -vga vmware + fastboot + QMP screendump 像素分析。
+"""M69/M69b/M70 vmware-svga 显示验证：QEMU -vga vmware + fastboot + QMP screendump 像素分析。
 
 用法: python3 vmware_svga_verify.py <kernel.bin> <initrd串> <seabios> <qemudata> <qemu-bin> <out-log>
 判定:
   1. 串口证据 src=vmware-svga2 + BOOTPERF + ticks>=1 + LUMINA-FB-VMSVGA 自适应证据行
-  2. screendump 像素对账——**几何自适应（M69b）**：屏宽高从串口证据行
-     解析（tgt=WxH），采样点按实际几何推导（顶栏/背景/时钟区）；
-     非黑占比 + 采样色双判据。
+  2. screendump 像素对账——几何自适应（M69b）：屏宽高从串口证据行解析
+     （tgt=WxH），采样点按实际几何推导；非黑占比 + 采样色双判据。
+     M70 桌面改版：渐变背景镜像公式（bg_row）+ 面板色 0x0B1322 +
+     青绿强调线采样点随行对账。
   3. M69b 双段式 setmode：QEMU vmsvga 表面重建怪癖（fw == 初态表面 →
      单段永不重建）→ 挂 -vnc 监听（DCL 注册 → gui 定时器在环 →
      1080p→fw 两段各自重建表面）。无 -display none（无 DCL 无定时器）。
@@ -195,16 +196,33 @@ if m:
 def get(x, y):
     o = (y * w + x) * 3
     return (px[o] << 16) | (px[o + 1] << 8) | px[o + 2]
-# face 采样（几何自适应——顶栏 y<28 / 背景 / 屏底状态行上沿；采样点
-# 避开文字域）：顶栏 (w/2, 3) + (w/4, 26)；背景 (w/4, h*5//8) +
-# (w*15//16, h*23//24)。
+# face 采样（M70 改版——渐变镜像公式同谱对账）：
+#   顶栏面板 y<36：(w/2, 3) + (w/4, 30) → 0x0B1322
+#   顶栏下缘强调线 y=36,37：(w/2, 36) → 0x2FE6C8
+#   渐变背景：(w/4, h*5//8) + (w*15//16, h*11//12) → bg_row(y,h)〔避开底栏〕
+#   底栏面板：(w/2, h-16) → 0x0B1322（避开文字行 y=h-24..h-9）
+def bg_row(y, h):
+    """M70 渐变行色镜像（main.rs desktop_bg_row_color 同谱：
+    t = y*256//(h-1)，逐通道线性插值 0x0A1228→0x14264F）。"""
+    BG_TOP, BG_BOT = 0x0A1228, 0x14264F
+    if h <= 1:
+        return BG_TOP
+    yy = max(0, min(y, h - 1))
+    t = yy * 256 // (h - 1)
+    def ch(s):
+        top, bot = (BG_TOP >> s) & 0xFF, (BG_BOT >> s) & 0xFF
+        v = top + (bot - top) * t // 256
+        return max(0, min(255, v))
+    return (ch(16) << 16) | (ch(8) << 8) | ch(0)
 def near(c, want, tol=0x12):
     return all(abs(((c >> s) & 0xFF) - ((want >> s) & 0xFF)) <= tol for s in (0, 8, 16))
 checks = [
-    (f"topbar({w//2},3)", get(w // 2, 3), 0x223A5E),
-    (f"topbar({w//4},26)", get(w // 4, 26), 0x223A5E),
-    (f"bg({w//4},{h*5//8})", get(w // 4, h * 5 // 8), 0x101C2E),
-    (f"bg({w*15//16},{h*23//24})", get(w * 15 // 16, h * 23 // 24), 0x101C2E),
+    (f"topbar({w//2},3)", get(w // 2, 3), 0x0B1322),
+    (f"topbar({w//4},30)", get(w // 4, 30), 0x0B1322),
+    (f"accent({w//2},36)", get(w // 2, 36), 0x2FE6C8),
+    (f"bg({w//4},{h*5//8})", get(w // 4, h * 5 // 8), bg_row(h * 5 // 8, h)),
+    (f"bg({w*15//16},{h*11//12})", get(w * 15 // 16, h * 11 // 12), bg_row(h * 11 // 12, h)),
+    (f"statusbar({w-64},{h-16})", get(w - 64, h - 16), 0x0B1322),
 ]
 for name, c, want in checks:
     good = near(c, want)
@@ -214,7 +232,7 @@ for name, c, want in checks:
 nb = sum(1 for i in range(0, min(len(px), w * h * 3), 3) if px[i] | px[i + 1] | px[i + 2])
 tot = min(len(px), w * h * 3) // 3
 ratio = nb / tot
-print(f"[shot] non-black = {nb}/{tot} = {ratio:.1%}（黑屏病灶翻账证据；face 背景/顶栏全域非黑）")
+print(f"[shot] non-black = {nb}/{tot} = {ratio:.1%}（黑屏病灶翻账证据；渐变背景/面板全域非黑）")
 ok &= ratio > 0.9
 print("VERDICT:", "PASS" if ok else "FAIL")
 sys.exit(0 if ok else 1)

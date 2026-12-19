@@ -143,14 +143,19 @@ ISO 引导菜单提供两个入口（BIOS `boot:` 提示符 / UEFI GRUB 菜单�
 败项 + sched 锁同核重入族死锁挂账（M67 t112 谱同族——独立诊断批次裁
 决中），双核域全谱绿轮维持。
 
-### M69 显示双车道（v0.54.0 起——VMware 显示修复）
+### 显示三车道链（M70 起——引导黑屏三病灶收口）
 
-内核 fb bring-up 链化：stdvga dispi（QEMU 参考环境首车道——行为与
-M23-B 逐位同谱）→ **VMware SVGA II 二车道**（PCI 15ad:0405 + BAR0
-I/O 端口对 + BAR1 VRAM——直写帧缓冲模式，QEMU `-vga vmware` 设备模
-型逐像素实测 PASS）。VMware/VMware 域从「fb 探测恒失败 → 桌面无屏
-可画」翻案为 1920×1080×32 双车道可达；桌面 face（顶栏/欢迎横幅/
-时钟/状态行）入场即真画面，BEAT 行 `ticks` 每拍递增 = GUI 活体自证。
+内核 fb bring-up 链（车道优先序）：**MB2 引导器帧缓冲**〔GRUB EFI
+GOP/VBE 固件祝福模式——真机 UEFI 域主车道，内核 MB2 头 framebuffer
+请求 tag 触发图形模式交接；32bpp 掩码 xRGB 采纳契约〕→ **stdvga dispi**
+〔QEMU 参考域〕→ **VMware SVGA II**〔PCI 15ad:0405——实机 BAR 双布局
+谱系：BAR0=MMIO/BAR1=VRAM/BAR2=I/O，I/O 基址三梯 BAR0→BAR2→0x4560
++ SVGA II ID 握手 fail-closed 兜底——M70 实机黑屏主病灶收口〕。
+pitch/bpp/几何运行时化全链（4K 域 32 MiB 画布覆盖）；桌面 face（渐变
+底 + 双面板 + 4× wordmark + 系统信息面 + 状态栏——M70 美化改版）入场
+即真画面，BEAT 行 `ticks` 每拍递增 = GUI 活体自证。三域像素级验证：
+`-vga vmware` 1080p 全采样精确 + OVMF UEFI 回退谱 + 温复位二次引导，
+全部 PASS（证据日志随 m70fix 交付）。
 
 ISO 工具链 = xorriso 单一构建器（完整性闸 fail-visible——ISOLINUX 件闸 +
 EFI 模块闸 + mtools 闸，零静默回退）。系统 PATH 与 `LUMINA_ISO_CLOSURE`
