@@ -56,6 +56,9 @@ prism.workspace = true
 loom.workspace = true
 cascade.workspace = true
 glyph.workspace = true
+# M74-STREAM 流曜纵深批次：Ripple 弹簧物理求解器（Dock 悬停连续缩放 +
+# 点击涟漪环——半隐式欧拉确定性步进，物理常量参数库 STANDARD/SNAPPY）。
+ripple.workspace = true
 # M31-N1：scancode set 1 翻译面单一事实源消费（驱动旁路缩编首割——
 # 纯函数零依赖外移，电气/机制面留 kernel::kbd 本体）
 morse.workspace = true

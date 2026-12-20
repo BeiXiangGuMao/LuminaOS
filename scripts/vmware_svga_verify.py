@@ -233,7 +233,8 @@ def card_base(y, h):
 def near(c, want, tol=0x12):
     return all(abs(((c >> s) & 0xFF) - ((want >> s) & 0xFF)) <= tol for s in (0, 8, 16))
 # 采样点几何（与 main.rs fluid_dock_geometry / paint_card 同谱推导）。
-dock_w = 24 * 2 + 96 * 4
+# M74-STREAM：Dock 五槽扩容（terminal/folder/record/network/close）。
+dock_w = 24 * 2 + 96 * 5
 dock_x, dock_y = (w - dock_w) // 2, h - 72 - 16
 card_w = min(640, w - 32)
 card_x = (w - card_w) // 2
@@ -265,7 +266,8 @@ ok &= cur_white
 # Dock 图标在环（glyph 48 档——图标窗内前景像素非玻璃底色；图标窗
 # = (slot, dock_y+12) 48×48——窗内扫描任意墨迹）。
 icon_seen = False
-for si in (0, 1):
+# M74：slot0 terminal + slot4 network（新图标墨迹双锚——五槽两端）。
+for si in (0, 4):
     slot_x = dock_x + 24 + si * 96
     for yy in range(dock_y + 12, dock_y + 60):
         for xx in range(slot_x + 4, slot_x + 44):

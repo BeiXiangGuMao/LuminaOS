@@ -803,3 +803,176 @@ pub fn aux_pump() -> usize {
     }
     produced
 }
+
+// ---------------------------------------------------------------------------
+// M74-USBPTR：USB 指针设备车道（xHCI HID 合流承载面）
+// ---------------------------------------------------------------------------
+//
+// 意象与分层（PS/2 aux 双车道同谱的 USB 域镜像）：
+// - 电气车道（`crate::xhci`）：xHCI 主控 → usb-mouse（boot 4 B rel 报告）
+//   + usb-tablet（report 6 B abs 报告）双器件 EP1 IN 真件字节流域；
+// - 指针生产车道（本节 [`usb_ptr_poll`]）：桌面常驻环 10ms 子拍调用
+//   [`crate::xhci::ptr_poll_peek`] 零忙等悬置轮询（armed 语义——无数据
+//   NAK 悬挂零成本，报告到达单目出域）→ [`usb_ptr_consume`] 合流消费
+//   （相对域 dx/dy 累积 / 绝对域 0..=0x7FFF 屏域线性映射 → 光标寄存
+//   [`AUX_CUR_X`]/[`AUX_CUR_Y`] + [`crate::waycomp::input_pointer_motion`]
+//   motion 生产 + 按钮沿检测 [`input_pointer_button`] + 轮轴族
+//   [`input_pointer_axis`]——aux_emit_packet 同谱纪律）。
+//
+// 极性域注记（两源差异——解码面分立承载）：
+// - PS/2：正 dy = 向上（屏 y 递减——`aux_emit_packet` 出口反转）；
+// - USB HID：正 dy = 向下（屏 y 递增——零反转直加）；
+// - USB wheel：QEMU hid_pointer_poll 出口已反极性（+1 = 向上滚动）。
+
+/// USB 指针按钮位域（当前拍——deskwin 按钮车道联合读面，与 PS/2
+/// [`aux_buttons`] 按位或合成桌面按钮态）。
+static USB_PTR_BTN: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+/// USB 指针 motion 生产计数（位移非零拍——取证面）。
+pub static USB_PTR_MOTIONS: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(0);
+/// USB 指针按钮沿计数（取证面）。
+pub static USB_PTR_BTNS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+/// USB 指针轮轴事件计数（取证面）。
+pub static USB_PTR_AXES: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+/// USB 指针器件在场位图（bit0 = mouse / bit1 = tablet——System 窗直读面）。
+pub static USB_PTR_DEVS: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
+/// USB 指针按钮位域读面（deskwin 按钮车道联合消费）。
+pub fn usb_ptr_buttons() -> u8 {
+    USB_PTR_BTN.load(core::sync::atomic::Ordering::Acquire)
+}
+
+/// USB 指针健康度四元读面（motions / btns / axes / devs——System 窗
+/// mouse 行 USB 侧直读 + t224 对账域）。
+pub fn usb_ptr_counts() -> (usize, usize, usize, u8) {
+    (
+        USB_PTR_MOTIONS.load(core::sync::atomic::Ordering::Acquire),
+        USB_PTR_BTNS.load(core::sync::atomic::Ordering::Acquire),
+        USB_PTR_AXES.load(core::sync::atomic::Ordering::Acquire),
+        USB_PTR_DEVS.load(core::sync::atomic::Ordering::Acquire),
+    )
+}
+
+/// 绝对轴 → 屏域线性映射（0..=0x7FFF → 0..=span-1——整域定比分，
+/// 无浮点确定性：v = (a × (span-1)) / 0x7FFF）。
+fn usb_abs_to_screen(v: i32, span: i32) -> i32 {
+    if span <= 1 {
+        return 0;
+    }
+    let v = v.clamp(0, morse::hid::TABLET_AXIS_MAX);
+    ((v as i64 * (span as i64 - 1)) / i64::from(morse::hid::TABLET_AXIS_MAX)) as i32
+}
+
+/// USB 指针报告消费（合流出口——aux_emit_packet 同谱纪律）：光标态
+/// 无条件寄存（M73 光标态无条件化继承）+ 零位移零 motion 重发（位移域
+/// 出域闸）+ 按钮沿差分（bit0/1/2 → evdev BTN_*）+ 轮轴族（120 轮单位
+/// 原字 + wheel 源 + frame 分组终结）。
+///
+/// - `abs`：true = tablet 绝对域（a/b = 0..=0x7FFF 坐标）；false = mouse
+///   相对域（a/b = dx/dy 增量——HID 极性 dy 正 = 向下零反转）。
+/// - `wheel`：QEMU 谱 +1 = 向上滚动（hid_pointer_poll 出口反极性域）。
+fn usb_ptr_consume(abs: bool, a: i32, b: i32, buttons: u8, wheel: i8) {
+    let w = crate::fb::width() as i32;
+    let h = crate::fb::height() as i32;
+    let (nx, ny) = if abs {
+        (
+            usb_abs_to_screen(a, w).clamp(0, (w - 1).max(0)),
+            usb_abs_to_screen(b, h).clamp(0, (h - 1).max(0)),
+        )
+    } else {
+        (
+            (AUX_CUR_X.load(core::sync::atomic::Ordering::Acquire) + a).clamp(0, (w - 1).max(0)),
+            (AUX_CUR_Y.load(core::sync::atomic::Ordering::Acquire) + b).clamp(0, (h - 1).max(0)),
+        )
+    };
+    let moved = nx != AUX_CUR_X.load(core::sync::atomic::Ordering::Acquire)
+        || ny != AUX_CUR_Y.load(core::sync::atomic::Ordering::Acquire);
+    AUX_CUR_X.store(nx, core::sync::atomic::Ordering::Release);
+    AUX_CUR_Y.store(ny, core::sync::atomic::Ordering::Release);
+    if moved {
+        let _ = crate::waycomp::input_pointer_motion(nx, ny);
+        USB_PTR_MOTIONS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    }
+    // 按钮沿差分（与 aux_emit_packet 同谱——evdev BTN_LEFT/RIGHT/MIDDLE）。
+    let prev = USB_PTR_BTN.swap(buttons & 0x07, core::sync::atomic::Ordering::AcqRel);
+    for bit in 0..3u32 {
+        let mask = 1u8 << bit;
+        if buttons & mask != prev & mask {
+            let code = match bit {
+                0 => 0x110u32, // BTN_LEFT
+                1 => 0x111u32, // BTN_RIGHT
+                _ => 0x112u32, // BTN_MIDDLE
+            };
+            let state = if buttons & mask != 0 { 1 } else { 0 };
+            let _ = crate::waycomp::input_pointer_button(code, state);
+            USB_PTR_BTNS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    // 轮轴族（增量 ≠ 0 生产——120 轮单位原字 + wheel 源 + frame 收束）。
+    if wheel != 0 {
+        use prism::wayland::{AXIS_SOURCE_WHEEL, AXIS_VERTICAL_SCROLL};
+        let _ = crate::waycomp::input_pointer_axis(
+            AXIS_VERTICAL_SCROLL,
+            i32::from(wheel) * WHEEL_NOTCH_RAW,
+            AXIS_SOURCE_WHEEL,
+        );
+        let _ = crate::waycomp::input_pointer_frame();
+        USB_PTR_AXES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// USB 指针车道轮询（M74-USBPTR 桌面承载面——desktop_input_poll 步①.5
+/// 承载）：登记面快照 → [`crate::xhci::ptr_poll_peek`] 零忙等悬置轮询
+/// （有界 4 目出域/拍——10ms 子拍环预算域）→ mouse boot 4 B / tablet
+/// report 6 B 解码合流 → 回写登记面。器件缺席（soft 域——QEMU 无
+/// xHCI / 无指针器件拓扑）即零轮询直退（found_dev None 快径）。
+///
+/// 调用域 = kmain 桌面常驻环 10ms 子拍（任务语境——与自检域
+/// `mouse_poll_report`/`tablet_poll_report` 忙等拉取零交叠：自检先于
+/// 常驻环完结，armed 悬置域稳态零争用）。
+pub fn usb_ptr_poll() {
+    let Some(mut dev) = crate::xhci::found_dev() else {
+        return; // 无 xHC（零模型域）——零轮询直退
+    };
+    let mut devs = 0u8;
+    if dev.mouse_slot != 0 && dev.mouse_ep1_state == 1 {
+        devs |= 1;
+    }
+    if dev.tablet_slot != 0 && dev.tablet_ep1_state == 1 {
+        devs |= 2;
+    }
+    for _ in 0..4 {
+        match crate::xhci::ptr_poll_peek(&mut dev) {
+            Some(crate::xhci::PtrReport::Mouse(rep)) => {
+                // boot 4 B：[btn, dx, dy, wheel]——HID 极性 dy 正 = 向下。
+                usb_ptr_consume(
+                    false,
+                    i32::from(rep[1] as i8),
+                    i32::from(rep[2] as i8),
+                    rep[0],
+                    rep[3] as i8,
+                );
+            }
+            Some(crate::xhci::PtrReport::Tablet(rep)) => {
+                if let Some(t) = morse::hid::decode_tablet(&rep) {
+                    usb_ptr_consume(true, t.x, t.y, t.buttons, t.wheel);
+                }
+            }
+            None => break, // 事件环净——本拍出域收束
+        }
+    }
+    crate::xhci::put_dev(&dev);
+    USB_PTR_DEVS.store(devs, core::sync::atomic::Ordering::Release);
+}
+
+/// abs→屏域映射纯核取证（M74-USBPTR t224 NEG 段——合成屏宽域金值：
+/// 满域 0x7FFF → span-1 / 零域 0 → 0 / 中域定比分〔0x4000@1920 = 3840〕
+/// / 单位跨度退化 0）。
+pub fn usb_abs_map_probe() -> bool {
+    usb_abs_to_screen(0x7FFF, 1920) == 1919
+        && usb_abs_to_screen(0x7FFF, 1280) == 1279
+        && usb_abs_to_screen(0, 1920) == 0
+        && usb_abs_to_screen(0x4000, 1920) == (0x4000i64 * 1919 / 0x7FFF) as i32
+        && usb_abs_to_screen(0x2000, 1280) == (0x2000i64 * 1279 / 0x7FFF) as i32
+        && usb_abs_to_screen(0x7FFF, 1) == 0
+}

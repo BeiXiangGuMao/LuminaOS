@@ -99,8 +99,14 @@ const HEAP_SIZE: usize = 16 * 1024 * 1024;
 /// **M64 续批一笔**（笔147 ANNOUNCE t220 lumina_window 常驻公告面翻账 + 真客户端
 /// bind 车道——常驻公告 156→192 B 六目 + WC_SVC/INPUT 双 ELF gen 同源随行——标记五件
 /// T220-ANN/BIND/STACK/NEG/OK，双面板 532→537〔S8 required 485→490 + longrun 493→498〕）
-/// + SELFTEST 219→220/220。**M65 开工批两笔**（笔148 PMWIN t221 物理机专属窗六项——R1 bit24 物理判读 + R3 24h-72h + R1′ 真机电域 + R4 真 ICD + R6 人手真件 + R8 真损域六窗，真机窗六窗齐现 + 记录式锚窗全缺专属语义 + boot 闸；笔149 KLOGOUT t222 klog 出域消费面——SYS_KLOG_SNAPSHOT(52) 行格式化出域 + SYS_KLOG_CLOCK(53) ts_ms 直读，ABI v0.26→v0.27；双面板 537→548〔S8 required 490→501 + longrun 498→509——十一标记双面入列〕）+ SELFTEST 220→222/222。**M65 续批一笔**（笔150 PXWIN t223 像素级渲染接线——pmwin 窗槽 → fb 合成执行器窗格：右缘诊断列纵排 pane_rect 纯函数金值 + pane_px 三域像素面〔边框环 PMWIN_EDGE + 标题带 waycomp::title_bar_text_px 同带同源 + 内域透明〕+ surf_register/surf_px_write 官方车道逐像素写面 + fb_compose_tick 逐像素仲裁 + 屏域读回三域金值 + retire 卸绘清场域可移植收口；随行笔151 ATTRDX 归因器 DX 无 census 项——attr 模块单事实源抽出 + attribute 子命令 + 宿主测试五件；双面板 548→558〔S8 required 501→506 + longrun 509→514——五标记双面入列〕）+ SELFTEST 222→223/223。
-const SELFTEST_TOTAL: usize = 223;
+/// + SELFTEST 219→220/220。**M65 开工批两笔**（笔148 PMWIN t221 物理机专属窗六项——R1 bit24 物理判读 + R3 24h-72h + R1′ 真机电域 + R4 真 ICD + R6 人手真件 + R8 真损域六窗，真机窗六窗齐现 + 记录式锚窗全缺专属语义 + boot 闸；笔149 KLOGOUT t222 klog 出域消费面——SYS_KLOG_SNAPSHOT(52) 行格式化出域 + SYS_KLOG_CLOCK(53) ts_ms 直读，ABI v0.26→v0.27；双面板 537→548〔S8 required 490→501 + longrun 498→509——十一标记双面入列〕）+ SELFTEST 220→222/222。**M65 续批一笔**（笔150 PXWIN t223 像素级渲染接线——pmwin 窗槽 → fb 合成执行器窗格：右缘诊断列纵排 pane_rect 纯函数金值 + pane_px 三域像素面〔边框环 PMWIN_EDGE + 标题带 waycomp::title_bar_text_px 同带同源 + 内域透明〕+ surf_register/surf_px_write 官方车道逐像素写面 + fb_compose_tick 逐像素仲裁 + 屏域读回三域金值 + retire 卸绘清场域可移植收口；随行笔151 ATTRDX 归因器 DX 无 census 项——attr 模块单事实源抽出 + attribute 子命令 + 宿主测试五件；双面板 548→558〔S8 required 501→506 + longrun 509→514——五标记双面入列〕）+ SELFTEST 222→223/223。**M74 开工批两笔**（笔148′ USBPTR t224 usb-tablet
+///   EP1 真件车道〔根口 3 类型驱动绑定 + config 族协议判读闸 proto=0x00/
+///   maxpkt=8/interval=4 + QMP abs 注入 6 B report 字节流 + 绝对坐标
+///   金值 + 零忙等悬置轮询桌面车道〕+ 笔152 STREAM t225 流曜纵深〔动态取色管线
+///   〔覆盖/最近带取色 + luma≥132 钳制提亮 + 品牌回退〕+ Ripple 弹簧确定性
+///   〔SNAPPY 1.0→1.05 收敛 + 回落可逆〕+ 图标集扩容 v0.2〔search/network/
+///   power/home〕+ Dock 三态语义核〕，SELFTEST 223→225/225）。
+const SELFTEST_TOTAL: usize = 225;
 
 /// M60-SLIRPEXT 外部真会话承接引导旗标（multiboot1 cmdline 含
 /// "netecho" 置位——批跑收口域分流闸）。
@@ -14338,6 +14344,221 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
         ok
     }
 
+    /// t224 USB tablet 真件车道执行体（M74-USBPTR——usb-tablet EP1 report
+    /// 协议 6 B 字节流域）：ENUM 段（类型驱动绑定兑现取证：tablet 槽位/
+    /// 端口/slot 状态/EP1 Running + 描述符三元 proto/maxpkt/interval 判读
+    /// 金值）→ REAL 段（QMP abs 注入臂 D → 真件报告字节流 → 绝对坐标
+    /// 解码金值 + 释放拍）→ NEG 段（零注入零报告纪律 + 解析闸拒收矩阵
+    /// + 绝对→屏域映射纯函数金值）。
+    fn t224_run(log: &mut DualLog) -> bool {
+        let mut ok = true;
+        let mut dev = xhci::found_dev();
+        // (a) ENUM：类型驱动绑定兑现取证（tablet 槽三段命令链 + 协议闸）。
+        let enum_ok = dev.as_ref().is_some_and(|d| {
+            d.tablet_slot != 0
+                && d.tablet_port > 0
+                && d.tablet_port != d.port
+                && d.tablet_slot_state == xhci::SL_STATE_CONFIGURED
+                && d.tablet_ep1_state == 1
+                && d.tablet_slot != d.slot
+                && d.tablet_slot != d.kbd_slot
+                && d.tablet_slot != d.mouse_slot
+        });
+        let t_slot = dev.as_ref().map(|d| d.tablet_slot).unwrap_or(0);
+        let t_port = dev.as_ref().map(|d| d.tablet_port).unwrap_or(0);
+        let t_state = dev.as_ref().map(|d| d.tablet_slot_state).unwrap_or(0);
+        let t_ep1 = dev.as_ref().map(|d| d.tablet_ep1_state).unwrap_or(0);
+        let _ = writeln!(
+            log,
+            "LUMINA-T224-ENUM tablet_slot={t_slot} port={t_port} slot_state={t_state} ep1_state={t_ep1}（enum 段——usb-tablet 三段命令链 + 类型驱动绑定：Enable Slot → Address（RouteString 0 直连根口）→ Configure EP1〔report 协议 6 B 谱〕——mouse 车道独立槽位域）"
+        );
+        ok &= enum_ok;
+        // (b) DESC：配置描述符族判读三元金值（proto 0x00 = tablet 绝对
+        //     谱〔无 boot 协议〕+ maxpkt 8 + interval 4——QEMU FS 实谱
+        //     〔dev-hid.c desc_iface_tablet：bInterval=0x04；usb-mouse 同
+        //     域 0x0a 谱互异——tablet 报告节奏 4ms 域实测回读定谳〕）。
+        let t_proto = dev.as_ref().map(|d| d.tablet_proto).unwrap_or(0xFF);
+        let t_maxpkt = dev.as_ref().map(|d| d.tablet_maxpkt).unwrap_or(0);
+        let t_iv = dev.as_ref().map(|d| d.tablet_interval).unwrap_or(0);
+        let desc_ok = t_proto == 0x00 && t_maxpkt == 8 && t_iv == 4;
+        let _ = writeln!(
+            log,
+            "LUMINA-T224-DESC proto={t_proto:#04x} maxpkt={t_maxpkt} interval={t_iv}（desc 段——config 族 34 B 真件回读：bInterfaceProtocol=0x00〔tablet 无 boot 协议——恒 report 协议〕+ wMaxPacketSize=0x08 + bInterval=0x04〔QEMU usb-tablet FS 实谱——首割回测定谳：预埋 0x0a 系谱误判，mouse 0x0a/tablet 0x04 两器件互异〕）"
+        );
+        ok &= desc_ok;
+        // (c) REAL：ARM 段（宿主 QMP abs 注入臂 D 击发域：abs x=0x4000 /
+        //     y=0x2000 / 左键按下）→ 数据窗（8 s）真件报告逐目消费。
+        let mut st = morse::hid::HidState::new();
+        let mut recv = 0usize;
+        let mut first_rep = [0u8; 6];
+        let mut abs_gold = false;
+        let _ = writeln!(log, "LUMINA-T224-ARM（arm 段——等待宿主 QMP 注入臂 D 击发域：abs x=0x4000 / y=0x2000 / 左键按下——真件报告字节源）");
+        let deadline = ostd::time::now() + 800;
+        while ostd::time::now() < deadline && recv < 8 {
+            let Some(d) = dev.as_mut() else {
+                break;
+            };
+            if let Some(rep) = xhci::tablet_poll_report(d) {
+                recv += 1;
+                if recv == 1 {
+                    first_rep = rep;
+                }
+                st.feed_tablet(&rep);
+                if let Some(t) = morse::hid::decode_tablet(&rep) {
+                    if t.x == 0x4000 && t.y == 0x2000 && t.buttons & 1 != 0 {
+                        abs_gold = true;
+                    }
+                }
+                if abs_gold && st.tablet_reports >= 1 {
+                    break;
+                }
+            }
+        }
+        if let Some(d) = dev.as_ref() {
+            xhci::put_dev(d);
+        }
+        let _ = writeln!(
+            log,
+            "LUMINA-T224-EP1 recv={recv} b0={:#x} b1={:#x} b2={:#x} b3={:#x} b4={:#x} b5={:#x}（ep1 段——根口 3 真件字节流：QMP abs/btn 注入 → usb-tablet report 协议 6 B 真字节流域〔b0-5 = 首目报告字节原值——报告自器件硬件域产出非内核合成；b1..2 = X16LE / b3..4 = Y16LE〕）",
+            first_rep[0], first_rep[1], first_rep[2], first_rep[3], first_rep[4], first_rep[5]
+        );
+        ok &= recv >= 1 && abs_gold;
+        // (d) ARM2 段（释放 + 移位拍：abs x=0x6000 / y=0x5000 / 左键释放）。
+        let _ = writeln!(log, "LUMINA-T224-ARM2（arm2 段——绝对域兑现，等待宿主 QMP 注入臂 D2：abs x=0x6000 / y=0x5000 / 左键释放拍）");
+        let mut dev2 = xhci::found_dev();
+        let mut rel_recv = 0usize;
+        let mut release_gold = false;
+        let deadline2 = ostd::time::now() + 800;
+        while ostd::time::now() < deadline2 && rel_recv < 4 {
+            let Some(d) = dev2.as_mut() else {
+                break;
+            };
+            if let Some(rep) = xhci::tablet_poll_report(d) {
+                rel_recv += 1;
+                st.feed_tablet(&rep);
+                if st.tablet_reports >= 2 {
+                    if let Some(t) = morse::hid::decode_tablet(&rep) {
+                        if t.x == 0x6000 && t.y == 0x5000 && t.buttons == 0 {
+                            release_gold = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(d) = dev2.as_ref() {
+            xhci::put_dev(d);
+        }
+        let _ = writeln!(
+            log,
+            "LUMINA-T224-DECODE tab_reports={} x_last={} y_last={} btn_seen={} release={release_gold}（decode 段——morse::hid 统一消费面合流：绝对坐标末值寄存 + 按钮沿 + 释放拍按钮归零）",
+            st.tablet_reports, st.tab_x_last, st.tab_y_last, st.btn_left_seen
+        );
+        ok &= release_gold && st.rejects == 0;
+        // (e) NEG：零注入零报告纪律（drain poll → None）+ 解析闸拒收
+        //     矩阵（长度/按钮越域）+ 绝对→屏域映射纯函数金值。
+        let mut dev3 = xhci::found_dev();
+        let drain_none = dev3.as_mut().and_then(xhci::tablet_poll_report).is_none();
+        if let Some(d) = dev3.as_ref() {
+            xhci::put_dev(d);
+        }
+        let neg_decode = morse::hid::decode_tablet(&[0; 5]).is_none()
+            && morse::hid::decode_tablet(&[0; 7]).is_none()
+            && morse::hid::decode_tablet(&[0x08, 0, 0, 0, 0, 0]).is_none()
+            && morse::hid::decode_tablet(&[0x01, 0x00, 0x40, 0x00, 0x20, 0x01])
+                .is_some_and(|t| t.x == 0x4000 && t.y == 0x2000 && t.wheel == 1);
+        // 映射纯核（kbd::usb_abs_to_screen 同谱金值——合成屏宽域）。
+        let map_ok = kbd::usb_abs_map_probe();
+        let _ = writeln!(
+            log,
+            "LUMINA-T224-NEG drain_none={drain_none} neg_decode={neg_decode} map={map_ok}（neg 段——零注入零报告纪律〔NAK 预算耗尽〕+ 解析闸拒收〔长度/按钮越域〕+ abs→屏域映射纯核金值〔0x7FFF→span-1 满域 / 0→0 零域 / 中域定比分〕）"
+        );
+        ok &= drain_none && neg_decode && map_ok;
+        if ok {
+            let _ = writeln!(log, "LUMINA-T224-OK");
+        }
+        ok
+    }
+
+    /// t225 流曜纵深批次执行体（M74-STREAM：动态取色管线 + Ripple 弹簧
+    /// 动效 + 图标集扩容 + Dock 三态语义核——四件纯核/常量域断言面）。
+    fn t225_run(log: &mut DualLog) -> bool {
+        let mut ok = true;
+        // (a) PALETTE——动态取色纯核（合成带谱确定性：带内覆盖取带色 +
+        //     luma 钳制提亮收敛 + 空谱品牌回退 + 提亮上限单调）。
+        let bands: [(i32, i32, i32, i32, i32, u32, u32); 3] = [
+            (0, 100, 640, 120, 12, FLUID_ACCENT, 26),
+            (80, 500, 1440, 90, 8, FLUID_CYAN, 18),
+            (-120, 700, 2160, 108, 10, FLUID_ACCENT, 22),
+        ];
+        // 带内覆盖（band1 中行）→ band1 色为基的提亮谱；非覆盖行 → 最近带。
+        let p_in = fluid_palette_from_bands(160, &bands);
+        let p_near = fluid_palette_from_bands(0, &bands); // band1 顶距 100 < band2 顶距 500
+        let p_empty = fluid_palette_from_bands(0, &[]);
+        let pal_ok = p_in == p_near // 同基色（覆盖与最近带同色）→ 同提亮谱
+            && p_empty == FLUID_ACCENT // 空谱品牌回退（表 2-3 退化域）
+            && fluid_luma(p_in) >= 132 // 亮度钳制收敛（可读域）
+            && p_in != FLUID_TEXT; // 提亮混合谱（非全量文本白——带色基因保持）
+        let _ = writeln!(
+            log,
+            "LUMINA-T225-PALETTE in={p_in:#010x} near={p_near:#010x} empty={p_empty:#010x} luma={}（palette 段——壁纸带谱派生主强调：覆盖/最近带取色 + luma≥132 钳制提亮 + 空谱品牌回退〔表 2-3 动态取色退化回退域〕）",
+            fluid_luma(p_in)
+        );
+        ok &= pal_ok;
+        // (b) SPRING——Ripple 弹簧确定性（SNAPPY 300/30 半隐式欧拉：
+        //     悬停档 1.0→1.05 收敛 + 回落可逆 + 有限域零 NaN——内核侧
+        //     与宿主测试同谱对账）。
+        let mut pos = 1.0f64;
+        let mut vel = 0.0f64;
+        let mut steps = 0u32;
+        while steps < 200 && !ripple::Spring::settled(pos, vel, 1.05) {
+            let (p, v) = ripple::SNAPPY.step(pos, vel, 1.05, 0.01);
+            pos = p;
+            vel = v;
+            steps += 1;
+        }
+        let up_ok = (pos - 1.05).abs() < 0.02 && pos.is_finite() && vel.is_finite();
+        while steps < 400 && !ripple::Spring::settled(pos, vel, 1.0) {
+            let (p, v) = ripple::SNAPPY.step(pos, vel, 1.0, 0.01);
+            pos = p;
+            vel = v;
+            steps += 1;
+        }
+        let down_ok = (pos - 1.0).abs() < 0.02;
+        let _ = writeln!(
+            log,
+            "LUMINA-T225-SPRING settle_up={up_ok} settle_down={down_ok} steps={steps} pos={pos:.3}（spring 段——Dock 悬停弹簧：SNAPPY 300/30 半隐式欧拉 1.0→1.05 收敛 + 回落可逆 + 物理常量确定性）"
+        );
+        ok &= up_ok && down_ok;
+        // (c) ICON——图标集扩容 v0.2（四枚新图标在册 + 同源档位合法）。
+        let icon_ok = ["search", "network", "power", "home"]
+            .iter()
+            .all(|n| glyph::raster::find(n).is_some())
+            && FLUID_DOCK_ICONS.len() == 5
+            && FLUID_DOCK_ICONS
+                .iter()
+                .all(|n| glyph::raster::find(n).is_some())
+            && FLUID_DOCK_TIPS.len() == 5;
+        let _ = writeln!(
+            log,
+            "LUMINA-T225-ICON icons={icon_ok} dock_slots=5（icon 段——glyph 注册表扩容 search/network/power/home 四枚 + Dock 名册五槽全在册〔24 源网格同源缩放纪律——宿主锚点测试双面随改〕）"
+        );
+        ok &= icon_ok;
+        // (d) SEMANTIC——Dock 三态语义核全谱（启动器语义单源）。
+        let sem_ok = dock_click_action(false, false) == 0
+            && dock_click_action(true, false) == 1
+            && dock_click_action(true, true) == 2;
+        let _ = writeln!(
+            log,
+            "LUMINA-T225-SEMANTIC three_state={sem_ok}（semantic 段——Dock 启动器三态语义核：未开→开〔0〕/ 开而未顶置→聚焦抬升〔1〕/ 顶置→关闭〔2〕——点击 = 激活而非切换）"
+        );
+        ok &= sem_ok;
+        if ok {
+            let _ = writeln!(log, "LUMINA-T225-OK");
+        }
+        ok
+    }
+
     let t197 = t197_run(&mut log);
     report(&mut log, t197, "tcp-fast-rtx");
 
@@ -14417,6 +14638,12 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
 
     let t223 = t223_run(&mut log);
     report(&mut log, t223, "pmwin-pane-render");
+
+    let t224 = t224_run(&mut log);
+    report(&mut log, t224, "usb-tablet-ep1-real");
+
+    let t225 = t225_run(&mut log);
+    report(&mut log, t225, "stream-depth-batch");
 
     // t95) ash 启动链标本流程活体（M40-ASH2 备置 → **M41-笔① 转正**）
     //      ——栈 grow 缺陷族 × syscall entry 致命域修复落域（vmm.rs
@@ -15383,29 +15610,176 @@ fn desktop_face_paint_card() {
     crate::fb::stage_text_fg(vx, iy + step * 2, v2.as_bytes(), FLUID_TEXT);
 }
 
-/// Dock 图标槽几何（M72 流曜 3.4/5.1——四槽 terminal/folder/record/
-/// close，48 档同源网格；返回 (dock_x, dock_y, dock_w, slot_x[i])）。
-fn fluid_dock_geometry() -> (i32, i32, i32, [i32; 4]) {
+/// Dock 图标槽几何（M72 流曜 3.4/5.1 + M74-STREAM 语义联动扩容：五槽
+/// terminal/folder/record/network/close——四 app + close-all，48 档同源
+/// 网格；返回 (dock_x, dock_y, dock_w, slot_x[i])）。
+fn fluid_dock_geometry() -> (i32, i32, i32, [i32; 5]) {
     let w = crate::fb::width() as i32;
     let h = crate::fb::height() as i32;
-    let dock_w = 24 * 2 + FLUID_ICON_PITCH * 4;
+    let dock_w = 24 * 2 + FLUID_ICON_PITCH * 5;
     let dock_x = (w - dock_w) / 2;
     let dock_y = h - FLUID_DOCK_H - FLUID_DOCK_LIFT;
-    let mut slots = [0i32; 4];
+    let mut slots = [0i32; 5];
     for (i, s) in slots.iter_mut().enumerate() {
         *s = dock_x + 24 + i as i32 * FLUID_ICON_PITCH;
     }
     (dock_x, dock_y, dock_w, slots)
 }
 
-/// Dock 图标名册（glyph 注册表键序——5.1 48 档）。
-const FLUID_DOCK_ICONS: [&str; 4] = ["terminal", "folder", "record", "close"];
+/// Dock 图标名册（glyph 注册表键序——5.1 48 档；M74 第四 app = network）。
+const FLUID_DOCK_ICONS: [&str; 5] = ["terminal", "folder", "record", "network", "close"];
 
-/// 单枚 Dock 图标绘制（M72 流曜 5.1/5.3：glyph::raster 48 档光栅化 →
-/// 玻璃槽底上盖印；hover 域 = 放大 1.05× + 提亮〔50px 档位框 + 图标色
-/// 提亮〕——48×1.05=50.4 取 50px 档位框，图标本体 48 档同源。重绘窗
-/// 恒 52×52（悬停/常态双态全域——确定性恢复底零残影）。返回盖印像素
-/// 数（取证面）。
+/// Dock 悬停标签文案（M74-STREAM 语义联动——hover tooltip 域）。
+const FLUID_DOCK_TIPS: [&str; 5] = ["Terminal", "Files", "System", "Network", "Close all"];
+
+/// 相对亮度（0..255 快速域——BT.601 权重整数近似：77/150/28 >> 8）。
+fn fluid_luma(c: u32) -> u32 {
+    let r = (c >> 16) & 0xFF;
+    let g = (c >> 8) & 0xFF;
+    let b = c & 0xFF;
+    (r * 77 + g * 150 + b * 28) >> 8
+}
+
+/// 流曜动态取色管线（M74-STREAM——表 2-3「动态取色」主路径落域）：
+/// 极光带几何谱（[`fluid_band_specs`] 单一事实源）在锚行的覆盖/最近带
+/// 色 → **亮度钳制提亮**（暗底玻璃上的强调色 luma ≥ 132——逐次 25%
+/// 向 [`FLUID_TEXT`] 混合，上限 7 次：保带色基因的可读域收敛）→ 出域
+/// 主强调色。全谱无浮点（整数 blend + luma）——确定性重涂零漂移。
+///
+/// 管线语义：壁纸/极光带改谱 → 提取色随动（UI 强调色 = 壁纸派生而非
+/// 硬编码——「取色管线」的本义）；本域带色族与品牌曜紫同谱〔锚行落
+/// 点最近带 = band1/band3 曜紫〕，提亮后 hover 呈淡紫（≠ FLUID_TEXT
+/// 纯白——动态取色可见域）。
+fn fluid_palette_primary(y: i32, h: i32) -> u32 {
+    let w = crate::fb::width() as i32;
+    fluid_palette_from_bands(y, &fluid_band_specs(w, h))
+}
+
+/// 动态取色纯核（t225 断言面——零 fb 依赖：带谱参数化承载确定性）：
+/// 覆盖/最近带色 → 亮度钳制提亮（luma ≥ 132，上限 7 次向 FLUID_TEXT
+/// 混 25%）→ 出域主强调色；无带谱 = FLUID_ACCENT 品牌回退。
+fn fluid_palette_from_bands(y: i32, bands: &[(i32, i32, i32, i32, i32, u32, u32)]) -> u32 {
+    let mut best: Option<(i32, u32)> = None; // (垂直距离, 带色)
+    for &(_bx, by, _bw, bh, _br, bc, _ba) in bands.iter() {
+        let d = if y >= by && y < by + bh {
+            0 // 带内覆盖行
+        } else {
+            (y - by).abs().min((y - (by + bh - 1)).abs())
+        };
+        if best.is_none_or(|(bd, _)| d < bd) {
+            best = Some((d, bc));
+        }
+    }
+    let Some((_, mut c)) = best else {
+        return FLUID_ACCENT; // 无带谱（零分辨率域）——品牌回退
+    };
+    let mut lifts = 0;
+    while fluid_luma(c) < 132 && lifts < 7 {
+        c = fluid_blend(c, FLUID_TEXT, 64); // 25% 逐次提亮
+        lifts += 1;
+    }
+    c
+}
+
+/// Dock 悬停弹簧态（M74-STREAM Ripple 弹簧动效——半隐式欧拉 `SNAPPY`
+/// 300/30 物理常量驱动：pos = 图标缩放系数〔1.0 = 48px 基档〕，
+/// target = 悬停 1.05 / 常态 1.0；dt = 10ms 子拍距——确定性步进）。
+struct FluidDockSpring {
+    /// 缩放系数当前值（5 槽独立弹簧）。
+    pos: [f64; 5],
+    /// 速度当前值。
+    vel: [f64; 5],
+    /// 目标值（hover 档 1.05 / 常态 1.0）。
+    target: [f64; 5],
+    /// 已绘制档位整数尺寸（变更门控——零位移零重绘）。
+    painted: [i32; 5],
+}
+
+impl FluidDockSpring {
+    const fn new() -> Self {
+        FluidDockSpring {
+            pos: [1.0; 5],
+            vel: [0.0; 5],
+            target: [1.0; 5],
+            painted: [48; 5],
+        }
+    }
+}
+
+/// Dock 悬停弹簧单例（单写者 = kmain 桌面常驻环子拍——SpinLock 承载
+/// 借用窗纪律与既有 statics 同族）。
+static DOCK_SPRING: ostd::sync::SpinLock<FluidDockSpring> =
+    ostd::sync::SpinLock::new(FluidDockSpring::new());
+
+/// Dock 点击涟漪环态（M74-STREAM Ripple——半径弹簧 + 淡出：出生半径
+/// 6px → 目标 34px〔dock 内域〕，α 随进度 210→0；-1 = 无涟漪）。
+struct FluidRipple {
+    /// 涟漪源槽（-1 = 无）。
+    slot: i8,
+    /// 半径弹簧 pos/vel。
+    pos: f64,
+    vel: f64,
+}
+
+impl FluidRipple {
+    const fn new() -> Self {
+        FluidRipple {
+            slot: -1,
+            pos: 0.0,
+            vel: 0.0,
+        }
+    }
+}
+
+/// 涟漪环单例（同 DOCK_SPRING 单写者域）。
+static DOCK_RIPPLE: ostd::sync::SpinLock<FluidRipple> =
+    ostd::sync::SpinLock::new(FluidRipple::new());
+
+/// 涟漪出生半径（px）。
+const RIPPLE_R0: f64 = 6.0;
+/// 涟漪目标半径（px——dock 高度内域上限）。
+const RIPPLE_R1: f64 = 34.0;
+/// 涟漪峰值透明度（起始 α——随进度线性衰减）。
+const RIPPLE_A0: u32 = 210;
+
+/// 悬停标签绘制（M74-STREAM 语义联动——app 名 tooltip：槽位上方
+/// 18px 居中文本，动态取色主强调色）。返回绘制域宽（恢复面参数）。
+fn fluid_dock_tooltip_paint(slot: usize) -> i32 {
+    let w = crate::fb::width() as i32;
+    let h = crate::fb::height() as i32;
+    let (_dx, dy, _dw, slots) = fluid_dock_geometry();
+    let tip = FLUID_DOCK_TIPS[slot].as_bytes();
+    let tw = tip.len() as i32 * 8;
+    let tx = slots[slot] + 24 - tw / 2;
+    let ty = dy - 18;
+    // 槽名缩窄屏退场（标签越屏域即不绘——小屏几何防御）。
+    if tx < 2 || tx + tw > w - 2 || ty < FLUID_PANEL_H {
+        return 0;
+    }
+    crate::fb::stage_text_fg(tx, ty, tip, fluid_palette_primary(ty, h));
+    crate::fb::fb_damage_mark_kernel(tx, ty, tw as u32, 12);
+    tw
+}
+
+/// 悬停标签区域恢复（desktop_bg_restore 数学重放——确定性底）。
+fn fluid_dock_tooltip_clear(slot: usize) {
+    let w = crate::fb::width() as i32;
+    let (_dx, dy, _dw, slots) = fluid_dock_geometry();
+    let tip = FLUID_DOCK_TIPS[slot].as_bytes();
+    let tw = tip.len() as i32 * 8;
+    let tx = slots[slot] + 24 - tw / 2;
+    let ty = dy - 18;
+    if tx < 2 || tx + tw > w - 2 || ty < FLUID_PANEL_H {
+        return;
+    }
+    desktop_bg_restore(tx - 4, ty - 2, tw + 8, 16);
+}
+
+/// 单枚 Dock 图标绘制（M72 流曜 5.1/5.3 + M74-STREAM 动效升谱：
+/// glyph::raster 48 档光栅化 → 玻璃槽底上盖印；**悬停态 = Ripple 弹簧
+/// 连续缩放档（48..=51px——DOCK_SPRING 产者）+ 动态取色主强调着色**
+/// 〔hover 淡紫谱——原 FLUID_TEXT 纯白退役〕；常态 48 档原谱。重绘窗
+/// 恒 52×52（全档位域——确定性恢复底零残影）。返回盖印像素数。
 fn fluid_dock_icon_paint(idx: usize, hovered: bool) -> u64 {
     let (_dock_x, dock_y, _, slots) = fluid_dock_geometry();
     let Some(def) = glyph::raster::find(FLUID_DOCK_ICONS[idx]) else {
@@ -15417,12 +15791,19 @@ fn fluid_dock_icon_paint(idx: usize, hovered: bool) -> u64 {
     for b in buf.iter_mut() {
         *b = 0;
     }
-    let color: u32 = if hovered { FLUID_TEXT } else { FLUID_TEXT_DIM };
+    // 动态取色着色（M74-STREAM：hover = 壁纸派生主强调〔亮度钳制提亮
+    // 域〕；常态 = 次级文本原谱）。
+    let h = crate::fb::height() as i32;
+    let color: u32 = if hovered {
+        fluid_palette_primary(dock_y + 36, h)
+    } else {
+        FLUID_TEXT_DIM
+    };
     if glyph::raster::render(def, FLUID_ICON, color, buf, 48).is_err() {
         return 0;
     }
-    // 重绘窗（52×52——悬停 50px 域全覆盖；基底 = Dock 玻璃行基色〔确
-    // 定性恢复底〕）+ 图标盖印（48 常态 / 50 悬停——最近邻放大）。
+    // 重绘窗（52×52——悬停 50..51px 域全覆盖；基底 = Dock 玻璃行基色
+    // 〔确定性恢复底〕）+ 图标盖印（弹性档尺寸 48..=51——最近邻放大）。
     let win = 52i32;
     let wx = slots[idx] - 2;
     let wy = dock_y + (FLUID_DOCK_H - win) / 2;
@@ -15434,12 +15815,17 @@ fn fluid_dock_icon_paint(idx: usize, hovered: bool) -> u64 {
             n += 1;
         }
     }
-    let iw = if hovered { 50 } else { 48 };
+    // 档位尺寸：恒弹簧源（48×pos 四舍五入 48..=51——驻留/回落全程连续
+    // 动画；静止态 pos=1.0 → 48 与常谱逐位一致）。
+    let iw = {
+        let sp = DOCK_SPRING.lock();
+        ((48.0 * sp.pos[idx] + 0.5) as i32).clamp(48, 51)
+    };
     let ox = wx + (win - iw) / 2;
     let oy = wy + (win - iw) / 2;
     for dy in 0..iw {
         for dx in 0..iw {
-            // 放大域：1.05× 映射 = 源 48 网格中点对齐最近邻（d×48/iw）。
+            // 放大域：最近邻映射 = 源 48 网格（d×48/iw——同源缩放纪律）。
             let sx = dx * 48 / iw;
             let sy = dy * 48 / iw;
             let c = buf[(sy * 48 + sx) as usize];
@@ -15453,7 +15839,7 @@ fn fluid_dock_icon_paint(idx: usize, hovered: bool) -> u64 {
     n
 }
 
-/// Dock 悬停槽域（hover 检测几何窗——52×52 外扩容差）。
+/// Dock 悬停槽域（hover 检测几何窗——52×52 外扩容差；M74 五槽谱）。
 fn fluid_dock_hover_hit(cx: i32, cy: i32) -> i8 {
     let (_, dock_y, _, slots) = fluid_dock_geometry();
     for (i, &sx) in slots.iter().enumerate() {
@@ -15488,15 +15874,19 @@ const DESKWIN_W: i32 = 576;
 const DESKWIN_H: i32 = 400;
 /// 窗下投影带高（重绘恢复域随行）。
 const DESKWIN_SHADOW: i32 = 10;
-/// 窗口数（Terminal / Files / System）。
-const DESKWIN_N: usize = 3;
+/// 窗口数（Terminal / Files / System / Network）。
+const DESKWIN_N: usize = 4;
 /// 拖拽重绘节流窗（ms——实机 VRAM 写入预算：~640×410 区域全重绘
 /// ~8ms，25Hz 拖拽重绘 ≈ 20% 单核预算为上限域）。
 const DESKWIN_DRAG_MS: u64 = 40;
 
-/// 窗口标题（标题栏文本）。
-const DESKWIN_TITLES: [&str; DESKWIN_N] =
-    ["Terminal - kernel log", "Files - /bin", "System - live"];
+/// 窗口标题（标题栏文本——M74 第四 app：Network 活体指标窗）。
+const DESKWIN_TITLES: [&str; DESKWIN_N] = [
+    "Terminal - kernel log",
+    "Files - /bin",
+    "System - live",
+    "Network - live",
+];
 
 /// Files 探针清单（vfs::read_image 尺寸读面——真实字节计数）。
 const DESKWIN_FILES: [&str; 8] = [
@@ -15533,13 +15923,14 @@ struct DeskWinState {
 }
 
 impl DeskWinState {
-    /// 出厂态：三窗级联位（1080p 居中族——小屏在 clamp 收缩）。
+    /// 出厂态：四窗级联位（1080p 居中族——小屏在 clamp 收缩；M74 第
+    /// 四窗 Network 随批扩容）。
     const fn new() -> Self {
         DeskWinState {
             open: [false; DESKWIN_N],
-            x: [232, 344, 456],
-            y: [104, 168, 232],
-            z: [0, 1, 2],
+            x: [200, 312, 424, 536],
+            y: [96, 160, 224, 288],
+            z: [0, 1, 2, 3],
             drag: -1,
             grab_dx: 0,
             grab_dy: 0,
@@ -15726,7 +16117,8 @@ fn deskwin_content_system(st: &DeskWinState) {
     let ticks = crate::fb::fb_compose_ticks();
     let cn = put_dec(&mut vb, ticks);
     row(b"compose", &vb[..cn]);
-    // mouse（aux 活体四元——实机输入链健康度直读）。
+    // mouse（aux + USB 双源活体四元——实机输入链健康度直读；M74
+    // 增 USB 侧 devs/motions 行：PS/2 irq 域 + USB 器件位图/运动计数）。
     let (pk, _ovf, resync, drop, irq) = crate::kbd::aux_counts();
     let mut n = 0usize;
     vb[n..n + 4].copy_from_slice(b"pk: ");
@@ -15742,6 +16134,17 @@ fn deskwin_content_system(st: &DeskWinState) {
     n += 5;
     n += put_dec(&mut vb[n..], drop as u64);
     row(b"mouse", &vb[..n]);
+    // usb（M74-USBPTR：USB 指针车道健康度——器件位图 bit0 mouse /
+    // bit1 tablet + motion 生产计数）。
+    let (um, _ub, _ua, ud) = crate::kbd::usb_ptr_counts();
+    let mut n = 0usize;
+    vb[n..n + 5].copy_from_slice(b"devs:");
+    n += 5;
+    n += put_dec(&mut vb[n..], u64::from(ud));
+    vb[n..n + 5].copy_from_slice(b" mov:");
+    n += 5;
+    n += put_dec(&mut vb[n..], um as u64);
+    row(b"usb", &vb[..n]);
     // windows
     let mut n = 0usize;
     for (i, nm) in DESKWIN_TITLES.iter().enumerate() {
@@ -15756,6 +16159,90 @@ fn deskwin_content_system(st: &DeskWinState) {
         n += 1;
     }
     row(b"windows", &vb[..n]);
+    crate::fb::fb_damage_mark_kernel(cx, cy, cw as u32, ch as u32);
+}
+
+/// Network 内容面（M74-STREAM 第四 app——e1k/vnet 真数据活体指标：
+/// 链路 / MAC / IP / rx 帧族 / TX 帧计数 / USB 指针器件位图——每中拍
+/// 刷新的真数据源〔非贴图〕）。
+fn deskwin_content_network(st: &DeskWinState) {
+    let (x, y) = (st.x[3], st.y[3]);
+    let cx = x + 16;
+    let cy = y + DESKWIN_TITLE_H + 12;
+    let cw = DESKWIN_W - 32;
+    let ch = DESKWIN_H - DESKWIN_TITLE_H - 28;
+    let _ = crate::fb::stage_fill_round_blend(cx, cy, cw, ch, 8, 0x0004_0612, 130);
+    let label_x = cx + 12;
+    let value_x = cx + 12 + 108;
+    let mut row_y = cy + 12;
+    // link（e1k 链路双位读面——up/down 语义色）：语义色行 closure 前手绘
+    //（row closure 只承载 label/value 双固定色谱——借阅域零交叠）。
+    let link_up = crate::e1k::link_bits().is_some();
+    let link_val = if link_up { "up" } else { "down" };
+    let link_col = if link_up { FLUID_OK } else { FLUID_DOT_OFF };
+    crate::fb::stage_text_fg(label_x, row_y, b"link", FLUID_LABEL);
+    crate::fb::stage_text_fg(value_x, row_y, link_val.as_bytes(), link_col);
+    row_y += 24;
+    let mut row = |label: &[u8], value: &[u8]| {
+        crate::fb::stage_text_fg(label_x, row_y, label, FLUID_LABEL);
+        crate::fb::stage_text_fg(value_x, row_y, value, FLUID_TEXT);
+        row_y += 24;
+    };
+    // mac（E1K_MAC 六字节十六进制——双车道 MAC 实录面）。
+    let mut vb = [0u8; 64];
+    let mac = crate::e1k::mac();
+    let mut n = 0usize;
+    if let Some(m) = mac {
+        for (i, oct) in m.iter().enumerate() {
+            if i > 0 {
+                vb[n] = b':';
+                n += 1;
+            }
+            let hi = (oct >> 4) as usize;
+            let lo = (oct & 0xF) as usize;
+            vb[n] = b"0123456789abcdef"[hi];
+            vb[n + 1] = b"0123456789abcdef"[lo];
+            n += 2;
+        }
+    } else {
+        vb[n..n + 4].copy_from_slice(b"none");
+        n = 4;
+    }
+    row(b"mac", &vb[..n]);
+    // ip（slirp 静态域——E1K_IP 单一事实源）。
+    let mut n = 0usize;
+    for (i, oct) in crate::e1k::E1K_IP.iter().enumerate() {
+        if i > 0 {
+            vb[n] = b'.';
+            n += 1;
+        }
+        n += put_dec(&mut vb[n..], u64::from(*oct));
+    }
+    row(b"ip", &vb[..n]);
+    // rx（e1k 硬件帧 + miss 拒收 + served 判词三元）。
+    let (rx, miss, served) = crate::e1k::rx_stats();
+    let mut n = put_dec(&mut vb, rx);
+    vb[n..n + 6].copy_from_slice(b"  miss");
+    n += 6;
+    n += put_dec(&mut vb[n..], miss);
+    row(b"rx", &vb[..n]);
+    // served（arp+icmp+udp+tcp 判词合计——t171 差分取证面同源）。
+    let mut n = put_dec(&mut vb, served);
+    let seg = b"  frames served";
+    vb[n..n + seg.len()].copy_from_slice(seg);
+    n += seg.len();
+    row(b"served", &vb[..n]);
+    // tx（E1K_TX 出域帧计数）。
+    let tx = crate::e1k::E1K_TX.load(Ordering::Acquire);
+    let cn = put_dec(&mut vb, tx);
+    row(b"tx", &vb[..cn]);
+    // usb ptr（M74-USBPTR 器件位图与运动计数——双源健康度直读）。
+    let (um, _ub, _ua, ud) = crate::kbd::usb_ptr_counts();
+    let mut n = put_dec(&mut vb, u64::from(ud));
+    vb[n..n + 5].copy_from_slice(b"  mov");
+    n += 5;
+    n += put_dec(&mut vb[n..], um as u64);
+    row(b"usb ptr", &vb[..n]);
     crate::fb::fb_damage_mark_kernel(cx, cy, cw as u32, ch as u32);
 }
 
@@ -15826,11 +16313,12 @@ fn deskwin_paint_one(idx: usize, st: &DeskWinState) {
             }
         }
     }
-    // 内容面分发。
+    // 内容面分发（M74 第四 app：Network）。
     match idx {
         0 => deskwin_content_terminal(st),
         1 => deskwin_content_files(st),
-        _ => deskwin_content_system(st),
+        2 => deskwin_content_system(st),
+        _ => deskwin_content_network(st),
     }
     crate::fb::fb_damage_mark_kernel(x, y, w as u32, (h + DESKWIN_SHADOW) as u32);
 }
@@ -15856,32 +16344,56 @@ fn deskwin_repaint_region(st: &DeskWinState, x0: i32, y0: i32, w: i32, h: i32) {
     let _ = crate::fb::fb_compose_tick();
 }
 
-/// Dock 活性点重绘（窗口开闭域——槽位下缘 6px 点；关窗槽零绘制）。
+/// Dock 活性点重绘（窗口开闭/焦点域——M74-STREAM 语义联动双档：**
+/// 顶置窗槽 = 8×8 大档**〔z[0] 开窗槽〕/ **非顶置开窗槽 = 6×6 常档**
+/// ——开窗状态与焦点态双语义显形；关窗槽零绘制。颜色恒 FLUID_ACCENT
+/// 品牌谱〔m73 e2e 像素锚随谱保真〕）。
 fn fluid_dock_active_dots(st: &DeskWinState) {
     let (_, dock_y, _, slots) = fluid_dock_geometry();
     let dot_y = dock_y + FLUID_DOCK_H - 10;
-    for (i, &sx) in slots.iter().enumerate().take(3) {
-        let cxa = sx + 24 - 3;
-        for dy in 0..6 {
-            for dx in 0..6 {
+    for (i, &sx) in slots.iter().enumerate().take(4) {
+        let big = st.open[i] && st.z[0] == i; // 顶置档（8×8）
+        let dot = if big { 8 } else { 6 };
+        let cxa = sx + 24 - dot / 2;
+        let dot_h = dot;
+        for dy in 0..dot_h {
+            for dx in 0..dot {
                 let base = fluid_dock_base(dot_y + dy);
-                let c = if st.open[i] && (1..5).contains(&dx) && (1..5).contains(&dy) {
-                    FLUID_ACCENT
-                } else {
-                    base
-                };
+                let inset = if big { 0 } else { 1 };
+                let lit = st.open[i]
+                    && dx >= inset
+                    && dx < dot - inset
+                    && dy >= inset
+                    && dy < dot_h - inset;
+                let c = if lit { FLUID_ACCENT } else { base };
                 crate::fb::stage_px_write(cxa + dx, dot_y + dy, c);
             }
         }
     }
-    crate::fb::fb_damage_mark_kernel(slots[0] + 16, dot_y - 2, 256, 10);
+    crate::fb::fb_damage_mark_kernel(slots[0] + 16, dot_y - 2, 400, 12);
+}
+
+/// Dock 三态语义核（M74-STREAM 纯函数——启动器语义单源 + t225 断言面）：
+/// 入参 (open, topmost) → 0 = 未开→开 + 顶置 / 1 = 开而未顶置→聚焦
+/// 抬升 / 2 = 顶置→关闭。点击 = 激活而非切换——启动器语义主旨。
+fn dock_click_action(open: bool, topmost: bool) -> u8 {
+    if !open {
+        0
+    } else if topmost {
+        2
+    } else {
+        1
+    }
 }
 
 /// 窗口开/关/拖拽按钮车道（10ms 子拍步进——沿检测 + 命中裁决 + 节流
 /// 重绘）。命中优先序：close 钮 > 标题栏拖拽 > Dock 槽 > 窗体焦点顶置。
+/// M74-STREAM：按钮源 = PS/2 aux ∪ USB 指针双源联合位域；Dock 槽
+/// 三态语义联动（未开 → 开 + 顶置 / 开而未顶置 → 聚焦抬升 / 顶置 →
+/// 关闭）+ 点击涟漪环触发（全部五槽）。
 fn deskwin_button_lane(cx: i32, cy: i32) {
     let mut st = DESKWIN.lock();
-    let btns = crate::kbd::aux_buttons();
+    let btns = crate::kbd::aux_buttons() | crate::kbd::usb_ptr_buttons();
     let left = btns & 0x01;
     let prev_left = st.prev_btn & 0x01;
     st.prev_btn = btns;
@@ -15919,20 +16431,45 @@ fn deskwin_button_lane(cx: i32, cy: i32) {
             break;
         }
         if !hit_win {
-            // ④ Dock 槽（开/关 + 全关）。
+            // ④ Dock 槽（三态语义联动 + 全关 + 涟漪动效）。
             let hit = fluid_dock_hover_hit(cx, cy);
             if hit >= 0 {
                 let hi = hit as usize;
-                if hi < 3 {
-                    if st.open[hi] {
-                        st.open[hi] = false;
-                        let (x, y) = deskwin_clamp_pos(st.x[hi], st.y[hi]);
-                        deskwin_repaint_region(&st, x, y, DESKWIN_W, DESKWIN_H + DESKWIN_SHADOW);
-                    } else {
-                        st.open[hi] = true;
-                        deskwin_bump(&mut st, hi);
-                        deskwin_paint_one(hi, &st);
-                        let _ = crate::fb::fb_compose_tick();
+                // M74-STREAM：点击涟漪环触发（任意槽——Dock 舱内环带）。
+                {
+                    let mut rp = DOCK_RIPPLE.lock();
+                    rp.slot = hit;
+                    rp.pos = RIPPLE_R0;
+                    rp.vel = 0.0;
+                }
+                if hi < DESKWIN_N {
+                    match dock_click_action(st.open[hi], st.z[0] == hi) {
+                        0 => {
+                            // 三态①：未开 → 开 + 顶置 + 涟漪。
+                            st.open[hi] = true;
+                            deskwin_bump(&mut st, hi);
+                            deskwin_paint_one(hi, &st);
+                            let _ = crate::fb::fb_compose_tick();
+                        }
+                        1 => {
+                            // 三态②：开而未顶置 → 聚焦抬升（不关——语义
+                            // 联动主旨：点击 = 激活而非切换）。
+                            deskwin_bump(&mut st, hi);
+                            deskwin_paint_one(hi, &st);
+                            let _ = crate::fb::fb_compose_tick();
+                        }
+                        _ => {
+                            // 三态③：顶置 → 关闭（再点即收——启动器语义）。
+                            st.open[hi] = false;
+                            let (x, y) = deskwin_clamp_pos(st.x[hi], st.y[hi]);
+                            deskwin_repaint_region(
+                                &st,
+                                x,
+                                y,
+                                DESKWIN_W,
+                                DESKWIN_H + DESKWIN_SHADOW,
+                            );
+                        }
                     }
                     fluid_dock_active_dots(&st);
                 } else {
@@ -16002,7 +16539,7 @@ fn deskwin_live_refresh() {
         return;
     }
     let st = DESKWIN.lock();
-    for &wi in [0usize, 2usize].iter() {
+    for &wi in [0usize, 2usize, 3usize].iter() {
         if !st.open[wi] {
             continue;
         }
@@ -16033,7 +16570,8 @@ fn deskwin_live_refresh() {
         }
         match wi {
             0 => deskwin_content_terminal(&st),
-            _ => deskwin_content_system(&st),
+            2 => deskwin_content_system(&st),
+            _ => deskwin_content_network(&st),
         }
     }
 }
@@ -16060,7 +16598,7 @@ fn desktop_face_paint_dock() {
         FLUID_EDGE_TOP,
         FLUID_EDGE_BOT,
     );
-    for i in 0..4usize {
+    for i in 0..5usize {
         let _ = fluid_dock_icon_paint(i, false);
     }
 }
@@ -16209,35 +16747,222 @@ fn desktop_boot_enter(
 }
 
 /// Dock 悬停槽寄存（M72 流曜 5.3——-1 = 无悬停；10ms 输入子拍门控变
-/// 更域：hit 变化即旧/新槽双绘〔放大 1.05× + 提亮 ↔ 恢复 48 档〕）。
+/// 更域：hit 变更即旧/新槽目标翻转 + tooltip 显隐〔弹簧步进承载连续
+/// 缩放动画〕）。
 static FLUID_HOVER: core::sync::atomic::AtomicI8 = core::sync::atomic::AtomicI8::new(-1);
+
+/// Dock 悬停弹簧步进（M74-STREAM Ripple 动效承载面——每子拍调用）：
+/// 目标 = hover 槽 1.05 / 其余 1.0（[`glyph::HOVER_SCALE`] 单一事实
+/// 源）→ `ripple::SNAPPY` 半隐式欧拉步进（dt = 10ms 子拍距——确定性
+/// 物理常量驱动）→ 档位整数尺寸变更即重绘（`painted` 门控——静止槽
+/// 零重绘零成本）。
+fn fluid_dock_spring_step() {
+    let hover = FLUID_HOVER.load(Ordering::Acquire);
+    let mut repaint = [false; 5];
+    {
+        let mut sp = DOCK_SPRING.lock();
+        let FluidDockSpring {
+            pos,
+            vel,
+            target,
+            painted,
+        } = &mut *sp;
+        // 四阵列同拍步进（zip 链——无范围下标谱）：target 写入 + 弹簧
+        // 推进 + 档位整数尺寸变更门控重绘。
+        for (i, (((p, v), t), pn)) in pos
+            .iter_mut()
+            .zip(vel.iter_mut())
+            .zip(target.iter_mut())
+            .zip(painted.iter_mut())
+            .enumerate()
+        {
+            let tgt = if hover == i as i8 {
+                f64::from(glyph::HOVER_SCALE)
+            } else {
+                1.0
+            };
+            *t = tgt;
+            if !ripple::Spring::settled(*p, *v, tgt) {
+                let (np, nv) = ripple::SNAPPY.step(*p, *v, tgt, 0.01);
+                *p = np;
+                *v = nv;
+                let size = ((48.0 * np + 0.5) as i32).clamp(48, 51);
+                if size != *pn {
+                    *pn = size;
+                    repaint[i] = true;
+                }
+            }
+        }
+    }
+    // 锁窗外重绘（icon_paint 内锁 DOCK_SPRING 读 pos——单向锁序零回环）。
+    let mut any = false;
+    for (i, &need) in repaint.iter().enumerate() {
+        if need {
+            let _ = fluid_dock_icon_paint(i, hover == i as i8);
+            any = true;
+        }
+    }
+    if any {
+        let _ = crate::fb::fb_compose_tick();
+    }
+}
+
+/// 涟漪环绘制（中点圆八分对称 + 双行软边——`stage_px_blend` 车道）。
+fn fluid_dock_ripple_ring(cx: i32, cy: i32, r: i32, color: u32, alpha: u32) {
+    if r <= 0 {
+        return;
+    }
+    let mut x = r;
+    let mut y = 0i32;
+    let mut err = 1 - r;
+    while x >= y {
+        for (px, py) in [
+            (cx + x, cy + y),
+            (cx + y, cy + x),
+            (cx - y, cy + x),
+            (cx - x, cy + y),
+            (cx - x, cy - y),
+            (cx - y, cy - x),
+            (cx + y, cy - x),
+            (cx + x, cy - y),
+        ] {
+            crate::fb::stage_px_blend(px, py, color, alpha);
+            crate::fb::stage_px_blend(px, py + 1, color, alpha / 2); // 软边（下缘半 α）
+        }
+        y += 1;
+        if err < 0 {
+            err += 2 * y + 1;
+        } else {
+            x -= 1;
+            err += 2 * (y - x) + 1;
+        }
+    }
+    crate::fb::fb_damage_mark_kernel(
+        cx - r - 1,
+        cy - r - 1,
+        (2 * r + 3) as u32,
+        (2 * r + 3) as u32,
+    );
+}
+
+/// 涟漪环步进 + 绘制（M74-STREAM Ripple 点击动效——每子拍调用）：
+/// 半径弹簧 `SNAPPY` 步进（6 → 34px）+ 进度线性淡出（α 210 → 0）；
+/// 每帧恢复环带 bbox 基座（圆角舱内域）+ 槽图标重绘 + 新环盖印——
+/// 纯扩张不叠影。静止即收尾（末帧恢复 + 图标复位 + 槽位清空）。
+fn fluid_dock_ripple_step() {
+    let h = crate::fb::height() as i32;
+    let (dock_x, dock_y, dock_w, slots) = fluid_dock_geometry();
+    let mut rp = DOCK_RIPPLE.lock();
+    if rp.slot < 0 {
+        return;
+    }
+    let slot = rp.slot as usize;
+    if slot >= 5 {
+        rp.slot = -1;
+        return;
+    }
+    // 步进（锁窗内纯状态推进）。
+    let (p, v) = ripple::SNAPPY.step(rp.pos, rp.vel, RIPPLE_R1, 0.01);
+    rp.pos = p;
+    rp.vel = v;
+    let settled = ripple::Spring::settled(p, v, RIPPLE_R1);
+    if settled {
+        rp.slot = -1; // 涟漪生命周期终结
+    }
+    drop(rp);
+    // 每帧域恢复 + 图标重绘（环带 bbox ±(R+2)——圆角舱内裁剪）。
+    let (cx, cy) = (slots[slot] + 24, dock_y + 36);
+    let rb = RIPPLE_R1 as i32 + 2;
+    let y0 = (cy - rb).max(dock_y);
+    let y1 = (cy + rb + 1).min(dock_y + FLUID_DOCK_H);
+    for yy in y0..y1 {
+        let (inset, span) =
+            crate::fb::stage_round_span(dock_w, FLUID_DOCK_H, FLUID_ROUND, yy - dock_y);
+        if span <= 0 {
+            continue;
+        }
+        let base = fluid_dock_base(yy);
+        let xs = (cx - rb).max(dock_x + inset);
+        let xe = (cx + rb + 1).min(dock_x + inset + span);
+        for xx in xs..xe {
+            crate::fb::stage_px_write(xx, yy, base);
+        }
+    }
+    let hover = FLUID_HOVER.load(Ordering::Acquire);
+    let _ = fluid_dock_icon_paint(slot, hover == slot as i8);
+    // 活性点随行（环带可能掠过点域——恢复域内重盖）。
+    if slot < 4 {
+        let st = DESKWIN.lock();
+        // 单槽点域局部重绘（全量活性点重绘的等价子域——环带 bbox 内）。
+        let dot_y = dock_y + FLUID_DOCK_H - 10;
+        let big = st.open[slot] && st.z[0] == slot;
+        let dot = if big { 8 } else { 6 };
+        let cxa = slots[slot] + 24 - dot / 2;
+        let inset = if big { 0 } else { 1 };
+        for dy in 0..dot {
+            for dx in 0..dot {
+                let base = fluid_dock_base(dot_y + dy);
+                let lit = st.open[slot]
+                    && dx >= inset
+                    && dx < dot - inset
+                    && dy >= inset
+                    && dy < dot - inset;
+                let c = if lit { FLUID_ACCENT } else { base };
+                crate::fb::stage_px_write(cxa + dx, dot_y + dy, c);
+            }
+        }
+    }
+    if !settled {
+        // 新环盖印（动态取色主强调色——进度淡出）。
+        let prog = ((p - RIPPLE_R0) / (RIPPLE_R1 - RIPPLE_R0)).clamp(0.0, 1.0);
+        let alpha = ((1.0 - prog) * RIPPLE_A0 as f64) as u32;
+        let col = fluid_palette_primary(cy, h);
+        fluid_dock_ripple_ring(cx, cy, p as i32, col, alpha);
+    }
+    crate::fb::fb_damage_mark_kernel(cx - rb, y0, (2 * rb + 1) as u32, (y1 - y0) as u32);
+    let _ = crate::fb::fb_compose_tick();
+}
 
 /// 桌面输入子拍轮询（M72 实机鼠标修复承载面）：aux 泵（会话无关车道
 /// ——waycomp accept 阻塞域之外的第一消费者）+ 光标 sprite 桌面车道
 /// （位移即损伤 + 批尾单合成）+ Dock 悬停联动（5.3——hit 变更门控）。
 /// 调用域 = kmain 桌面常驻环 10ms 子拍（任务语境——aux_pump SpinLock
 /// 窗合法域）。
+/// M74 增量：USB 指针泵（`usb_ptr_poll`——xHCI mouse/tablet 双器件
+/// 零忙等悬置轮询，PS/2 之外的第二指针源）+ 弹簧/涟漪动效步进 +
+/// hover tooltip 语义联动。
 fn desktop_input_poll() {
     // ① aux 泵：AUX_RING 排空 → 三/四字节包状态机 → 增量光标寄存
     //   （AUX_CUR + waycomp cursor 同源推进——M73 起光标态无条件化）。
     let _ = crate::kbd::aux_pump();
+    // ①.5 USB 指针泵（M74-USBPTR）：xHCI 悬置轮询 → mouse rel /
+    //     tablet abs 报告解码 → 光标寄存 + motion/按钮/轴生产（双源
+    //     合流——实机 USB 鼠标/平板即插即用域）。
+    crate::kbd::usb_ptr_poll();
     // ② 光标 sprite 桌面车道：位移即平面寄存 + 旧/新画布损伤 + 批尾
     //   单合成（compose 顶层盖章——光标移动即刻可见）。
     let (cx, cy) = crate::waycomp::waycomp_cursor();
     crate::waycomp::cursor_sprite_service(cx, cy);
     if DESKTOP_FACE_ON.load(Ordering::Acquire) {
+        // ②.5 悬停弹簧步进（M74-STREAM——连续缩放动画 + 档位变更重绘）。
+        fluid_dock_spring_step();
         let hit = fluid_dock_hover_hit(cx, cy);
         let prev = FLUID_HOVER.swap(hit, Ordering::AcqRel);
         if prev != hit {
-            if prev >= 0 && (prev as usize) < 4 {
-                let _ = fluid_dock_icon_paint(prev as usize, false);
+            if prev >= 0 && (prev as usize) < 5 {
+                // 离槽：tooltip 区域恢复（数学重放）+ 目标归位（弹簧回落）。
+                fluid_dock_tooltip_clear(prev as usize);
             }
-            if hit >= 0 && (hit as usize) < 4 {
-                let _ = fluid_dock_icon_paint(hit as usize, true);
+            if hit >= 0 && (hit as usize) < 5 {
+                // 入槽：tooltip 绘制（动态取色）+ 目标 1.05（弹簧拉升——
+                // 下子拍步进起动画）。
+                let _ = fluid_dock_tooltip_paint(hit as usize);
             }
             let _ = crate::fb::fb_compose_tick();
         }
-        // ③ M73 桌面按钮车道（窗口开/关/拖拽/焦点 + Dock 点击）。
+        // ②.6 涟漪环步进（M74-STREAM——点击动效推进 + 淡出）。
+        fluid_dock_ripple_step();
+        // ③ 桌面按钮车道（窗口开/关/拖拽/焦点 + Dock 三态语义点击）。
         deskwin_button_lane(cx, cy);
     }
 }
@@ -16304,8 +17029,9 @@ fn desktop_resident_loop(log: &mut DualLog) -> ! {
 /// M69 fastboot 延后服务谱（常驻环逐拍步进——桌面先见，服务后置）。
 /// 步序与 M68 fastboot 原谱同序：媒体暂存 → weave 自举 → vfs + busybox
 /// 探针 → svc/ipc → boot_face_services（waycomp/pmwin/aux/wheel 全谱）
-/// → face 状态刷新。全部 fail-visible（证据行原谱语义）；任何一步
-/// 失败不阻断桌面（BEAT 流持续——降级语义同 census 域）。
+/// → M74-USBPTR xHCI 指针车道武装（fastboot 补位步）→ face 状态刷新。
+/// 全部 fail-visible（证据行原谱语义）；任何一步失败不阻断桌面（BEAT
+/// 流持续——降级语义同 census 域）。
 fn desktop_fastboot_deferred_step(log: &mut DualLog, step: &mut u8) {
     match *step {
         0 => {
@@ -16370,10 +17096,32 @@ fn desktop_fastboot_deferred_step(log: &mut DualLog, step: &mut u8) {
             boot_face_services_b(log, 240);
         }
         6 => {
+            // M74-USBPTR：USB 指针车道桌面域武装（fastboot 补位——根修
+            // 挂账：旧谱 xHCI bring-up 唯一调用面 = 自检域 t178，fastboot
+            // 桌面路径（实机 ISO 缺省入口）零武装 = USB 鼠标/平板在实机
+            // 桌面永不工作。自检域已武装（found_dev 在册）即幂等跳过；
+            // 零 xHC / 零指针器件拓扑 soft 退让零扰（hits=0/brought=0
+            // 如实显形——桌面驻留保持）。
+            if xhci::found_dev().is_none() {
+                let hits = xhci::probe();
+                let brought = vmm::global_frames().and_then(xhci::bring_up);
+                let _ = writeln!(
+                    log,
+                    "LUMINA-USB-PTR-ARM hits={hits} brought={} (fastboot 延后域——xHCI mouse/tablet 双器件桌面车道武装：PS/2 之外第二指针源实机即插即用域)",
+                    brought.is_some() as u8
+                );
+            } else {
+                let _ = writeln!(
+                    log,
+                    "LUMINA-USB-PTR-ARM skip=1 (自检域 t178 已武装——幂等跳过零重复 bring-up)"
+                );
+            }
+        }
+        7 => {
             desktop_face_refresh_status();
             let _ = writeln!(
                 log,
-                "LUMINA-FASTBOOT-SERVICES-UP ms={} (延后服务谱收口——wayland/aux/wheel 全谱入场)",
+                "LUMINA-FASTBOOT-SERVICES-UP ms={} (延后服务谱收口——wayland/aux/wheel/usb-ptr 全谱入场)",
                 ostd::time::now_ms()
             );
         }

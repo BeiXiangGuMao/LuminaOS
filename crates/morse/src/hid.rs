@@ -25,6 +25,14 @@ pub const KBD_REPORT_LEN: usize = 8;
 pub const MOUSE_REPORT_LEN: usize = 4;
 /// HID boot 指针报告传统定长（3 B：无 wheel 域）。
 pub const MOUSE_REPORT_LEGACY_LEN: usize = 3;
+/// HID tablet 报告定长（6 B——M74-USBPTR：QEMU usb-tablet report 协议
+/// 实谱。dev-hid.c desc_iface_tablet 无 boot 协议〔bInterfaceProtocol
+/// = 0x00——SET_PROTOCOL 类请求非 kbd/mouse 器件 fail 域〕，恒 report
+/// 协议单形：〔btn 1 + X16LE 2 + Y16LE 2 + wheel 1〕）。
+pub const TABLET_REPORT_LEN: usize = 6;
+/// tablet 绝对轴域上界（QEMU qemu_tablet_hid_report_descriptor 实谱：
+/// Logical/Physical Maximum 0x7FFF——16 位有符号域内无符号全谱 0..=32767）。
+pub const TABLET_AXIS_MAX: i32 = 0x7FFF;
 /// 键集槽位（boot 协议 6 键无冲）。
 pub const KEYS_SLOTS: usize = 6;
 /// 指针按钮位域：bit0 左 / bit1 右 / bit2 中（boot 协议三钮——
@@ -41,6 +49,40 @@ pub const BTN_VALID_MASK: u8 = 0x07;
 pub const MOD_MASK: u8 = 0xFF;
 /// 键集保留键值（槽位空）。
 const KEY_NONE: u8 = 0;
+
+/// tablet 报告解码形态（M74-USBPTR：绝对坐标 + 按钮 + 轮——usb-mouse
+/// boot 报告的绝对坐标系）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TabletReport {
+    /// 按钮位域（bit0 左 / bit1 右 / bit2 中）。
+    pub buttons: u8,
+    /// 绝对 X（0..=0x7FFF——屏域映射由消费方承载）。
+    pub x: i32,
+    /// 绝对 Y（0..=0x7FFF）。
+    pub y: i32,
+    /// wheel（int8 二补；QEMU hid_pointer_poll 出口反极性后 +1 = 向上）。
+    pub wheel: i8,
+}
+
+/// tablet 真件报告解码（解析闸 + 无状态纯函数——桌面车道逐报告消费面）。
+///
+/// 解析闸：长度不齐（≠6）或按钮越域位（bit3+）即拒收（None——零静默
+/// 由调用方 fail-visible 计数承载）。字节序 = hid_pointer_poll 实谱
+/// 〔buf0 = buttons / buf1..2 = X LE / buf3..4 = Y LE / buf5 = wheel〕。
+pub fn decode_tablet(report: &[u8]) -> Option<TabletReport> {
+    if report.len() != TABLET_REPORT_LEN {
+        return None;
+    }
+    if report[0] & !BTN_VALID_MASK != 0 {
+        return None; // 越域按钮位（三钮谱域外）
+    }
+    Some(TabletReport {
+        buttons: report[0] & BTN_VALID_MASK,
+        x: i32::from(report[1]) | i32::from(report[2]) << 8,
+        y: i32::from(report[3]) | i32::from(report[4]) << 8,
+        wheel: report[5] as i8,
+    })
+}
 
 /// 统一消费事件（PS/2 与 USB HID 两源合流的单一形态）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,6 +195,12 @@ pub struct HidState {
     pub wheel_acc: i32,
     /// 上一指针事件（统一消费面直读域）。
     pub ptr_last: Option<HidEvent>,
+    /// 已消费 tablet 报告数（M74-USBPTR）。
+    pub tablet_reports: u64,
+    /// tablet 绝对 X 末值（0..=0x7FFF——M74-USBPTR）。
+    pub tab_x_last: i32,
+    /// tablet 绝对 Y 末值（0..=0x7FFF——M74-USBPTR）。
+    pub tab_y_last: i32,
     /// 差分基线（上一报告键集——释放沿判定域）。
     prev: [u8; KEYS_SLOTS],
 }
@@ -174,6 +222,9 @@ impl Default for HidState {
             mod_last: 0,
             wheel_acc: 0,
             ptr_last: None,
+            tablet_reports: 0,
+            tab_x_last: 0,
+            tab_y_last: 0,
             prev: [KEY_NONE; KEYS_SLOTS],
         }
     }
@@ -262,6 +313,31 @@ impl HidState {
             dy,
             wheel,
             buttons,
+        });
+    }
+
+    /// tablet 真件报告消费（M74-USBPTR：6 B report 协议解析闸 + 绝对
+    /// 轴寄存 + 按钮沿 + wheel 累计——〔decode_tablet〕状态面承载）。
+    ///
+    /// 解析闸拒收 = rejects 推进零状态污染（feed_mouse 同谱）；判真 =
+    /// tablet_reports 推进 + 绝对坐标末值寄存 + 左钮沿旗 + wheel 入账。
+    pub fn feed_tablet(&mut self, report: &[u8]) {
+        let Some(t) = decode_tablet(report) else {
+            self.rejects += 1;
+            return;
+        };
+        self.tablet_reports += 1;
+        self.tab_x_last = t.x;
+        self.tab_y_last = t.y;
+        self.wheel_acc += i32::from(t.wheel);
+        if t.buttons & BTN_LEFT != 0 {
+            self.btn_left_seen = true;
+        }
+        self.ptr_last = Some(HidEvent::Pointer {
+            dx: t.x as i16,
+            dy: t.y as i16,
+            wheel: t.wheel,
+            buttons: t.buttons,
         });
     }
 }
@@ -764,6 +840,54 @@ mod tests {
     fn gold_and_neg_matrices() {
         assert!(gold_matrix());
         assert!(neg_matrix());
+    }
+
+    #[test]
+    fn tablet_decode_gold_and_neg() {
+        // 金值谱（QEMU hid_pointer_poll 实谱镜像）：X=0x4000 / Y=0x2000
+        // / 左钮 / wheel +1 —— buf = [btn, xl, xh, yl, yh, wheel]。
+        assert!(
+            decode_tablet(&[0x01, 0x00, 0x40, 0x00, 0x20, 0x01]).is_some_and(|t| (
+                t.buttons, t.x, t.y, t.wheel
+            ) == (
+                0x01, 0x4000, 0x2000, 1
+            ))
+        );
+        // 满域角点（0x7FFF）+ 多钮 + 负轮。
+        assert!(
+            decode_tablet(&[0x05, 0xFF, 0x7F, 0xFF, 0x7F, 0xFF]).is_some_and(|t| (
+                t.buttons, t.x, t.y, t.wheel
+            ) == (
+                0x05,
+                TABLET_AXIS_MAX,
+                TABLET_AXIS_MAX,
+                -1
+            ))
+        );
+        // 解析闸 NEG：长度不齐（5/7 B）+ 按钮越域位（bit3+）。
+        assert!(decode_tablet(&[0; 5]).is_none());
+        assert!(decode_tablet(&[0; 7]).is_none());
+        assert!(decode_tablet(&[0x08, 0, 0, 0, 0, 0]).is_none());
+        assert!(decode_tablet(&[0x80, 0, 0, 0, 0, 0]).is_none());
+    }
+
+    #[test]
+    fn tablet_feed_state_and_rejects() {
+        let mut st = HidState::new();
+        // 合法双拍：绝对末值寄存 + 报告计数 + 左钮沿 + wheel 入账。
+        st.feed_tablet(&[0x01, 0x00, 0x40, 0x00, 0x20, 0x01]);
+        st.feed_tablet(&[0x05, 0x34, 0x12, 0x78, 0x56, 0xFF]);
+        assert_eq!(st.tablet_reports, 2);
+        assert_eq!(st.tab_x_last, 0x1234);
+        assert_eq!(st.tab_y_last, 0x5678);
+        assert!(st.btn_left_seen);
+        assert_eq!(st.wheel_acc, 0);
+        // 拒收拍：长度不齐 + 越域按钮——零状态污染。
+        st.feed_tablet(&[0; 5]);
+        st.feed_tablet(&[0x10, 0, 0, 0, 0, 0]);
+        assert_eq!(st.tablet_reports, 2);
+        assert_eq!(st.rejects, 2);
+        assert_eq!(st.tab_x_last, 0x1234);
     }
 
     #[test]

@@ -22,9 +22,10 @@
 //! 四面 `#[cfg(test)]` 金值矩阵（S4 `cargo test --workspace` 在环——
 //! 宿主面 CI 闸随批入列）。
 
-/// 残窗族既录名单（M64-ANNOUNCE 笔147 名单延续 16→18——历史残窗族
-/// 既录随批；轮换域逐轮互异判据的名单事实源，smoke/attribute 双消费）。
-pub const ROTATION_POOL: [&str; 18] = [
+/// 残窗族既录名单（M64-ANNOUNCE 笔147 名单延续 16→18——M74 vecfont-raster
+/// 入池 18→19〔S8 域 r7 单发 + 同码 6 绿在先——环境域非定着判据〕；历史
+/// 残窗族既录随批；轮换域逐轮互异判据的名单事实源，smoke/attribute 双消费）。
+pub const ROTATION_POOL: [&str; 19] = [
     "net-backpressure-icmp",
     "tcp-loop",
     "tcp-retx",
@@ -43,6 +44,10 @@ pub const ROTATION_POOL: [&str; 18] = [
     "pointer-axis-frame",
     "elf-service-migration",
     "recon-window-plan",
+    // M74 入池（18→19）：vecfont-raster（t163 parse TableMiss——
+    // M73 ISO 域轮转谱既见〔f2/f3 五员〕+ M74 S8 域 r7 单发〔同码 6 绿
+    // 在先——环境域非定着判据；字体表解析输入域与 M74 码域零交叠〕）。
+    "vecfont-raster",
 ];
 
 /// 分级标签（四级——与 M61-LOGATTR 既有 serial-arc 串口径逐字节同谱；
@@ -87,7 +92,7 @@ pub fn scan_serial(text: &str) -> (Vec<&str>, bool) {
 /// 败件名单判读（证据面——轮换域成员位次 / 新失败件标识）。
 pub fn pool_verdict(fail: &str) -> String {
     match ROTATION_POOL.iter().position(|m| *m == fail) {
-        Some(i) => format!("pool[{i}]/18"),
+        Some(i) => format!("pool[{i}]{}", ROTATION_POOL.len()),
         None => "NEW（既录名单外——首割候选）".to_string(),
     }
 }
@@ -270,7 +275,7 @@ LUMINA-FAIL-EXIT code=1
 
     #[test]
     fn rotation_pool_shape() {
-        assert_eq!(ROTATION_POOL.len(), 18);
+        assert_eq!(ROTATION_POOL.len(), 19);
         let mut sorted = ROTATION_POOL;
         sorted.sort_unstable();
         let uniq = sorted.windows(2).all(|w| w[0] != w[1]);
@@ -290,7 +295,7 @@ LUMINA-FAIL-EXIT code=1
         let (fails, _) = scan_serial(SERIAL);
         let ev = evidence(SERIAL, &fails);
         let joined = ev.join("\n");
-        assert!(joined.contains("fail=hygiene-batch pool[4]/18"));
+        assert!(joined.contains("fail=hygiene-batch pool[4]19"));
         assert!(joined.contains("[FAIL] hygiene-batch")); // ①本体
         assert!(joined.contains("LUMINA-T112-WAKE")); // ②最近前驱标记
         assert!(joined.contains("LUMINA-CENSUS n8")); // ③夹逼窗
@@ -305,6 +310,6 @@ LUMINA-FAIL-EXIT code=1
             pool_verdict("brand-new-item"),
             "NEW（既录名单外——首割候选）"
         );
-        assert_eq!(pool_verdict("tcp-loop"), "pool[1]/18");
+        assert_eq!(pool_verdict("tcp-loop"), "pool[1]19");
     }
 }

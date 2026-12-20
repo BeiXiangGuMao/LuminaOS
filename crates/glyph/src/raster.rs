@@ -143,6 +143,97 @@ pub const ICONS: &[IconDef] = &[
             },
         ],
     },
+    // search：放大镜（圆 + 右下柄——M74-STREAM 图标集扩容 v0.2）
+    IconDef {
+        name: "search",
+        prims: &[
+            Prim::Circle {
+                cx: 10.0,
+                cy: 10.0,
+                r: 5.0,
+            },
+            Prim::Line {
+                x1: 14.0,
+                y1: 14.0,
+                x2: 19.0,
+                y2: 19.0,
+            },
+        ],
+    },
+    // network：三点拓扑（中顶点 + 双叶 + 两条连线）
+    IconDef {
+        name: "network",
+        prims: &[
+            Prim::Circle {
+                cx: 12.0,
+                cy: 6.0,
+                r: 2.0,
+            },
+            Prim::Circle {
+                cx: 6.0,
+                cy: 17.0,
+                r: 2.0,
+            },
+            Prim::Circle {
+                cx: 18.0,
+                cy: 17.0,
+                r: 2.0,
+            },
+            Prim::Line {
+                x1: 12.0,
+                y1: 6.0,
+                x2: 6.0,
+                y2: 17.0,
+            },
+            Prim::Line {
+                x1: 12.0,
+                y1: 6.0,
+                x2: 18.0,
+                y2: 17.0,
+            },
+        ],
+    },
+    // power：备用电源符（IEC 5009——环 + 顶部贯穿竖线）
+    IconDef {
+        name: "power",
+        prims: &[
+            Prim::Line {
+                x1: 12.0,
+                y1: 3.0,
+                x2: 12.0,
+                y2: 9.0,
+            },
+            Prim::Circle {
+                cx: 12.0,
+                cy: 13.0,
+                r: 7.0,
+            },
+        ],
+    },
+    // home：屋顶双坡 + 基线
+    IconDef {
+        name: "home",
+        prims: &[
+            Prim::Line {
+                x1: 3.0,
+                y1: 11.0,
+                x2: 12.0,
+                y2: 4.0,
+            },
+            Prim::Line {
+                x1: 12.0,
+                y1: 4.0,
+                x2: 21.0,
+                y2: 11.0,
+            },
+            Prim::Rect {
+                x: 6.0,
+                y: 11.0,
+                w: 12.0,
+                h: 8.0,
+            },
+        ],
+    },
 ];
 
 /// 查注册表。
@@ -401,5 +492,69 @@ mod tests {
         assert_eq!(buf[7 * 24 + 12], 0);
         // 圆心空心（轮廓非填充）
         assert_eq!(buf[12 * 24 + 12], 0);
+    }
+
+    #[test]
+    fn expansion_icons_anchor_points_lit() {
+        // M74-STREAM 图标集扩容 v0.2：search/network/power/home 四枚
+        // 24 档源锚点全亮（几何端点/圆顶点——同源缩放纪律的源域证据）。
+        // search：镜圆左/右极点 + 柄两端点。
+        let (mut buf, stride) = canvas(24);
+        let icon = find("search").unwrap();
+        render(icon, 24, INK, &mut buf, stride).unwrap();
+        for (x, y) in [(5, 10), (15, 10), (14, 14), (19, 19)] {
+            assert_eq!(buf[y * 24 + x], INK, "search ({x},{y})");
+        }
+        assert_eq!(buf[10 * 24 + 10], 0, "search 镜心空心");
+        // network：顶节点环左点 + 双叶环左/右点 + 连线起点（线端点亮）。
+        let (mut buf, stride) = canvas(24);
+        let icon = find("network").unwrap();
+        render(icon, 24, INK, &mut buf, stride).unwrap();
+        for (x, y) in [(10, 6), (4, 17), (20, 17), (12, 6)] {
+            assert_eq!(buf[y * 24 + x], INK, "network ({x},{y})");
+        }
+        // power：贯穿线顶点 + 环顶/左/底点。
+        let (mut buf, stride) = canvas(24);
+        let icon = find("power").unwrap();
+        render(icon, 24, INK, &mut buf, stride).unwrap();
+        for (x, y) in [(12, 3), (12, 6), (5, 13), (12, 20)] {
+            assert_eq!(buf[y * 24 + x], INK, "power ({x},{y})");
+        }
+        // home：双坡脊点 + 基线两端点。
+        let (mut buf, stride) = canvas(24);
+        let icon = find("home").unwrap();
+        render(icon, 24, INK, &mut buf, stride).unwrap();
+        for (x, y) in [(3, 11), (12, 4), (21, 11), (6, 11), (18, 11)] {
+            assert_eq!(buf[y * 24 + x], INK, "home ({x},{y})");
+        }
+        assert_eq!(buf[15 * 24 + 12], 0, "home 屋身空心");
+    }
+
+    #[test]
+    fn expansion_icons_same_source_all_sizes() {
+        // 同源缩放不变式：扩容四枚全档位源锚点投影全亮（线端点 + 圆极点
+        // ——线端点在任何档位恒亮；圆极点经倍率投影后同源〔close 图标
+        // 对角线同谱的扩容域〕）。镜心/环心空心域不探测（轮廓非填充）。
+        let probes: [(&str, [(f32, f32); 3]); 4] = [
+            ("search", [(14.0, 14.0), (19.0, 19.0), (5.0, 10.0)]),
+            ("network", [(12.0, 6.0), (6.0, 17.0), (18.0, 17.0)]),
+            ("power", [(12.0, 3.0), (12.0, 6.0), (12.0, 20.0)]),
+            ("home", [(12.0, 4.0), (21.0, 11.0), (6.0, 11.0)]),
+        ];
+        for (name, pts) in probes {
+            let icon = find(name).unwrap();
+            for size in crate::SIZES {
+                let mut buf = std::vec![0u32; (size * size) as usize];
+                render(icon, size, INK, &mut buf, size as usize).unwrap();
+                for (px, py) in pts {
+                    let (x, y) = crate::map_point(px, py, size).unwrap();
+                    assert_eq!(
+                        buf[(y as u32 * size + x as u32) as usize],
+                        INK,
+                        "{name} size={size} 源点({px},{py})"
+                    );
+                }
+            }
+        }
     }
 }

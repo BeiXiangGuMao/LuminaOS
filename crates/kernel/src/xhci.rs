@@ -374,6 +374,15 @@ pub const KBD_REPORT_LEN: usize = 8;
 /// 口径；与 morse::hid::MOUSE_REPORT_LEN 同源。M62-MOUSEEP1 笔137 真件
 /// 车道域——报告字节自仿真器件硬件域产出）。
 pub const MOUSE_REPORT_LEN: usize = 4;
+
+/// HID tablet 真件报告定长（6 B——M74-USBPTR：QEMU usb-tablet EP1
+/// wMaxPacketSize 0x08 实谱口径；无 boot 协议恒 report 协议单形〔
+/// bInterfaceProtocol 0x00——SET_PROTOCOL 非 kbd/mouse 器件 fail 域〕
+/// 报告布局 = [btn1 | X16LE2 | Y16LE2 | wheel1]，绝对域 0..=0x7FFF）。
+pub const TABLET_REPORT_LEN: usize = 6;
+/// tablet EP1 wMaxPacketSize（QEMU desc_iface_tablet 实谱 0x08——报告 6 B
+/// + 帧全零余域）。
+pub const TABLET_MAXPKT: u32 = 8;
 /// USB 类请求：SET_PROTOCOL（bmRequestType 0x21 / bRequest 0x0B）。
 pub const SET_PROTOCOL_RT: u8 = 0x21;
 pub const SET_PROTOCOL_REQ: u8 = 0x0B;
@@ -741,6 +750,35 @@ pub struct XhciDev {
     pub mouse_slot_state: u32,
     /// mouse EP1 IN 上下文状态回读（Running = 1——取证面）。
     pub mouse_ep1_state: u32,
+    /// **直连绝对指针器件（usb-tablet）Device Slot ID**（M74-USBPTR
+    /// ——根口第三器件 Enable Slot 兑现域；0 = tablet 缺席 soft 域）。
+    pub tablet_slot: u32,
+    /// tablet 根口号（PORTSC 三次走查域——QEMU 拓扑金值 3）。
+    pub tablet_port: usize,
+    /// tablet EP0 传输环产者态（独立环域）。
+    pub tablet_ep0: RingState,
+    /// tablet EP1 IN 传输环产者态（6 B report 协议真件字节流域）。
+    pub tablet_ep1: RingState,
+    /// tablet EP1 IN 数据缓冲帧基址。
+    pub tablet_ep1_data: u64,
+    /// tablet 输出上下文帧基址（DCBAA[tablet_slot] 域）。
+    pub tablet_octx: u64,
+    /// tablet Slot State 回读（Configured = 3——取证面）。
+    pub tablet_slot_state: u32,
+    /// tablet EP1 IN 上下文状态回读（Running = 1——取证面）。
+    pub tablet_ep1_state: u32,
+    /// tablet 接口协议判读值（bInterfaceProtocol——M74 类型驱动绑定取证面：
+    /// 0x00 = tablet 绝对谱 / 0x02 = boot mouse 谱）。
+    pub tablet_proto: u8,
+    /// tablet EP1 wMaxPacketSize 判读值（QEMU 实谱 8——取证面）。
+    pub tablet_maxpkt: u32,
+    /// tablet EP1 bInterval 判读值（QEMU FS 实谱 10——取证面）。
+    pub tablet_interval: u32,
+    /// mouse EP1 悬置 TRB 在飞旗（M74-USBPTR 桌面零忙等轮询域——armed
+    /// = 已击发未收口：无事件即悬置，完成即复位再击发）。
+    pub mouse_armed: bool,
+    /// tablet EP1 悬置 TRB 在飞旗（同上）。
+    pub tablet_armed: bool,
 }
 
 static STATE_LOCKED: ostd::sync::SpinLock<Option<XhciDev>> = ostd::sync::SpinLock::new(None);
@@ -1078,6 +1116,19 @@ pub fn bring_up(frames: &FrameAllocator) -> Option<XhciDev> {
         mouse_octx: 0,
         mouse_slot_state: 0,
         mouse_ep1_state: 0,
+        tablet_slot: 0,
+        tablet_port: 0,
+        tablet_ep0: RingState::new(0),
+        tablet_ep1: RingState::new(0),
+        tablet_ep1_data: 0,
+        tablet_octx: 0,
+        tablet_slot_state: 0,
+        tablet_ep1_state: 0,
+        tablet_proto: 0xFF,
+        tablet_maxpkt: 0,
+        tablet_interval: 0,
+        mouse_armed: false,
+        tablet_armed: false,
     };
     // (13) EP0/EP1 传输环 + EP1 数据帧 + 输入上下文装配。
     let ep0_ring = frames.alloc()?;
@@ -1176,12 +1227,53 @@ pub fn bring_up(frames: &FrameAllocator) -> Option<XhciDev> {
     let dev_class = desc[4]; // bDeviceClass @offset 4
     let is_hub = dev_class == USB_CLASS_HUB;
     dev.hub_mode = is_hub;
+    // (15.7) M74-USBPTR 主器件类型路由（单指针器件拓扑域——VMware/
+    //      实机纯鼠标谱：唯一在位器件 = 指针时旧谱绑 kbd 车道即
+    //      指针永不工作）：非 hub 主器件读 config 族 bInterfaceProtocol
+    //      ——0x02 = mouse / 0x00 且 maxpkt 8 = tablet → 指针谱主绑定
+    //      （EP1 参数描述符驱动）；0x01 kbd / 读失 = 原谱零扰（soft
+    //      域：config 读失不判失败——kbd 原谱承载）。
+    let mut ptr_route = 0u8; // 0 = kbd 原谱 / 1 = mouse 主绑定 / 2 = tablet
+    let (mut ptr_proto, mut ptr_maxpkt, mut ptr_iv) = (0u32, 0u32, 0u32);
+    if !is_hub {
+        let cfg_a = frames.alloc()?;
+        let mut ep0c = dev.ep0;
+        let (_pc, _sc, cfg_ok) = ctl_data_status(
+            &mut dev,
+            slot_id,
+            &mut ep0c,
+            GET_DESCRIPTOR_RT,
+            GET_DESCRIPTOR_REQ,
+            0x0200, // wValue = (type 0x02 << 8) | index 0
+            0,
+            CFG_DESC_LEN,
+            &[(cfg_a, u32::from(CFG_DESC_LEN))],
+        );
+        dev.ep0 = ep0c;
+        if cfg_ok {
+            if let Some(cd) = desc_read(cfg_a, CFG_DESC_LEN as usize) {
+                let p = u32::from(cd[16]); // bInterfaceProtocol（iface 域）
+                let mp = u32::from(cd[31]) | u32::from(cd[32]) << 8; // EP wMaxPacketSize
+                let iv = u32::from(cd[33]); // EP bInterval
+                if p == 0x02 && (1..=64).contains(&mp) && (1..=255).contains(&iv) {
+                    ptr_route = 1;
+                    (ptr_proto, ptr_maxpkt, ptr_iv) = (p, mp, iv);
+                } else if p == 0x00 && mp == TABLET_MAXPKT && (1..=255).contains(&iv) {
+                    ptr_route = 2;
+                    (ptr_proto, ptr_maxpkt, ptr_iv) = (p, mp, iv);
+                }
+            }
+        }
+    }
     // (16) Configure Endpoint 分臂：直连器件（kbd 谱——maxpkt 8 /
     //      interval 10）vs 集线器（状态变更 EP 谱——maxpkt 2 /
-    //      interval 255）；ADD = Slot|EP1IN 旗域同谱（QEMU configure
+    //      interval 255）vs **指针谱主绑定**（M74——描述符驱动
+    //      maxpkt/interval）；ADD = Slot|EP1IN 旗域同谱（QEMU configure
     //      硬校验 ADD bits[1:0]==0b01：EP0 禁重加——揭雷⑩实录在案）。
     let (ep1_maxpkt, ep1_interval) = if is_hub {
         (HUB_STS_LEN as u32, 255u32)
+    } else if ptr_route != 0 {
+        (ptr_maxpkt, ptr_iv) // M74-USBPTR：主绑定指针谱（描述符驱动）
     } else {
         (KBD_REPORT_LEN as u32, 10u32)
     };
@@ -1236,6 +1328,23 @@ pub fn bring_up(frames: &FrameAllocator) -> Option<XhciDev> {
             crate::console::serial_log_bytes(b"xhci-bringup: hub-cascade fail\n");
             return None;
         }
+    } else if ptr_route != 0 {
+        // M74-USBPTR：指针谱主绑定——SET_PROTOCOL(boot) 免发（tablet
+        // 无 boot 协议〔t224 实谱 proto=0x00〕；mouse report 协议即解码
+        // 域）；SET_IDLE(0) 保持（HID 泛化零扰——soft 域）。
+        let slot_id = dev.slot;
+        let mut ep0s = dev.ep0;
+        let (_p2, s2) = ctl_nodata_on(
+            &mut dev,
+            slot_id,
+            &mut ep0s,
+            SET_IDLE_RT,
+            SET_IDLE_REQ,
+            0,
+            0,
+        );
+        dev.ep0 = ep0s;
+        dev.boot_proto = s2;
     } else {
         let slot_id = dev.slot;
         let mut ep0s = dev.ep0;
@@ -1260,12 +1369,51 @@ pub fn bring_up(frames: &FrameAllocator) -> Option<XhciDev> {
         dev.ep0 = ep0s;
         dev.boot_proto = s1 && s2;
     }
+    // (17.55) M74-USBPTR 主绑定指针车道移交（单指针器件拓扑域）：
+    //        mouse/tablet 车道域整体绑定主链（slot/port/EP0/EP1/数据
+    //        帧/octx/双状态）；下游 mouse_attach/tablet_attach 走查跳过
+    //        主口（dev.port）天然零重复绑定。kbd 域 dev.ep1 保持主链
+    //        RingState 镜像（桌面稳态 kbd 域零消费者——无垃圾键事件
+    //        域自洽）；两侧车道共享同帧环零争用（单写者 = 各自 armed
+    //        旗语义域）。
+    if ptr_route == 1 {
+        dev.mouse_slot = dev.slot;
+        dev.mouse_port = port;
+        dev.mouse_ep0 = dev.ep0;
+        dev.mouse_ep1 = dev.ep1;
+        dev.mouse_ep1_data = dev.ep1_data;
+        dev.mouse_octx = dev.octx;
+        dev.mouse_slot_state = dev.slot_state;
+        dev.mouse_ep1_state = dev.ep1_state;
+        crate::console::serial_log_bytes(b"xhci-primary: mouse route bound\n");
+    } else if ptr_route == 2 {
+        dev.tablet_slot = dev.slot;
+        dev.tablet_port = port;
+        dev.tablet_proto = ptr_proto as u8;
+        dev.tablet_maxpkt = ptr_maxpkt;
+        dev.tablet_interval = ptr_iv;
+        dev.tablet_ep0 = dev.ep0;
+        dev.tablet_ep1 = dev.ep1;
+        dev.tablet_ep1_data = dev.ep1_data;
+        dev.tablet_octx = dev.octx;
+        dev.tablet_slot_state = dev.slot_state;
+        dev.tablet_ep1_state = dev.ep1_state;
+        crate::console::serial_log_bytes(b"xhci-primary: tablet route bound\n");
+    }
     // (17.6) 直连指针器件臂（M62-MOUSEEP1 笔137——根口二次走查 +
     //        usb-mouse 三段命令链：器件缺席 soft 跳过〔mouse_slot = 0
     //        零扰——拓扑自适应域〕；在位失 = false fail-visible——
     //        拓扑为 fixture 组成域同谱纪律）。
     if !mouse_attach(&mut dev, frames) {
         crate::console::serial_log_bytes(b"xhci-bringup: mouse-attach fail\n");
+        return None;
+    }
+    // (17.7) 直连绝对指针器件臂（M74-USBPTR——根口三次走查 + 类型驱动
+    //        绑定：非 tablet 谱〔二号 mouse 等〕或器件缺席 soft 跳过〔
+    //        tablet_slot = 0 零扰——拓扑自适应域〕；在位枚举失 = false
+    //        fail-visible——拓扑为 fixture 组成域同谱纪律）。
+    if !tablet_attach(&mut dev, frames) {
+        crate::console::serial_log_bytes(b"xhci-bringup: tablet-attach fail\n");
         return None;
     }
     // (18) 登记（bring-up 成功常驻域）。
@@ -1958,8 +2106,92 @@ fn mouse_attach(dev: &mut XhciDev, frames: &FrameAllocator) -> bool {
     if dd[0] != 0x12 || dd[4] == USB_CLASS_HUB {
         return false; // bLength/类码失配——fail-visible
     }
-    // (m7) Configure Endpoint（EP1 IN——maxpkt 4 / interval 10 谱：QEMU
-    //      usb-mouse wMaxPacketSize 0x04 口径）。
+    // (m6.5) 配置描述符族读 + 接口协议判读（M74-USBPTR 类型驱动绑定域）：
+    //        bInterfaceProtocol @16——0x02 = boot mouse（mouse 绑定原谱）/
+    //        0x00 = 绝对指针 tablet 谱（**同槽移交 tablet 绑定**——实机单
+    //        tablet 器件域：mouse 走查口先遇 tablet 即移交，不误绑 maxpkt）。
+    //        读失/域外谱 = 回退原谱（类型未知按 mouse 硬参数——M73 前行
+    //        为面继承，QEMU 域字节谱不变〔协议 0x02 + maxpkt 4 + iv 10〕）。
+    let mut proto: u8 = 0xFF;
+    let mut ep_maxpkt: u32 = MOUSE_REPORT_LEN as u32;
+    let mut ep_interval: u32 = 10;
+    if let Some(ca) = frames.alloc() {
+        let mut m_ep0c = dev.mouse_ep0;
+        let (_pa2, _sa2, cfg_ok) = ctl_data_status(
+            dev,
+            mslot,
+            &mut m_ep0c,
+            GET_DESCRIPTOR_RT,
+            GET_DESCRIPTOR_REQ,
+            0x0200,
+            0,
+            CFG_DESC_LEN,
+            &[(ca, u32::from(CFG_DESC_LEN))],
+        );
+        dev.mouse_ep0 = m_ep0c;
+        if cfg_ok {
+            if let Some(cd) = desc_read(ca, CFG_DESC_LEN as usize) {
+                let p = cd[16]; // bInterfaceProtocol（iface 域第 8 字节）
+                let mp = u32::from(cd[31]) | u32::from(cd[32]) << 8; // EP wMaxPacketSize
+                let iv = u32::from(cd[33]); // EP bInterval
+                if (p == 0x02 || p == 0x00) && (1..=64).contains(&mp) && (1..=255).contains(&iv) {
+                    proto = p;
+                    ep_maxpkt = mp;
+                    ep_interval = iv;
+                }
+            }
+        }
+    }
+    // (m7-分支A) tablet 谱同槽移交：绝对指针器件（protocol 0x00）绑定为
+    //           tablet 车道（EP1 maxpkt 8〔EP 描述符驱动〕——mouse 走查
+    //           域零 mouse 绑定〔mouse_slot 归零、mouse_port 归零〕）。
+    if proto == 0x00 {
+        dev.tablet_slot = mslot;
+        dev.tablet_port = p;
+        dev.tablet_proto = proto;
+        dev.tablet_maxpkt = ep_maxpkt;
+        dev.tablet_interval = ep_interval;
+        // EP0 环态移交 = config 读后的最新产者态（dev.mouse_ep0——m6/m6.5
+        // 两段控制传输环推进已落账域）。EP1 环 = mouse 域新铸环态整体让渡
+        //（RingState::new(m_ep1)——m5 段零化后零推进的净环，m_ep1 帧
+        // 地址与 RingState 装配同 m4 段 mouse 谱同构）。
+        dev.tablet_ep0 = dev.mouse_ep0;
+        dev.tablet_ep1 = RingState::new(m_ep1);
+        dev.tablet_ep1_data = m_ep1_data;
+        dev.tablet_octx = m_octx;
+        dev.mouse_slot = 0; // mouse 绑定域让渡（类型驱动纪律）
+        dev.mouse_port = 0;
+        let t_ep1_off = 32 + EP_CTX_STRIDE * EP1IN_IDX;
+        frame_wr32(ictx, 4, ADD_SLOT | ADD_EP1);
+        frame_wr32(
+            ictx,
+            slot_off + 4,
+            2u32 << SL_ENTRIES_SHIFT | (p as u32) << SL_PORT_SHIFT,
+        );
+        frame_wr32(ictx, t_ep1_off, ep_interval << EP_INTERVAL_SHIFT);
+        frame_wr32(
+            ictx,
+            t_ep1_off + 4,
+            (EP_TYPE_INTR_IN << EP_TYPE_SHIFT) | (ep_maxpkt << EP_MAXPKT_SHIFT),
+        );
+        frame_wr64(ictx, t_ep1_off + 8, m_ep1 | u64::from(EP_DCS));
+        frame_wr32(ictx, t_ep1_off + 16, 8);
+        let Some((cslot, _trb)) = cmd_submit(dev, ictx_lo, 0, 0, TRB_CONFIGURE_EP, mslot) else {
+            return false;
+        };
+        if cslot != mslot {
+            return false;
+        }
+        dev.tablet_slot_state = (frame_rd32(m_dev_ctx, 3 * 4) >> SL_STATE_SHIFT) & 0x7;
+        dev.tablet_ep1_state = frame_rd32(m_dev_ctx, EP_CTX_STRIDE * EP1IN_IDX) & 0x7;
+        if dev.tablet_slot_state != SL_STATE_CONFIGURED {
+            return false;
+        }
+        crate::console::serial_log_bytes(b"xhci-tablet: attach ok (mouse-walk handover)\n");
+        return true;
+    }
+    // (m7-分支B) mouse 原谱绑定（proto 0x02 / 0xFF 未知回退——EP maxpkt/
+    //        interval EP 描述符驱动〔QEMU 域 == 4/10 原谱字节不变〕）。
     frame_wr32(ictx, 4, ADD_SLOT | ADD_EP1);
     frame_wr32(
         ictx,
@@ -1967,11 +2199,11 @@ fn mouse_attach(dev: &mut XhciDev, frames: &FrameAllocator) -> bool {
         2u32 << SL_ENTRIES_SHIFT | (p as u32) << SL_PORT_SHIFT,
     );
     let m_ep1_off = 32 + EP_CTX_STRIDE * EP1IN_IDX;
-    frame_wr32(ictx, m_ep1_off, 10u32 << EP_INTERVAL_SHIFT);
+    frame_wr32(ictx, m_ep1_off, ep_interval << EP_INTERVAL_SHIFT);
     frame_wr32(
         ictx,
         m_ep1_off + 4,
-        (EP_TYPE_INTR_IN << EP_TYPE_SHIFT) | ((MOUSE_REPORT_LEN as u32) << EP_MAXPKT_SHIFT),
+        (EP_TYPE_INTR_IN << EP_TYPE_SHIFT) | (ep_maxpkt << EP_MAXPKT_SHIFT),
     );
     frame_wr64(ictx, m_ep1_off + 8, m_ep1 | u64::from(EP_DCS));
     frame_wr32(ictx, m_ep1_off + 16, 8);
@@ -2032,6 +2264,348 @@ pub fn mouse_poll_report(dev: &mut XhciDev) -> Option<[u8; MOUSE_REPORT_LEN]> {
         core::hint::spin_loop();
     }
     None // 预算耗尽（NAK 域——零注入零报告纪律）
+}
+
+/// 直连绝对指针器件（usb-tablet）枚举臂（M74-USBPTR——根口三次走查与
+/// 类型驱动绑定）：PORTSC 走查跳过主器件口与 mouse 绑定口 → Enable
+/// Slot → Address Device（RouteString 0——直连根口域）→ 器件描述符
+/// 类判读（非 hub）→ **配置描述符族协议判读闸**（bInterfaceProtocol ==
+/// 0x00 tablet 谱 + wMaxPacketSize == 8 域判——非 tablet 谱〔二号
+/// mouse 等〕即 soft 退让零扰）→ Configure Endpoint（EP1 IN——maxpkt/
+/// interval EP 描述符驱动〔QEMU 实谱 8/4〕）。
+///
+/// 返回：`true` = 兑现或器件缺席（soft 域——tablet_slot = 0 零扰）；
+/// `false` = 在位枚举失（fail-visible——bring-up None 同谱纪律）。
+fn tablet_attach(dev: &mut XhciDev, frames: &FrameAllocator) -> bool {
+    // (t1) 根口三次走查：跳过主器件口 + mouse 绑定口（mouse 缺席域
+    //     〔mouse_slot == 0〕零跳过——移交域与缺席域同谱）。
+    let ports = ((dev.hcs1 >> 24) & 0xFF) as usize;
+    let mut tport: Option<(usize, u32)> = None;
+    for p in 1..=ports {
+        if p == dev.port || (dev.mouse_slot != 0 && p == dev.mouse_port) {
+            continue; // 主器件口 / mouse 绑定口跳过
+        }
+        let poff = OP_PORTS + PORT_STRIDE * (p - 1);
+        let mut psc = rd32(dev.op, poff);
+        if psc & PSC_PP == 0 {
+            wr32(dev.op, poff, psc | PSC_PP); // 上电
+            psc = rd32(dev.op, poff);
+        }
+        if psc & PSC_CCS == 0 {
+            continue; // 器件缺席——端口跳过
+        }
+        if psc & PSC_PED == 0 {
+            wr32(dev.op, poff, psc | PSC_PR);
+            let pr_deadline = ostd::time::now() + RESET_BUDGET;
+            while ostd::time::now() < pr_deadline {
+                psc = rd32(dev.op, poff);
+                if psc & PSC_PRC != 0 || psc & PSC_PED != 0 {
+                    break;
+                }
+                core::hint::spin_loop();
+            }
+            wr32(dev.op, poff, rd32(dev.op, poff) | PSC_PRC | PSC_CSC);
+            psc = rd32(dev.op, poff);
+        }
+        if psc & PSC_PED != 0 {
+            tport = Some((p, (psc >> PSC_SPEED_SHIFT) & 0xF));
+            break;
+        }
+    }
+    let Some((p, tspeed)) = tport else {
+        // 器件缺席——soft 域零扰（tablet_slot = 0，车道缺席如实记账）。
+        crate::console::serial_log_bytes(b"xhci-tablet: absent, soft skip\n");
+        return true;
+    };
+    // (t2) Enable Slot → tablet slot 兑现（全槽唯一性域——slots 1-6 既占族）。
+    let Some((tslot, _trb)) = cmd_submit(dev, 0, 0, 0, TRB_ENABLE_SLOT, 0) else {
+        return false;
+    };
+    if tslot == 0
+        || tslot == dev.slot
+        || tslot == dev.kbd_slot
+        || tslot == dev.hub1_slot
+        || tslot == dev.hub2_slot
+        || tslot == dev.mouse_slot
+        || tslot == dev.tablet_slot
+    {
+        return false; // 零槽/重复槽——fail-visible
+    }
+    // (t3) 输出上下文 + DCBAA[tablet_slot] 预布点。
+    let Some(t_octx) = frames.alloc() else {
+        return false;
+    };
+    frame_zero(t_octx, 1024);
+    frame_wr64(dev.dcbaa, tslot as usize * 8, t_octx);
+    // (t4) EP0/EP1 传输环 + EP1 数据帧装配（独立环域）。
+    let Some(t_ep0) = frames.alloc() else {
+        return false;
+    };
+    frame_zero(t_ep0, RING_N * TRB_BYTES);
+    let Some(t_ep1) = frames.alloc() else {
+        return false;
+    };
+    frame_zero(t_ep1, RING_N * TRB_BYTES);
+    let Some(t_ep1_data) = frames.alloc() else {
+        return false;
+    };
+    frame_zero(t_ep1_data, 8);
+    // (t5) Address Device（RouteString 0——直连根口 p）。
+    let ictx = dev.ictx;
+    let slot_off = 32usize;
+    frame_wr32(ictx, 4, ADD_SLOT | ADD_EP0);
+    frame_wr32(ictx, slot_off, tspeed << SL_SPEED_SHIFT);
+    frame_wr32(
+        ictx,
+        slot_off + 4,
+        1u32 << SL_ENTRIES_SHIFT | (p as u32) << SL_PORT_SHIFT,
+    );
+    frame_wr32(ictx, slot_off + 8, (p as u32) << SL_ROOT_SHIFT);
+    let ep0_off = 32 + EP_CTX_STRIDE;
+    frame_wr32(
+        ictx,
+        ep0_off + 4,
+        (3u32 << EP_CERR_SHIFT) | (EP_TYPE_CONTROL << EP_TYPE_SHIFT) | (8u32 << EP_MAXPKT_SHIFT),
+    );
+    frame_wr64(ictx, ep0_off + 8, t_ep0 | u64::from(EP_DCS));
+    frame_wr32(ictx, ep0_off + 16, 8);
+    let Some(ictx_lo) = u32::try_from(ictx).ok() else {
+        return false;
+    };
+    let mut t_ep0s = RingState::new(t_ep0);
+    let Some((aslot, _trb)) = cmd_submit(dev, ictx_lo, 0, 0, TRB_ADDRESS_DEVICE, tslot) else {
+        return false;
+    };
+    if aslot != tslot {
+        return false;
+    }
+    let t_dev_ctx = frame_rd64(dev.dcbaa, tslot as usize * 8) & !0xF;
+    let slot_state = (frame_rd32(t_dev_ctx, 3 * 4) >> SL_STATE_SHIFT) & 0x7;
+    if slot_state != SL_STATE_ADDRESSED {
+        return false;
+    }
+    // (t6) 器件描述符类判读（18 B——bDeviceClass @4 ≠ 0x09）。
+    let Some(da) = frames.alloc() else {
+        return false;
+    };
+    let (_pa, _sa, desc_ok) = ctl_data_status(
+        dev,
+        tslot,
+        &mut t_ep0s,
+        GET_DESCRIPTOR_RT,
+        GET_DESCRIPTOR_REQ,
+        0x0100,
+        0,
+        DEV_DESC_LEN,
+        &[(da, u32::from(DEV_DESC_LEN))],
+    );
+    if !desc_ok {
+        return false;
+    }
+    let Some(dd) = desc_read(da, 8) else {
+        return false;
+    };
+    if dd[0] != 0x12 || dd[4] == USB_CLASS_HUB {
+        return false;
+    }
+    // (t6.5) 配置描述符族读 + 协议判读闸（类型驱动绑定纪律）：仅
+    //       bInterfaceProtocol == 0x00（tablet 绝对谱）+ wMaxPacketSize
+    //       == 8（QEMU usb-tablet 实谱）绑定；0x02（二号 mouse）或读失
+    //       = soft 退让（tablet_slot = 0 零扰——判读不可靠域不绑）。
+    let Some(ca) = frames.alloc() else {
+        return false;
+    };
+    let (_pc, _sc, cfg_ok) = ctl_data_status(
+        dev,
+        tslot,
+        &mut t_ep0s,
+        GET_DESCRIPTOR_RT,
+        GET_DESCRIPTOR_REQ,
+        0x0200,
+        0,
+        CFG_DESC_LEN,
+        &[(ca, u32::from(CFG_DESC_LEN))],
+    );
+    if !cfg_ok {
+        crate::console::serial_log_bytes(b"xhci-tablet: cfg-desc miss, soft skip\n");
+        return true; // 判读不可靠域——soft 退让（零绑零扰）
+    }
+    let Some(cd) = desc_read(ca, CFG_DESC_LEN as usize) else {
+        return false;
+    };
+    let t_proto = cd[16]; // bInterfaceProtocol
+    let t_maxpkt = u32::from(cd[31]) | u32::from(cd[32]) << 8;
+    let t_interval = u32::from(cd[33]);
+    if t_proto != 0x00 || t_maxpkt != TABLET_MAXPKT || !(1..=255).contains(&t_interval) {
+        crate::console::serial_log_bytes(b"xhci-tablet: iface proto mismatch, soft skip\n");
+        return true; // 非 tablet 谱——soft 退让（二号 mouse 等拓扑域）
+    }
+    // (t7) Configure Endpoint（EP1 IN——maxpkt 8 / interval EP 描述符驱动）。
+    dev.tablet_slot = tslot;
+    dev.tablet_port = p;
+    dev.tablet_proto = t_proto;
+    dev.tablet_maxpkt = t_maxpkt;
+    dev.tablet_interval = t_interval;
+    dev.tablet_ep0 = t_ep0s;
+    dev.tablet_ep1 = RingState::new(t_ep1);
+    dev.tablet_ep1_data = t_ep1_data;
+    dev.tablet_octx = t_octx;
+    frame_wr32(ictx, 4, ADD_SLOT | ADD_EP1);
+    frame_wr32(
+        ictx,
+        slot_off + 4,
+        2u32 << SL_ENTRIES_SHIFT | (p as u32) << SL_PORT_SHIFT,
+    );
+    let t_ep1_off = 32 + EP_CTX_STRIDE * EP1IN_IDX;
+    frame_wr32(ictx, t_ep1_off, t_interval << EP_INTERVAL_SHIFT);
+    frame_wr32(
+        ictx,
+        t_ep1_off + 4,
+        (EP_TYPE_INTR_IN << EP_TYPE_SHIFT) | (t_maxpkt << EP_MAXPKT_SHIFT),
+    );
+    frame_wr64(ictx, t_ep1_off + 8, t_ep1 | u64::from(EP_DCS));
+    frame_wr32(ictx, t_ep1_off + 16, 8);
+    let Some((cslot, _trb)) = cmd_submit(dev, ictx_lo, 0, 0, TRB_CONFIGURE_EP, tslot) else {
+        return false;
+    };
+    if cslot != tslot {
+        return false;
+    }
+    dev.tablet_slot_state = (frame_rd32(t_dev_ctx, 3 * 4) >> SL_STATE_SHIFT) & 0x7;
+    dev.tablet_ep1_state = frame_rd32(t_dev_ctx, EP_CTX_STRIDE * EP1IN_IDX) & 0x7;
+    if dev.tablet_slot_state != SL_STATE_CONFIGURED {
+        return false;
+    }
+    crate::console::serial_log_bytes(b"xhci-tablet: attach ok\n");
+    true
+}
+
+/// tablet EP1 真件字节流有界轮询（M74-USBPTR——自检域拉取语义：Normal
+/// TRB 击发 + Transfer Event 有界预算轮询〔`XFER_BUDGET` 拍窗〕+ 8 B 帧
+/// 回读 → 首 6 B report 协议报告出域）。**自检窗口专用**——桌面常驻
+/// 域用零忙等 [`ptr_poll_peek`]（3 s 预算忙等绝不可入 10ms 子拍环）。
+///
+/// 返回 `Some([u8; 6])` = 真件报告（QEMU usb-tablet 硬件域产出字节）；
+/// `None` = 预算耗尽（NAK 域）/ 环界域守卫 / 完成码失配 fail-visible。
+pub fn tablet_poll_report(dev: &mut XhciDev) -> Option<[u8; TABLET_REPORT_LEN]> {
+    if dev.tablet_slot == 0 || !dev.tablet_ep1.has_room(0) {
+        return None; // 绝对指针器件缺席 / EP1 环界域守卫
+    }
+    let data_lo = u32::try_from(dev.tablet_ep1_data).unwrap_or(0);
+    // Normal TRB：Data Buffer = 数据帧；Transfer Length = 8 B（帧全零基线
+    // ——QEMU tablet 报告 6 B 写面，余域零守恒）；IOC=1。
+    dev.tablet_ep1.post(
+        data_lo,
+        0,
+        8u32 & TRB_TL_MASK,
+        (TRB_NORMAL << TRB_TYPE_SHIFT) | TRB_IOC,
+    );
+    doorbell(dev, dev.tablet_slot, DB_EP1_IN);
+    let deadline = ostd::time::now() + XFER_BUDGET;
+    while ostd::time::now() < deadline {
+        if let Some((ty, cc, slot, ep, _param)) = ev_pop(dev) {
+            if ty == TRB_TRANSFER_EVENT && slot == dev.tablet_slot && ep == DB_EP1_IN {
+                if cc != CC_SUCCESS && cc != CC_SHORT_PACKET {
+                    return None; // 完成码失配 fail-visible
+                }
+                let mut rep = [0u8; 8];
+                for (i, b) in rep.iter_mut().enumerate() {
+                    // SAFETY: 数据帧域内 1 B volatile 读。
+                    *b = unsafe { read_volatile((dev.tablet_ep1_data + i as u64) as *const u8) };
+                }
+                let mut out = [0u8; TABLET_REPORT_LEN];
+                out.copy_from_slice(&rep[..TABLET_REPORT_LEN]);
+                return Some(out);
+            }
+            // 其他事件（EP0/端口变/mouse 槽）吞入继续
+        }
+        core::hint::spin_loop();
+    }
+    None // 预算耗尽（NAK 域——零注入零报告纪律）
+}
+
+/// 指针报告形态（M74-USBPTR 桌面零忙等轮询出域——mouse rel / tablet
+/// abs 双器件合流域）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PtrReport {
+    /// usb-mouse boot 4 B 报告（[btn, dx, dy, wheel]——相对域，HID 极性
+    /// dy 正 = 向下）。
+    Mouse([u8; MOUSE_REPORT_LEN]),
+    /// usb-tablet report 6 B 报告（[btn, xl, xh, yl, yh, wheel]——绝对
+    /// 域 0..=0x7FFF）。
+    Tablet([u8; TABLET_REPORT_LEN]),
+}
+
+/// 指针 EP1 悬置轮询（M74-USBPTR 桌面承载面——**零忙等纪律**）：
+/// 无在飞 TRB 即击发一次（armed 悬置——器件无数据时 NAK 悬挂零成本）
+/// ，事件环单目弹出（无新事件即刻返回 None——10ms 子拍环零预算耗
+/// 散）。完成即 armed 复位（下拍再击发——流水线悬置语义，报告延迟
+/// ≤ 子拍距与器件 interval 之和）。
+///
+/// 事件域外事件（端口变更/命令完成等）单目吞入（桌面稳态事件环零他源
+/// ——kbd/hub EP1 无在飞 TRB 域）。返回 `Some(report)` = 单目报告出域。
+pub fn ptr_poll_peek(dev: &mut XhciDev) -> Option<PtrReport> {
+    // ① mouse 悬置 TRB 击发（未悬置 + 车道 Running + 环界域）。
+    if dev.mouse_slot != 0
+        && dev.mouse_ep1_state == 1
+        && !dev.mouse_armed
+        && dev.mouse_ep1.has_room(0)
+    {
+        let data_lo = u32::try_from(dev.mouse_ep1_data).unwrap_or(0);
+        dev.mouse_ep1.post(
+            data_lo,
+            0,
+            8u32 & TRB_TL_MASK,
+            (TRB_NORMAL << TRB_TYPE_SHIFT) | TRB_IOC,
+        );
+        doorbell(dev, dev.mouse_slot, DB_EP1_IN);
+        dev.mouse_armed = true;
+    }
+    // ② tablet 悬置 TRB 击发（同上——双器件独立悬置域）。
+    if dev.tablet_slot != 0
+        && dev.tablet_ep1_state == 1
+        && !dev.tablet_armed
+        && dev.tablet_ep1.has_room(0)
+    {
+        let data_lo = u32::try_from(dev.tablet_ep1_data).unwrap_or(0);
+        dev.tablet_ep1.post(
+            data_lo,
+            0,
+            8u32 & TRB_TL_MASK,
+            (TRB_NORMAL << TRB_TYPE_SHIFT) | TRB_IOC,
+        );
+        doorbell(dev, dev.tablet_slot, DB_EP1_IN);
+        dev.tablet_armed = true;
+    }
+    // ③ 事件环单目弹出（零忙等——无事件即刻出域）。
+    let (ty, cc, slot, ep, _param) = ev_pop(dev)?;
+    if ty == TRB_TRANSFER_EVENT && ep == DB_EP1_IN {
+        if slot == dev.mouse_slot && dev.mouse_armed {
+            dev.mouse_armed = false; // 收口（完成码任一——下拍再击发）
+            if cc == CC_SUCCESS || cc == CC_SHORT_PACKET {
+                let mut rep = [0u8; MOUSE_REPORT_LEN];
+                for (i, b) in rep.iter_mut().enumerate() {
+                    // SAFETY: 数据帧域内 1 B volatile 读。
+                    *b = unsafe { read_volatile((dev.mouse_ep1_data + i as u64) as *const u8) };
+                }
+                return Some(PtrReport::Mouse(rep));
+            }
+            return None;
+        }
+        if slot == dev.tablet_slot && dev.tablet_armed {
+            dev.tablet_armed = false;
+            if cc == CC_SUCCESS || cc == CC_SHORT_PACKET {
+                let mut rep = [0u8; TABLET_REPORT_LEN];
+                for (i, b) in rep.iter_mut().enumerate() {
+                    // SAFETY: 数据帧域内 1 B volatile 读。
+                    *b = unsafe { read_volatile((dev.tablet_ep1_data + i as u64) as *const u8) };
+                }
+                return Some(PtrReport::Tablet(rep));
+            }
+            return None;
+        }
+    }
+    None // 非指针域事件——单目吞入
 }
 
 /// 描述符帧读回（数据帧 → 宿主字节域——链式 TD 数据取证面）。

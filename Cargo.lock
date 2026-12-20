@@ -74,6 +74,7 @@ dependencies = [
  "prism",
  "pulse",
  "quill",
+ "ripple",
  "vanguard",
  "weave",
 ]
