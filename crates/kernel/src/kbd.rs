@@ -255,6 +255,22 @@ pub fn aux_cursor() -> (i32, i32) {
     )
 }
 
+/// aux 光标种子放置（M72 桌面输入域）：桌面 face 入场把光标绝对坐标
+/// 种到屏幕中心（(0,0) 出厂基线 → 中心——无鼠标域光标可见性 + 首包
+/// 位移从中心起步）。仅 seed：不产生 motion 事件、不触按钮沿（纯坐
+/// 标寄存——消费域 sprite 服务以同位重注门控零扰动）。
+pub fn aux_cursor_place(x: i32, y: i32) {
+    let w = crate::fb::width() as i32;
+    let h = crate::fb::height() as i32;
+    let cx = x.clamp(0, (w - 1).max(0));
+    let cy = y.clamp(0, (h - 1).max(0));
+    AUX_CUR_X.store(cx, core::sync::atomic::Ordering::Release);
+    AUX_CUR_Y.store(cy, core::sync::atomic::Ordering::Release);
+    // waycomp 光标权威寄存同位同步（aux_emit_packet 生产核同谱——
+    // cursor_store 屏域钳制 + CUR_X/Y 寄存）。
+    crate::waycomp::input_cursor_seed(cx, cy);
+}
+
 /// aux 计数读面（packets, ovf, resync, drop, irq——t125 全谱对账）。
 pub fn aux_counts() -> (usize, usize, usize, usize, usize) {
     (
@@ -514,6 +530,18 @@ pub fn aux_boot_settle(ms_budget: u64) -> (bool, usize) {
         && ostd::time::now_ms() < dl
     {
         aux_pump();
+    }
+    // M72 流窗收口（实机谱防御）：应答窗超限（实机鼠标 ACK/ID 节奏
+    // 慢于 QEMU 判官域——预算窗悬置）时强制归零预算窗 + 解除 ID 门：
+    // 悬置窗会把后续真实包流中的 0xFA/0xFE 字节静默吞没（0xFE 是合
+    // 法包头字节域——位碰撞谱），流对齐被持续毒化。收口后 3 字节标
+    // 准包态机原谱承载（真三键鼠/两键鼠全兼容），fail-visible 语义
+    // 不变（armed=false id=0 证据行如实显形）。
+    if AUX_ACK_BUDGET.load(core::sync::atomic::Ordering::Acquire) > 0
+        || AUX_ID_EXPECT.load(core::sync::atomic::Ordering::Acquire) > 0
+    {
+        AUX_ACK_BUDGET.store(0, core::sync::atomic::Ordering::Release);
+        AUX_ID_EXPECT.store(0, core::sync::atomic::Ordering::Release);
     }
     (
         AUX_WHEEL_MODE.load(core::sync::atomic::Ordering::Acquire)

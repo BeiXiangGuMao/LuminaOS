@@ -149,7 +149,7 @@ finally:
 
 # 串口证据判定
 log = open(outlog, "rb").read().decode("utf-8", "replace")
-for needle in ["src=vmware-svga2", "LUMINA-BOOTPERF", "LUMINA-DESKTOP-BEAT"]:
+for needle in ["src=vmware-svga2", "LUMINA-BOOTPERF", "LUMINA-DESKTOP-BEAT", "LUMINA-INPUT-DESKTOP-LANE"]:
     hit = needle in log
     print(f"[serial] {needle}: {'OK' if hit else 'MISS'}")
     ok &= hit
@@ -196,43 +196,94 @@ if m:
 def get(x, y):
     o = (y * w + x) * 3
     return (px[o] << 16) | (px[o + 1] << 8) | px[o + 2]
-# face 采样（M70 改版——渐变镜像公式同谱对账）：
-#   顶栏面板 y<36：(w/2, 3) + (w/4, 30) → 0x0B1322
-#   顶栏下缘强调线 y=36,37：(w/2, 36) → 0x2FE6C8
-#   渐变背景：(w/4, h*5//8) + (w*15//16, h*11//12) → bg_row(y,h)〔避开底栏〕
-#   底栏面板：(w/2, h-16) → 0x0B1322（避开文字行 y=h-24..h-9）
+# ---- M72 流曜 face 采样镜像（main.rs fluid_* 同谱对账）----
+#   色板：四停渐变 + 白纱玻璃（表 2-3 暗色表面谱）+ 曜紫/青强调。
+BG_TOP, BG_VIOLET, BG_INDIGO, BG_BOT = 0x070918, 0x191238, 0x14264F, 0x0B1830
+GLASS = 0xF2F5FF
+ACCENT, CYAN = 0x775CF0, 0x2FE6C8
+def blend(cur, rgb, a):
+    a = max(0, min(255, a))
+    def ch(c, n):
+        return max(0, min(255, (c * (255 - a) + n * a + 127) // 255))
+    return (ch((cur >> 16) & 0xFF, (rgb >> 16) & 0xFF) << 16) | \
+           (ch((cur >> 8) & 0xFF, (rgb >> 8) & 0xFF) << 8) | ch(cur & 0xFF, rgb & 0xFF)
 def bg_row(y, h):
-    """M70 渐变行色镜像（main.rs desktop_bg_row_color 同谱：
-    t = y*256//(h-1)，逐通道线性插值 0x0A1228→0x14264F）。"""
-    BG_TOP, BG_BOT = 0x0A1228, 0x14264F
+    """M72 四停渐变行色镜像（main.rs fluid_bg_row 同谱：
+    t = y*256//(h-1)；三段 0..85/85..171/171..256 线性插值）。"""
     if h <= 1:
         return BG_TOP
     yy = max(0, min(y, h - 1))
     t = yy * 256 // (h - 1)
-    def ch(s):
-        top, bot = (BG_TOP >> s) & 0xFF, (BG_BOT >> s) & 0xFF
-        v = top + (bot - top) * t // 256
-        return max(0, min(255, v))
-    return (ch(16) << 16) | (ch(8) << 8) | ch(0)
+    if t <= 85:
+        top, bot, t2, span = BG_TOP, BG_VIOLET, t, 85
+    elif t <= 171:
+        top, bot, t2, span = BG_VIOLET, BG_INDIGO, t - 85, 86
+    else:
+        top, bot, t2, span = BG_INDIGO, BG_BOT, t - 171, 85
+    def ch(a, b):
+        return max(0, min(255, a + (b - a) * t2 // span))
+    return (ch((top >> 16) & 0xFF, (bot >> 16) & 0xFF) << 16) | \
+           (ch((top >> 8) & 0xFF, (bot >> 8) & 0xFF) << 8) | ch(top & 0xFF, bot & 0xFF)
+def panel_base(y, h):
+    return blend(bg_row(y, h), GLASS, 34)
+def dock_base(y, h):
+    return blend(bg_row(y, h), GLASS, 38)
+def card_base(y, h):
+    return blend(bg_row(y, h), GLASS, 48)
 def near(c, want, tol=0x12):
     return all(abs(((c >> s) & 0xFF) - ((want >> s) & 0xFF)) <= tol for s in (0, 8, 16))
+# 采样点几何（与 main.rs fluid_dock_geometry / paint_card 同谱推导）。
+dock_w = 24 * 2 + 96 * 4
+dock_x, dock_y = (w - dock_w) // 2, h - 72 - 16
+card_w = min(640, w - 32)
+card_x = (w - card_w) // 2
+card_ch = min(340, max(220, h - 48 - 72 - 16 - 64))
+card_cy = max(h // 2 - card_ch // 2 - 40, 48 + 24)
+# 强调线（Panel 下缘 y=46/47——x 中点 = 曜紫→青中点）。
+def accent_x(x, width):
+    t = x * 256 // (width - 1)
+    return blend(ACCENT, CYAN, t * 255 // 256)
 checks = [
-    (f"topbar({w//2},3)", get(w // 2, 3), 0x0B1322),
-    (f"topbar({w//4},30)", get(w // 4, 30), 0x0B1322),
-    (f"accent({w//2},36)", get(w // 2, 36), 0x2FE6C8),
-    (f"bg({w//4},{h*5//8})", get(w // 4, h * 5 // 8), bg_row(h * 5 // 8, h)),
-    (f"bg({w*15//16},{h*11//12})", get(w * 15 // 16, h * 11 // 12), bg_row(h * 11 // 12, h)),
-    (f"statusbar({w-64},{h-16})", get(w - 64, h - 16), 0x0B1322),
+    (f"panel({w//4},24)", get(w // 4, 24), panel_base(24, h)),
+    (f"accent({w//2},46)", get(w // 2, 46), accent_x(w // 2, w)),
+    (f"bg({w*15//16},{h//10})", get(w * 15 // 16, h // 10), bg_row(h // 10, h)),
+    (f"bg({w//16},{h*2//5})", get(w // 16, h * 2 // 5), bg_row(h * 2 // 5, h)),
+    (f"bg({w*7//8},{h*61//100})", get(w * 7 // 8, h * 61 // 100), bg_row(h * 61 // 100, h)),
+    (f"dock({dock_x+8},{dock_y+36})", get(dock_x + 8, dock_y + 36), dock_base(dock_y + 36, h)),
+    (f"card({card_x+10},{card_cy+206})", get(card_x + 10, card_cy + 206), card_base(card_cy + 206, h)),
 ]
 for name, c, want in checks:
     good = near(c, want)
     print(f"[shot] {name} = {c:#08x} want≈{want:#08x}: {'OK' if good else 'FAIL'}")
     ok &= good
+# M72 光标在屏中心（face bringup 种子——sprite 白色箭头可见性）。
+# sprite 画布左上 = (w/2-2, h/2-2)〔热点 2,2〕；纯白填充像素 = 画布内
+# (lx4, ly8)（FILL 掩码 0x1F00 逐位核算）→ 屏上 (w/2+2, h/2+6)。
+cur_white = near(get(w // 2 + 2, h // 2 + 6), 0xFFFFFF, tol=0x30)
+print(f"[shot] cursor@center white-fill ({w//2+2},{h//2+6}) = {get(w//2+2, h//2+6):#08x}: {'OK' if cur_white else 'FAIL'}")
+ok &= cur_white
+# Dock 图标在环（glyph 48 档——图标窗内前景像素非玻璃底色；图标窗
+# = (slot, dock_y+12) 48×48——窗内扫描任意墨迹）。
+icon_seen = False
+for si in (0, 1):
+    slot_x = dock_x + 24 + si * 96
+    for yy in range(dock_y + 12, dock_y + 60):
+        for xx in range(slot_x + 4, slot_x + 44):
+            c = get(xx, yy)
+            if not near(c, dock_base(yy, h), tol=0x10):
+                icon_seen = True
+                break
+        if icon_seen:
+            break
+    if icon_seen:
+        break
+print(f"[shot] dock glyph icon ink: {'OK' if icon_seen else 'FAIL'}")
+ok &= icon_seen
 # 非黑占比
 nb = sum(1 for i in range(0, min(len(px), w * h * 3), 3) if px[i] | px[i + 1] | px[i + 2])
 tot = min(len(px), w * h * 3) // 3
 ratio = nb / tot
-print(f"[shot] non-black = {nb}/{tot} = {ratio:.1%}（黑屏病灶翻账证据；渐变背景/面板全域非黑）")
+print(f"[shot] non-black = {nb}/{tot} = {ratio:.1%}（黑屏病灶翻账证据；流曜壁纸/面板全域非黑）")
 ok &= ratio > 0.9
 print("VERDICT:", "PASS" if ok else "FAIL")
 sys.exit(0 if ok else 1)

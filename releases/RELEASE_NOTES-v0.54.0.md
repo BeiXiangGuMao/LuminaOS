@@ -77,7 +77,8 @@ fb: bar=… id=0xb0c5 src=stdvga-dispi 1920x1080 …  ← t66 源标签取证行
 
 ## 七、使用指引
 
-- **VMware 用户 / 引导黑屏报障域（请优先本件）**：请引导本 Release 的 **M71 修复版 ISO**（`lumina-os-v0.54.0-m71fix.iso`，见下方增补节——m70fix 后实机仍黑屏判因三病灶根修〔SVGA II 规范序列收口：GFB 基址 FB_OFFSET 读回 + 几何梯子 + pitch 读回〕+ fail-visible 显示横幅车道〔黑屏→可判读翻案〕；温复位 panic 修复〔M69b〕+ 三车道显示链〔M70〕随链继承）。处理器 1 核或 2 核均可——缺省 Fast Desktop 单核同谱。
+- **VMware 用户 / 鼠标与桌面观感域（请优先本件）**：请引导本 Release 的 **M72 修复版 ISO**（`lumina-os-v0.54.0-m72fix.iso`，见下方增补节——**实机鼠标死锁根修**〔桌面常驻环 10ms 输入子拍会话无关车道：PS/2 鼠标引导即用，光标从屏幕中心起步〕+ **流曜 Fluid Glass 桌面重塑**〔四停渐变壁纸 + 极光带 + Panel/Dock 玻璃骨架 + glyph 图标 + 悬停联动〕；黑屏修复〔M69b–M71 三批〕+ UEFI 三车道〔M70〕随链继承）。处理器 1 核或 2 核均可——缺省 Fast Desktop 单核同谱。
+- **旧黑屏报障域对照件**：`lumina-os-v0.54.0-m71fix.iso`（SVGA II 规范序列收口 + fail-visible 横幅车道——M71 批）仍在架可取。
 - **想看全谱自检**：BIOS 在 `boot:` 提示符键入 `lumina` 回车；UEFI 在 GRUB 菜单选第二项。全谱自检推荐 2 核（单核域 SMP 族六件 fail-visible + 既录死锁挂账——见 v0.53.0 说明）。
 - **已知域限（挂账）**：fastboot 域 waycomp-svc-elf「wayland-1」名域注册未达（240 拍窗内；census 域恒显形——独立诊断批次）；EFI 域绿轮与物理真机验证承前挂账。
 
@@ -93,6 +94,8 @@ fb: bar=… id=0xb0c5 src=stdvga-dispi 1920x1080 …  ← t66 源标签取证行
 | `lumina-os-v0.54.0-m70fix.iso.sha256` | M70 修复版 ISO SHA256 校验单件（随镜像成对交付） |
 | `lumina-os-v0.54.0-m71fix.iso` | M71 修复版 ISO（13,312 KiB 双固件——源 main M71 批构建：**m70fix 后实机仍黑屏判因三病灶根修**〔SVGA II 规范序列收口：FB_OFFSET 读回 GFB 基址 + 几何梯子 + pitch 读回 + TRACES 显式使能〕+ **fail-visible 显示横幅车道**〔三车道整拒域屏上判读锚点〕+ panic 帧缓冲直绘；BIOS 域 boot-test 双轮 PASS〔221/223 f2 + 219/223 f4 全既录零 NEW-FAIL〕+ vmware/UEFI 像素验证双 PASS + 横幅车道 PASS + 温复位复刻 PASS；**黑屏报障域请用本件**） |
 | `lumina-os-v0.54.0-m71fix.iso.sha256` | M71 修复版 ISO SHA256 校验单件（随镜像成对交付） |
+| `lumina-os-v0.54.0-m72fix.iso` | M72 修复版 ISO（13,312 KiB 双固件——源 main M72 批构建：**实机鼠标死锁根修**〔判因定谳：aux 消费泵原唯一消费面 = waycomp 会话环——无客户端桌面 accept 永久阻塞 → AUX_RING 溢出 → 光标死；修法 = 桌面常驻环 10ms 输入子拍轮询会话无关车道〕+ **流曜 Fluid Glass 桌面重塑**〔美术指南 LUM-ART-003 落地首割：四停渐变壁纸 + 极光带 + 48px Panel + 72px 悬浮圆角 Dock + glyph 48 档图标 + 悬停联动 + Hero 玻璃卡 + 工作区点阵呼吸〕；**PS/2 真件鼠标 e2e PASS**〔QEMU 默认 PS/2 鼠标 rel 注入 → IRQ12 → 光标精确落位 (1262,486)〕+ BIOS 域 boot-test PASS〔219/223 f4 全既录零 NEW-FAIL + verdict 三真〕+ EFI 域 PASS〔f22 全既录族〕+ vmware 像素验证 PASS + 温复位 PASS；**鼠标/桌面美化报障域请用本件**） |
+| `lumina-os-v0.54.0-m72fix.iso.sha256` | M72 修复版 ISO SHA256 校验单件（随镜像成对交付） |
 | `SHA256SUMS` | 资产清单（本版四行口径——NOTES sha 随增补批刷新） |
 | `RELEASE_NOTES-v0.54.0.md` | 本文件 |
 | `image` / `ISO` / `NOTES` | tag 快照域资产（构建域与发布面对账用） |
@@ -128,3 +131,25 @@ fb: bar=… id=0xb0c5 src=stdvga-dispi 1920x1080 …  ← t66 源标签取证行
 - **fail-visible 显示横幅车道（黑屏→可判读翻案）**：三车道整拒时（UEFI 图形态域文本控制台不可见 + 实机无串口窗 = 零可见失败信号），新增屏上横幅三通道——①MB2 帧缓冲直绘（GOP 模式即便被采纳闸拒收〔24bpp/掩码谱〕，固件祝福 LFB 仍可绘——8x16 字体 24/32bpp 双分派）；②VGA 文本直写（BIOS 文本态——0xB8000 固定位）；③串口证据行。**panic 帧缓冲直绘随批**（fb 车道已采纳域 panic 消息直绘首两行——图形态 panic 黑屏域判读面）。`m71_banner_verify.py` 验证脚本随批入库。
 - 实测证据：**BIOS 域 boot-test 双轮 PASS**（轮 1 SELFTEST 221/223 f2〔mpmc-input-ring + xdg-popup-size 全既录〕+ BOOTPERF 137913ms + BEAT×2；轮 2 SELFTEST 219/223 f4〔wl-shm-fdpass/waycomp-input-chain/mpmc-input-ring/xdg-popup-size 全既录〕+ BOOTPERF 142309ms——零 NEW-FAIL）；**-vga vmware 像素验证 PASS**（`src=vmware-svga2` + fw=640x480 → **ladder-fit 1920×1080** + `pitch=7680` 读回 + fboff=0 + 1080p 新桌面全采样精确 + 非黑 100.0%）；**OVMF UEFI 像素验证 PASS**（MB2 24bpp 拒收 → 车道链回退 dispi 承载 + 桌面 100% 非黑）；**横幅车道 PASS**（`-vga none` 三车道整拒域：BANNER 证据行 + fail-visible 行 + BOOTPERF + BEAT 活体）；**温复位复刻 PASS**（`boot-count=2 panic=0 rebind-panic=0 beats=21`——.bss 自清〔M69b〕随链继承）；宿主门禁 check 七段 7/7。S8 冒烟 21 轮轮转谱如实记档（ROTATION-POOL 既录族逐轮互异 + keyboard-modifiers 观察名单新增〔t116 无日志断言 KBFOCUS 焦点竞窗——waycomp-input-chain 同域机制，3/21 频次，零码域关联：M71 的 S8 域行为面与 M70 逐位同谱（dispi 车道承载，banner/vmware 车道零执行〕〕+ 1 轮 NO-MARKER 看门狗窗——M69b 21 轮纪律同谱，严格绿轮 223/223 域挂账承前）；构建 sha256 `0f98c61e57a2a8a6e6c3951e4c7350f86aecab24fe480d1f2a8205cd0b871ac6`（双轮 boot-test 与温复位均本件实测——sha 逐位绑定）。
 - 运行口径：黑屏/VMware/UEFI 报障域请用本增补 ISO；处理器 2 核及以上 + 内存 ≥256M + 固件 BIOS/UEFI 均可；实机 SVGA II 域（VMware）fw-native 几何自适应 + 小屏 MAX 几何梯子承载。
+
+### M72 修复批增补（2026-12-20，增补不改史）——实机鼠标死锁根修 + 流曜 Fluid Glass 桌面重塑
+
+- 本增补 = M72 批修复版 ISO 重打包交付，承用户令「**鼠标动不了，太丑了，没有达到项目书的预期规划**」（《Lumina OS 美术设计指南》v1.2.0〔LUM-ART-003 流曜 Fluid Glass〕随报障上传）。
+- **鼠标死锁判因定谳（根修）**：PS/2 aux 电气链（IRQ12 → `AUX_RING` 三/四字节包状态机）与光标 sprite 联动（`cursor_sprite_move`）本就完好在环——但 `aux_pump` 唯一消费面 = waycomp 会话环 `drain_input`，而 `service_body` 在**无 Wayland 客户端时永久阻塞在 accept**（实机桌面 ap:0 无客户端）→ 64 字节环溢出丢弃 → 光标永不移动。修法三件：
+  1. **桌面常驻环 10ms 输入子拍轮询**（`desktop_input_poll`：500ms BEAT 拍窗内嵌 50 子拍——aux 泵 + 光标 sprite 桌面车道 + Dock 悬停联动；`LUMINA-INPUT-DESKTOP-LANE` 证据行 fail-visible）；
+  2. **光标 sprite 会话无关车道**（`waycomp::cursor_sprite_service`——位移即平面寄存 + 旧/新画布损伤 + 批尾单合成，compose 顶层盖章即刻可见）；
+  3. **实机谱防御两件**：`aux_boot_settle` 应答窗超限收口（实机鼠标 ACK/ID 节奏慢于 QEMU 判官域时预算窗悬置会把真实包流 0xFA/0xFE 字节静默吞没毒化流对齐——超限即强制收窗，3 字节标准包态机全设备兼容承载）+ face 入场光标种子屏幕中心（`(0,0)` 出厂基线 → 中心：无鼠标域光标可见性 + 首包位移从中心起步）。
+- **流曜 Fluid Glass 桌面重塑（LUM-ART-003 落地首割——指南章节 → 工程面映射）**：
+  | 指南章节 | 落地面 |
+  |---|---|
+  | 8.1 壁纸 | 四停垂直渐变（深夜幕→曜紫→靛蓝→深海）+ 三条极光带（圆角玻璃混合——「透」的壁纸层） |
+  | 3.4 桌面骨架 | **Panel 48px**（玻璃条 + 品牌/工作区 2×3 点阵/状态/时钟四域）+ **Dock 72px 悬浮圆角玻璃舱**（r-2xl 24px） |
+  | 4.1/4.2 材质 | 暗色主题白纱玻璃三档（Panel 白13% / Dock 白15% / 卡 白19%——表 2-3）+ 高光描边（上白光/下暗缘 1px） |
+  | 5.1/5.3 图标 | glyph 48 档同源网格四枚（terminal/folder/record/close）+ **悬停 1.05× 提亮**（10ms 轮询门控——光标 hit-test 联动） |
+  | 2.x 色彩 | 曜紫品牌基准（取色退化回退域）+ 青次强调 + 语义成功色（wayland:up 值）+ N 阶冷偏文本 |
+  | 6.x 动效 | 工作区活动点 BEAT 呼吸（α255/200 交替）+ 时钟/状态每拍刷新 + 光标 sprite 顶层盖章 |
+  | 7.x 控件 | Hero 玻璃卡（wordmark 4× + 渐变下划线〔曜紫→青〕+ 副标题 + display/memory/boot 三行信息面） |
+  绘制原语四件随批（`stage_px_blend` 逐像素玻璃混合 / `stage_round_span` 圆角行跨度 / `stage_fill_round_blend` 圆角玻璃填充 / `stage_round_stroke` 高光描边）。
+- **实机验证锚点扩展**：`LUMINA-INPUT-DESKTOP-LANE poll_ms=10`（桌面输入车道 armed 显形）+ `LUMINA-AUX-BOOT-EXPLORER armed=/id=`（M44 域随链）。
+- 实测证据：**PS/2 真件鼠标 e2e PASS**（QEMU 默认 PS/2 鼠标〔无 USB 指针设备〕QMP rel 注入 +300/-60 → i8042 第二通道 → IRQ12 → 桌面子拍泵 → **光标精确落位 (1262,486) 白色箭头像素在场** + 中心种子位恢复玻璃底——注入前光标在屏中心白色在场双拍对账；`m72_desktop_mouse_verify.py` 验证脚本随批入库）；**-vga vmware 像素验证 PASS**（流曜桌面全采样精确：panel 白纱 0x272838 + 强调线渐变中点 0x53a1dc + 四停渐变背景三点 + dock 0x2f3b53 + card 0x404466 + 中心光标白填充 + Dock 图标墨迹——验证脚本采样点随批升谱）；**BIOS 域 boot-test PASS**（SELFTEST 219/223〔f4 = hygiene-batch/isr-arm-pointer-axis-ext/mpmc-input-ring/xdg-popup-size 全既录 ROTATION-POOL 名单零 NEW-FAIL〕+ BOOTPERF 132369ms + BEAT×2 + verdict 三真 boot-chain/desktop-domain/gui-live——本件 sha 逐位绑定）；**EFI 域 boot-test PASS**（201/223〔f22 全既录 net/xhci/usb 族——OVMF 时序谱〕+ BOOTPERF 170182ms + verdict 三真；同源重建轮记档——非复现构建口径）；**温复位复刻 PASS**（`boot-count=2 fastboot-on=2 panic=0 rebind-panic=0 beats=22`——.bss 自清〔M69b〕随链继承〔新增 FLUID_ICON_BUF 9KiB .bss static 域〕）；**横幅车道 PASS**（`-vga none` 三车道整拒域不挂死——M71 域随链复验）；宿主门禁 check 七段 7/7。
+- 运行口径：鼠标/桌面美化报障域请用本增补 ISO；处理器 2 核及以上 + 内存 ≥256M + 固件 BIOS/UEFI 均可；PS/2 鼠标（VMware 默认指针设备）引导即用——光标从屏幕中心起步移动即见；USB 指针设备（USB tablet/USB mouse 谱）车道挂账 xHCI HID 批次。

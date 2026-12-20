@@ -157,12 +157,33 @@ vmwgfx 三源对账）：GFB 基址 = BAR1 + `SVGA_REG_FB_OFFSET` 读回（废�
 几何梯子（1920×1080→800×600 逐级下探——实机 MAX 几何小屏域承载）+
 TRACES 显式使能 + setmode 参考驱动化最小序列；三车道整拒域 fail-visible
 显示横幅（MB2 fb 直绘 + VGA 文本双通道——黑屏→可判读翻案）+ panic
-帧缓冲直绘。pitch/bpp/几何运行时化全链（4K 域 32 MiB 画布覆盖）；桌面
-face（渐变底 + 双面板 + 4× wordmark + 系统信息面 + 状态栏——M70 美化
-改版）入场即真画面，BEAT 行 `ticks` 每拍递增 = GUI 活体自证。四域像素
-级验证：`-vga vmware` 1080p 全采样精确（ladder-fit 证据行 + pitch 读回）
-+ OVMF UEFI 回退谱 + 横幅车道（-vga none 整拒域）+ 温复位二次引导，
-全部 PASS（证据日志随 m71fix 交付）。
+帧缓冲直绘。pitch/bpp/几何运行时化全链（4K 域 32 MiB 画布覆盖）。
+
+### 桌面输入车道 + 流曜 face（M72 起——实机鼠标根修 + 美术指南落地）
+
+**M72 实机鼠标死锁根修**（判因定谳）：aux 消费泵 `aux_pump` 与光标
+sprite 联动原唯一消费面 = waycomp 会话环——无 Wayland 客户端桌面
+（实机 ap:0）accept 永久阻塞 → AUX_RING 溢出 → 光标死。修法 = 桌面
+常驻环 **10ms 输入子拍轮询**（`desktop_input_poll`：aux 泵 + 光标
+sprite 会话无关车道 `cursor_sprite_service` + Dock 悬停联动；
+`LUMINA-INPUT-DESKTOP-LANE` 证据行）+ `aux_boot_settle` 应答窗超限
+收口（实机 ACK/ID 节奏谱防御）+ 光标种子屏幕中心。**PS/2 真件 e2e
+验证**（QEMU 默认 PS/2 鼠标 QMP rel 注入 → IRQ12 → 光标精确落位像素
+对账）。
+
+**流曜 Fluid Glass 桌面**（LUM-ART-003 落地首割）：四停渐变壁纸（深夜
+幕→曜紫→靛蓝→深海）+ 三条极光带 + Panel 48px（品牌/工作区 2×3 点阵/
+状态/时钟）+ Dock 72px 悬浮圆角玻璃舱（r-2xl + glyph 48 档图标四枚 +
+悬停 1.05× 提亮）+ Hero 玻璃卡（wordmark + 渐变下划线 + 系统信息三
+行）+ 工作区活动点 BEAT 呼吸。暗色白纱玻璃三档（Panel 13% / Dock
+15% / 卡 19%——指南表 2-3）+ 高光描边；绘制原语四件随批
+（stage_px_blend / stage_round_span / stage_fill_round_blend /
+stage_round_stroke）。桌面 face（M70 美化改版 → M72 流曜重塑）入场即
+真画面，BEAT 行 `ticks` 每拍递增 = GUI 活体自证。五域像素级验证：
+`-vga vmware` 流曜桌面全采样精确（白纱玻璃镜像公式 + 中心光标 +
+Dock 图标墨迹）+ OVMF UEFI 回退谱 + 横幅车道（-vga none 整拒域）+
+温复位二次引导 + **PS/2 鼠标 e2e**（rel 注入光标精确落位），全部
+PASS（证据日志随 m72fix 交付）。
 
 ISO 工具链 = xorriso 单一构建器（完整性闸 fail-visible——ISOLINUX 件闸 +
 EFI 模块闸 + mtools 闸，零静默回退）。系统 PATH 与 `LUMINA_ISO_CLOSURE`

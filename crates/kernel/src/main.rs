@@ -14915,65 +14915,161 @@ fn boot_face_services_b(log: &mut DualLog, bind_budget_ticks: u64) {
     );
 }
 
-// ---- M70 桌面 face 域（视觉升级 + 黑屏收口）----
+// ---- M72 桌面 face 域（流曜 Fluid Glass 重塑 + 实机鼠标修复）----
 //
-// M69 谱（承「桌面无法启动显示」修复）：stage 背景成面 + 顶栏/横幅/
-// 状态行三元素——单色底 + 平面文本，屏幕常驻域真画面翻账。M70 谱
-//（承「美化升级桌面」）：垂直渐变底（深空蓝→靛蓝逐行插值——验证
-// 脚本同谱镜像对账）+ 顶/底双面板化（面板底色 + 青绿强调线）+ 4×
-// wordmark 前景位放大（无色块衬底）+ 居中副标题 + 三行系统信息面
-//（display/memory/boot——显示车道源与引导协议域实机判读锚点直读）
-// + 状态栏条带重绘（wayland/ap/compose 活体指标）。BEAT 每拍时钟
-// 刷新语义不变（损伤 + 合成一拍——ticks 单调递增 = GUI 活体自证）。
+// 承用户令「鼠标动不了，太丑了，没有达到项目书的预期规划」+《Lumina OS
+// 美术设计指南 v1.2.0》（LUM-ART-003 流曜 Fluid Glass）落地面：
+//
+// 判因定谳（鼠标死锁）：aux 消费泵 [`crate::kbd::aux_pump`] 与光标
+// sprite 联动 [`crate::waycomp::cursor_sprite_move`] 原唯一消费面 =
+// waycomp 会话环 drain_input——实机桌面无 Wayland 客户端（ap:0）时
+// accept 永久阻塞 → AUX_RING（64B）溢出 → 光标死。修复 = 桌面常驻环
+// 10ms 输入子拍轮询（[`desktop_input_poll`]——aux 泵 + sprite 桌面
+// 车道 [`crate::waycomp::cursor_sprite_service`] 会话无关承载）。
+//
+// 流曜落地面（指南章节 → 工程面映射）：
+// - 壁纸（8.1）：四停垂直渐变（深夜幕→曜紫→靛蓝→深海）+ 三条极光带
+//   （圆角玻璃混合——透〔1.1〕的壁纸层）；
+// - Panel 48px（3.4 桌面骨架）：玻璃条 + 曜紫→青横向渐变强调线 + 品牌/
+//   工作区 2×3 点阵/状态/时钟四域；
+// - Dock 72px（3.4 + 5.x）：悬浮圆角玻璃舱（r-2xl 24px——4.3 圆角刻
+//   度）+ glyph 48 档图标四枚（terminal/folder/record/close——5.1 同
+//   源网格）+ 悬停 1.05× 提亮（5.3 图标动效——10ms 轮询门控）；
+// - Hero 玻璃卡（4.1/4.2 三级材质 + 高光描边）：wordmark + 副标题 +
+//   display/memory/boot 三行系统信息；
+// - 色彩（2.x）：N 阶冷偏 + 曜紫品牌基准（2.6 回退域）+ 青/成功语义；
+// - 工作区活动点呼吸（6.x 动效——BEAT 拍频 500ms）。
+//
+// M69/M70 谱保留语义：BEAT 时钟每拍刷新（损伤 + 合成——ticks 单调递
+// 增 = GUI 活体自证）+ fb 链补装幂等 + 无显示设备整体退场。
 
-/// face 背景渐变顶色（深空蓝）。
-const DESKTOP_BG_TOP: u32 = 0x000A_1228;
-/// face 背景渐变底色（靛蓝）。
-const DESKTOP_BG_BOT: u32 = 0x0014_264F;
-/// 顶/底面板底色（近黑蓝）。
-const DESKTOP_PANEL_BG: u32 = 0x000B_1322;
-/// 面板强调色（青绿——面板缘装饰线/横幅下划线）。
-const DESKTOP_ACCENT: u32 = 0x002F_E6C8;
-/// 面板前景（品牌/时钟/状态行文字）。
-const DESKTOP_BAR_FG: u32 = 0x00EA_F2FF;
-/// 横幅 wordmark 主色（纯白）。
-const DESKTOP_BANNER_FG: u32 = 0x00FF_FFFF;
-/// 副标题色（浅青）。
-const DESKTOP_SUB_FG: u32 = 0x008F_D8CE;
-/// 信息行标签色（蓝灰）。
-const DESKTOP_INFO_LABEL: u32 = 0x007F_A3D9;
-/// 信息行值色（雾白蓝）。
-const DESKTOP_INFO_VALUE: u32 = 0x00C9_D8F0;
-/// 状态行前景（蓝灰）。
-const DESKTOP_STATUS_FG: u32 = 0x009F_B4D8;
-/// 顶栏高（像素）。
-const DESKTOP_BAR_H: i32 = 36;
-/// 时钟区右缘留白（像素）。
-const DESKTOP_CLOCK_PAD: i32 = 16;
-/// 时钟损伤区宽（像素——右缘固定窗）。
-const DESKTOP_CLOCK_W: i32 = 192;
-/// 状态行区高（像素——屏底缘）。
-const DESKTOP_STATUS_H: i32 = 32;
-/// 信息行标签列宽（像素——标签/值两色列位）。
-const DESKTOP_INFO_COL: i32 = 80;
-/// 信息行行距（像素）。
-const DESKTOP_INFO_STEP: i32 = 24;
+/// 壁纸渐变停 0（深夜幕——顶）。
+const FLUID_BG_TOP: u32 = 0x0007_0918;
+/// 壁纸渐变停 1（曜紫深带——上三分之一）。
+const FLUID_BG_VIOLET: u32 = 0x0019_1238;
+/// 壁纸渐变停 2（靛蓝中带——中三分之二）。
+const FLUID_BG_INDIGO: u32 = 0x0014_264F;
+/// 壁纸渐变停 3（深海蓝——底）。
+const FLUID_BG_BOT: u32 = 0x000B_1830;
+/// 玻璃白纱色（暗色主题表面语义——表 2-3：白 8-24% 提亮承载；冷偏）。
+/// Panel/Dock/Card 统一材质源色，浓度分档见 FLUID_ALPHA_*。
+const FLUID_GLASS: u32 = 0x00F2_F5FF;
+/// 强调曜紫（品牌基准色——2.6 动态取色退化回退域）。
+const FLUID_ACCENT: u32 = 0x0077_5CF0;
+/// 强调青（次强调/数据语义——谱系延续）。
+const FLUID_CYAN: u32 = 0x002F_E6C8;
+/// 成功语义（表 2-2 #3E8E6D 暗底提亮适配）。
+const FLUID_OK: u32 = 0x0052_B58A;
+/// 主文本（N10 冷偏）。
+const FLUID_TEXT: u32 = 0x00EA_F2FF;
+/// 次级文本（暗底可读亮化 N70 域）。
+const FLUID_TEXT_DIM: u32 = 0x009F_B4D8;
+/// 标签文本（N70 紫蓝冷偏）。
+const FLUID_LABEL: u32 = 0x008F_9BD9;
+/// 高光描边顶色（白光——4.2 亮圈）。
+const FLUID_EDGE_TOP: u32 = 0x00AA_B2D8;
+/// 高光描边底色（暗缘——4.2 黑 12%）。
+const FLUID_EDGE_BOT: u32 = 0x0016_1A2E;
+/// 工作区非活动点（N50 域）。
+const FLUID_DOT_OFF: u32 = 0x004A_506E;
+/// Panel 高（3.4 桌面骨架常量）。
+const FLUID_PANEL_H: i32 = 48;
+/// Dock 高（3.4）。
+const FLUID_DOCK_H: i32 = 72;
+/// Dock/卡圆角（r-2xl——4.3 刻度表）。
+const FLUID_ROUND: i32 = 24;
+/// Dock 图标档位（5.1 三档中 48 档——Dock 专用）。
+const FLUID_ICON: u32 = 48;
+/// Dock 图标位距（s=8 同组 ×图标间隙节奏 + 悬停放大量）。
+const FLUID_ICON_PITCH: i32 = 96;
+/// Dock 悬浮底距（px）。
+const FLUID_DOCK_LIFT: i32 = 16;
+/// Hero 卡宽（内容版心——8×80 列距）。
+const FLUID_CARD_W: i32 = 640;
+/// Hero 卡高。
+const FLUID_CARD_H: i32 = 340;
+/// 时钟/状态右缘留白。
+const FLUID_PAD: i32 = 16;
+/// Panel 右窗宽（状态 + 时钟重绘域——BEAT 拍频）。
+const FLUID_PANEL_RW: i32 = 560;
+/// Panel 玻璃浓度（白 13%——表面档暗色谱）。
+const FLUID_ALPHA_PANEL: u32 = 34;
+/// Dock 玻璃浓度（白 15%）。
+const FLUID_ALPHA_DOCK: u32 = 38;
+/// Hero 卡玻璃浓度（白 19%——浮层档暗色谱）。
+const FLUID_ALPHA_CARD: u32 = 48;
+/// Dock 图标光栅化缓冲（48×48——glyph::raster::render 目标画布；face
+/// 域写者谱 = kmain bringup/悬停重绘单任务语境，SpinLock 窗口语义与
+/// 既有 statics 同族防御面）。
+static FLUID_ICON_BUF: ostd::sync::SpinLock<[u32; 48 * 48]> =
+    ostd::sync::SpinLock::new([0; 48 * 48]);
 
-/// 背景渐变行色（y ∈ [0, h) 线性插值 top→bot；t = y×256/(h-1) 整数
-/// 近似——逐行单色。Python 验证脚本同谱镜像对账〔vmware_svga_verify
-/// .py bg_row()〕）。
-fn desktop_bg_row_color(y: i32, h: i32) -> u32 {
+/// 指针混合色（纯函数——cur 与 rgb 按 alpha 线性插值；a=0..255）。
+fn fluid_blend(cur: u32, rgb: u32, alpha: u32) -> u32 {
+    let a = alpha.min(255);
+    if a == 0 {
+        return cur;
+    }
+    if a >= 255 {
+        return rgb;
+    }
+    let ch = |c: u32, n: u32| -> u32 {
+        let v = (c * (255 - a) + n * a + 127) / 255;
+        v.min(255)
+    };
+    (ch((cur >> 16) & 0xFF, (rgb >> 16) & 0xFF) << 16)
+        | (ch((cur >> 8) & 0xFF, (rgb >> 8) & 0xFF) << 8)
+        | ch(cur & 0xFF, rgb & 0xFF)
+}
+
+/// 壁纸渐变行色（四停垂直——t = y×256/(h-1) 分四段线性；逐行单色。
+/// Python 验证脚本同谱镜像对账〔vmware_svga_verify.py fluid_bg_row()〕）。
+fn fluid_bg_row(y: i32, h: i32) -> u32 {
     if h <= 1 {
-        return DESKTOP_BG_TOP;
+        return FLUID_BG_TOP;
     }
     let t = (y.clamp(0, h - 1) as i64 * 256) / (h as i64 - 1);
-    let ch = |top: u32, bot: u32| -> u32 {
-        let v = top as i64 + ((bot as i64 - top as i64) * t) / 256;
-        v.clamp(0, 255) as u32
+    // 四停：0..85 TOP→VIOLET / 85..171 VIOLET→INDIGO / 171..256 INDIGO→BOT。
+    let (top, bot, t2) = if t <= 85 {
+        (FLUID_BG_TOP, FLUID_BG_VIOLET, t)
+    } else if t <= 171 {
+        (FLUID_BG_VIOLET, FLUID_BG_INDIGO, t - 85)
+    } else {
+        (FLUID_BG_INDIGO, FLUID_BG_BOT, t - 171)
     };
-    (ch((DESKTOP_BG_TOP >> 16) & 0xFF, (DESKTOP_BG_BOT >> 16) & 0xFF) << 16)
-        | (ch((DESKTOP_BG_TOP >> 8) & 0xFF, (DESKTOP_BG_BOT >> 8) & 0xFF) << 8)
-        | ch(DESKTOP_BG_TOP & 0xFF, DESKTOP_BG_BOT & 0xFF)
+    let span = if t <= 85 {
+        85
+    } else if t <= 171 {
+        86
+    } else {
+        85
+    };
+    let ch = |a: u32, b: u32| -> u32 {
+        let v = (a as i64 + ((b as i64 - a as i64) * t2) / span).clamp(0, 255);
+        v as u32
+    };
+    (ch((top >> 16) & 0xFF, (bot >> 16) & 0xFF) << 16)
+        | (ch((top >> 8) & 0xFF, (bot >> 8) & 0xFF) << 8)
+        | ch(top & 0xFF, bot & 0xFF)
+}
+
+/// Panel 玻璃行基色（panel_row_base = 白纱 α34 over 壁纸行——表 2-3
+/// 暗色表面谱；状态/时钟/点阵重绘域的确定性恢复底色；逐行常量）。
+fn fluid_panel_base(y: i32) -> u32 {
+    fluid_blend(
+        fluid_bg_row(y, crate::fb::height() as i32),
+        FLUID_GLASS,
+        FLUID_ALPHA_PANEL,
+    )
+}
+
+/// Dock 玻璃行基色（悬停槽重绘的确定性恢复底色；逐行常量）。
+fn fluid_dock_base(y: i32) -> u32 {
+    fluid_blend(
+        fluid_bg_row(y, crate::fb::height() as i32),
+        FLUID_GLASS,
+        FLUID_ALPHA_DOCK,
+    )
 }
 
 /// face 桌面上屏执行体（幂等——[`DESKTOP_FACE_ON`] 闸）：fb 链补装
@@ -15001,40 +15097,85 @@ fn desktop_face_bringup() {
         return;
     }
     desktop_face_paint_bg();
-    desktop_face_paint_elements();
+    desktop_face_paint_panel();
+    desktop_face_paint_card();
+    desktop_face_paint_dock();
     desktop_face_clock();
     crate::fb::fb_damage_mark_kernel(0, 0, crate::fb::width(), crate::fb::height());
     crate::fb::fb_compose_tick();
+    // M72 实机鼠标域：光标种子到屏幕中心（(0,0) 出厂基线 → 中心——无
+    // 鼠标域光标可见性）+ sprite 桌面车道首联动（平面寄存 + 损伤 +
+    // 合成——compose 顶层盖章即刻可见）。
+    let w = crate::fb::width() as i32;
+    let h = crate::fb::height() as i32;
+    kbd::aux_cursor_place(w / 2, h / 2);
+    let _ = crate::waycomp::cursor_sprite_service(w / 2, h / 2);
     DESKTOP_FACE_ON.store(true, Ordering::Release);
 }
 
-/// face 背景成面（M70：垂直渐变逐行填充 + 顶/底面板条带 + 面板缘
-/// 青绿强调线；census 全幅重涂谱与 fastboot 首涂同体）。
+/// face 背景成面（M72 流曜：四停垂直渐变壁纸 + 三条极光带〔圆角玻璃
+/// 混合——透的壁纸层〕；census 全幅重涂谱与 fastboot 首涂同体）。
 fn desktop_face_paint_bg() {
     let w = crate::fb::width() as i32;
     let h = crate::fb::height() as i32;
-    // 渐变背景（全幅——顶/底面板随后覆盖其区间）。
+    // 壁纸渐变（全幅逐行——行色常量单算）。
     for y in 0..h {
-        let c = desktop_bg_row_color(y, h);
+        let c = fluid_bg_row(y, h);
         for x in 0..w {
             crate::fb::stage_px_write(x, y, c);
         }
     }
-    // 顶面板 + 下缘强调线。
-    crate::fb::stage_fill_rect(0, 0, w, DESKTOP_BAR_H, DESKTOP_PANEL_BG);
-    crate::fb::stage_fill_rect(0, DESKTOP_BAR_H, w, 2, DESKTOP_ACCENT);
-    // 底状态面板 + 上缘强调线。
-    let sy = h - DESKTOP_STATUS_H;
-    crate::fb::stage_fill_rect(0, sy, w, DESKTOP_STATUS_H, DESKTOP_PANEL_BG);
-    crate::fb::stage_fill_rect(0, sy, w, 2, DESKTOP_ACCENT);
+    // 极光带三（曜紫 α26 / 青 α18 / 曜紫 α22——圆角胶囊大圆角）。
+    let _ = crate::fb::stage_fill_round_blend(
+        -w / 6,
+        h * 28 / 100,
+        w + w / 3,
+        h / 9,
+        h / 18,
+        FLUID_ACCENT,
+        26,
+    );
+    let _ = crate::fb::stage_fill_round_blend(
+        w / 8,
+        h * 52 / 100,
+        w * 3 / 4,
+        h / 12,
+        h / 24,
+        FLUID_CYAN,
+        18,
+    );
+    let _ = crate::fb::stage_fill_round_blend(
+        -w / 8,
+        h * 66 / 100,
+        w + w / 4,
+        h / 10,
+        h / 20,
+        FLUID_ACCENT,
+        22,
+    );
 }
 
-/// face 元素绘制（M70：品牌栏 + 4× wordmark + 副标题 + 三行系统信息面
-/// + 底栏驻留占位。信息面承载显示车道源、内存、引导协议域三目）。
-fn desktop_face_paint_elements() {
+/// face 顶 Panel 成面（M72 流曜 3.4 桌面骨架：玻璃条 + 曜紫→青横向渐
+/// 变强调线 + 品牌/工作区点阵/状态位域）。状态/时钟文本由
+/// [`desktop_face_clock`] BEAT 拍频重绘（右窗域）。
+fn desktop_face_paint_panel() {
     let w = crate::fb::width() as i32;
-    let h = crate::fb::height() as i32;
-    // 顶栏左：品牌 + 版本（时钟区右侧由 desktop_face_clock 每拍重绘）。
+    // 玻璃条（α216 逐行混合——壁纸渗入）。
+    for y in 0..FLUID_PANEL_H {
+        for x in 0..w {
+            crate::fb::stage_px_blend(x, y, FLUID_GLASS, FLUID_ALPHA_PANEL);
+        }
+    }
+    // 下缘强调线（2px——曜紫→青横向渐变：x 线性插值）。
+    for row in 0..2 {
+        let y = FLUID_PANEL_H - 2 + row;
+        for x in 0..w {
+            let t = (x as i64 * 256) / (w as i64 - 1);
+            let c = fluid_blend(FLUID_ACCENT, FLUID_CYAN, (t * 255 / 256) as u32);
+            crate::fb::stage_px_write(x, y, c);
+        }
+    }
+    // 品牌 + 版本（左——主文本）。
     let mut title = [0u8; 48];
     title[..9].copy_from_slice(b"LUMINA OS");
     let mut n = 9usize;
@@ -15043,30 +15184,93 @@ fn desktop_face_paint_elements() {
     n += 1;
     title[n..n + ver.len()].copy_from_slice(ver);
     n += ver.len();
-    crate::fb::stage_text(16, 10, &title[..n], DESKTOP_BAR_FG, DESKTOP_PANEL_BG);
-    // 中央横幅：4× 前景位 wordmark + 强调线 + 副标题（水平居中）。
+    crate::fb::stage_text(16, 16, &title[..n], FLUID_TEXT, fluid_panel_base(23));
+    // 工作区 2×3 点阵（3.4——活动区 0 呼吸域随 BEAT 拍频重绘；宽屏域
+    // 独占中带，窄屏 <800px 退场〔与状态行碰撞域〕）。
+    if w >= 800 {
+        fluid_workspace_dots(255);
+    }
+}
+
+/// 工作区 2×3 点阵绘制（M72 流曜 3.4——6 工作区，active 高亮曜紫，
+/// 非活动 N50 描点；active_alpha = 呼吸域拍频参数 255/200）。
+fn fluid_workspace_dots(active_alpha: u32) {
+    let w = crate::fb::width() as i32;
+    if w < 800 {
+        return; // 窄屏退场（与状态行碰撞域——paint/clock 双入口同闸）
+    }
+    let dot = 8i32;
+    let pitch_x = 20i32;
+    let pitch_y = 14i32;
+    let x0 = w / 2 - 29;
+    let y0 = (FLUID_PANEL_H - (2 * 14 + 8 - 6)) / 2 + 2;
+    for row in 0..2i32 {
+        for col in 0..3i32 {
+            let dx = x0 + col * pitch_x;
+            let dy = y0 + row * pitch_y;
+            let c = if row == 0 && col == 0 {
+                fluid_blend(fluid_panel_base(dy + 3), FLUID_ACCENT, active_alpha)
+            } else {
+                fluid_blend(fluid_panel_base(dy + 3), FLUID_DOT_OFF, 235)
+            };
+            let _ = crate::fb::stage_fill_rect(dx, dy, dot, dot, c);
+        }
+    }
+    crate::fb::fb_damage_mark_kernel(x0, y0, (2 * pitch_x + dot) as u32, (pitch_y + dot) as u32);
+}
+
+/// Hero 玻璃卡成面（M72 流曜 4.1/4.2：浮层玻璃 + 高光描边 + wordmark +
+/// 副标题 + display/memory/boot 三行系统信息面）。
+fn desktop_face_paint_card() {
+    let w = crate::fb::width() as i32;
+    let h = crate::fb::height() as i32;
+    let cw = FLUID_CARD_W.min(w - 32);
+    let cx = (w - cw) / 2;
+    // 小几何域收敛：卡高随屏高收缩（Panel 48 + Dock 72+16 + 边距 32 + 32
+    // 之外可用域），顶不低于 Panel 下缘 + 24。
+    let ch = FLUID_CARD_H.min((h - FLUID_PANEL_H - FLUID_DOCK_H - FLUID_DOCK_LIFT - 64).max(220));
+    let cy = (h / 2 - ch / 2 - 40).max(FLUID_PANEL_H + 24);
+    // 玻璃卡体（白纱 α48）+ 高光描边（上白光 / 下暗缘）。
+    let _ = crate::fb::stage_fill_round_blend(
+        cx,
+        cy,
+        cw,
+        ch,
+        FLUID_ROUND,
+        FLUID_GLASS,
+        FLUID_ALPHA_CARD,
+    );
+    let _ =
+        crate::fb::stage_round_stroke(cx, cy, cw, ch, FLUID_ROUND, FLUID_EDGE_TOP, FLUID_EDGE_BOT);
+    // wordmark（4× 前景位放大）+ 渐变下划线（曜紫→青）。
     let banner = b"LUMINA OS";
     let scale = 4i32;
     let bw = banner.len() as i32 * 8 * scale;
-    let bx = (w - bw) / 2;
-    let by = h / 2 - 110;
-    crate::fb::stage_text_scaled_fg(bx, by, banner, DESKTOP_BANNER_FG, scale);
-    crate::fb::stage_fill_rect(bx, by + 16 * scale + 10, bw, 2, DESKTOP_ACCENT);
-    let sub = b"fast desktop  -  compose lane  -  beat 500ms";
-    let sx = (w - sub.len() as i32 * 8) / 2;
-    crate::fb::stage_text_fg(sx, by + 16 * scale + 34, sub, DESKTOP_SUB_FG);
-    // 系统信息面（三行：display / memory / boot——标签/值两色列）。
-    let iy = by + 16 * scale + 74;
-    // 行一：display —— 运行时几何 + 车道源（实机黑屏判读锚点）。
+    let bx = cx + (cw - bw) / 2;
+    let by = cy + 48;
+    crate::fb::stage_text_scaled_fg(bx, by, banner, FLUID_TEXT, scale);
+    for x in 0..bw {
+        let t = (x as i64 * 256) / (bw as i64 - 1);
+        let c = fluid_blend(FLUID_ACCENT, FLUID_CYAN, (t * 255 / 256) as u32);
+        crate::fb::stage_fill_rect(bx + x, by + 16 * scale + 12, 1, 3, c);
+    }
+    // 副标题（流曜语系）。
+    let sub = b"fluid glass  -  fast desktop  -  compose lane";
+    let sx = cx + (cw - sub.len() as i32 * 8) / 2;
+    crate::fb::stage_text_fg(sx, by + 16 * scale + 40, sub, FLUID_TEXT_DIM);
+    // 信息面三行（display / memory / boot——实机判读锚点域随 M70 谱；
+    // 小几何域行距随卡高收缩）。
+    let step = if ch < 320 { 26 } else { 30 };
+    let iy = by + 16 * scale + 82;
+    let vx = cx + 96;
     let src = crate::fb::fb_source().map(|s| s.name()).unwrap_or("none");
-    crate::fb::stage_text_fg(bx, iy, b"display", DESKTOP_INFO_LABEL);
+    crate::fb::stage_text_fg(cx + 40, iy, b"display", FLUID_LABEL);
     let mut v = [0u8; 48];
     let mut vn = 0usize;
     let push = |v: &mut [u8; 48], vn: &mut usize, b: &[u8]| {
         v[*vn..*vn + b.len()].copy_from_slice(b);
         *vn += b.len();
     };
-    push(&mut v, &mut vn, b"  ");
     let mut g = [0u8; 16];
     let gn = put_dec(&mut g, u64::from(crate::fb::width()));
     v[vn..vn + gn].copy_from_slice(&g[..gn]);
@@ -15078,8 +15282,8 @@ fn desktop_face_paint_elements() {
     vn += g2n;
     push(&mut v, &mut vn, b"  ");
     push(&mut v, &mut vn, src.as_bytes());
-    crate::fb::stage_text_fg(bx + DESKTOP_INFO_COL, iy, &v[..vn], DESKTOP_INFO_VALUE);
-    // 行二：memory —— 可用内存上界（MiB）。
+    crate::fb::stage_text_fg(vx, iy, &v[..vn], FLUID_TEXT);
+    crate::fb::stage_text_fg(cx + 40, iy + step, b"memory", FLUID_LABEL);
     let mem_mib = BOOT_MEM_UPPER_KIB.load(Ordering::Acquire) / 1024;
     let mut v = [0u8; 48];
     let mut vn = 0usize;
@@ -15088,102 +15292,206 @@ fn desktop_face_paint_elements() {
     v[vn..vn + gn].copy_from_slice(&g[..gn]);
     vn += gn;
     push(&mut v, &mut vn, b" MiB usable");
-    crate::fb::stage_text_fg(bx, iy + DESKTOP_INFO_STEP, b"memory", DESKTOP_INFO_LABEL);
-    crate::fb::stage_text_fg(
-        bx + DESKTOP_INFO_COL,
-        iy + DESKTOP_INFO_STEP,
-        &v[..vn],
-        DESKTOP_INFO_VALUE,
-    );
-    // 行三：boot —— 引导协议域 + 桌面车道。
+    crate::fb::stage_text_fg(vx, iy + step, &v[..vn], FLUID_TEXT);
+    crate::fb::stage_text_fg(cx + 40, iy + step * 2, b"boot", FLUID_LABEL);
     let proto = if BOOT_PROTO_MB2.load(Ordering::Acquire) {
         "uefi (multiboot2)"
     } else {
         "bios (multiboot1)"
     };
-    crate::fb::stage_text_fg(bx, iy + DESKTOP_INFO_STEP * 2, b"boot", DESKTOP_INFO_LABEL);
-    crate::fb::stage_text_fg(
-        bx + DESKTOP_INFO_COL,
-        iy + DESKTOP_INFO_STEP * 2,
-        proto.as_bytes(),
-        DESKTOP_INFO_VALUE,
-    );
-    // 底部状态栏驻留占位（服务谱后置刷新——desktop_face_refresh_status
-    // 全条带重绘）。
-    crate::fb::stage_text(
-        16,
-        h - DESKTOP_STATUS_H + 8,
-        b"desktop:resident",
-        DESKTOP_STATUS_FG,
-        DESKTOP_PANEL_BG,
-    );
+    crate::fb::stage_text_fg(vx, iy + step * 2, proto.as_bytes(), FLUID_TEXT);
 }
 
-/// face 时钟刷新（BEAT 每拍——「up Ns」顶栏右缘 + 损伤入账；下一拍
-/// compose 消费 → BEAT 行 ticks 单调递增 = GUI 活体自证）。
+/// Dock 图标槽几何（M72 流曜 3.4/5.1——四槽 terminal/folder/record/
+/// close，48 档同源网格；返回 (dock_x, dock_y, dock_w, slot_x[i])）。
+fn fluid_dock_geometry() -> (i32, i32, i32, [i32; 4]) {
+    let w = crate::fb::width() as i32;
+    let h = crate::fb::height() as i32;
+    let dock_w = 24 * 2 + FLUID_ICON_PITCH * 4;
+    let dock_x = (w - dock_w) / 2;
+    let dock_y = h - FLUID_DOCK_H - FLUID_DOCK_LIFT;
+    let mut slots = [0i32; 4];
+    for (i, s) in slots.iter_mut().enumerate() {
+        *s = dock_x + 24 + i as i32 * FLUID_ICON_PITCH;
+    }
+    (dock_x, dock_y, dock_w, slots)
+}
+
+/// Dock 图标名册（glyph 注册表键序——5.1 48 档）。
+const FLUID_DOCK_ICONS: [&str; 4] = ["terminal", "folder", "record", "close"];
+
+/// 单枚 Dock 图标绘制（M72 流曜 5.1/5.3：glyph::raster 48 档光栅化 →
+/// 玻璃槽底上盖印；hover 域 = 放大 1.05× + 提亮〔50px 档位框 + 图标色
+/// 提亮〕——48×1.05=50.4 取 50px 档位框，图标本体 48 档同源。重绘窗
+/// 恒 52×52（悬停/常态双态全域——确定性恢复底零残影）。返回盖印像素
+/// 数（取证面）。
+fn fluid_dock_icon_paint(idx: usize, hovered: bool) -> u64 {
+    let (_dock_x, dock_y, _, slots) = fluid_dock_geometry();
+    let Some(def) = glyph::raster::find(FLUID_DOCK_ICONS[idx]) else {
+        return 0;
+    };
+    // 光栅化窗（glyph 同源网格唯一路径——map_point 经 render 内核）。
+    let mut guard = FLUID_ICON_BUF.lock();
+    let buf: &mut [u32; 48 * 48] = &mut *guard;
+    for b in buf.iter_mut() {
+        *b = 0;
+    }
+    let color: u32 = if hovered { FLUID_TEXT } else { FLUID_TEXT_DIM };
+    if glyph::raster::render(def, FLUID_ICON, color, buf, 48).is_err() {
+        return 0;
+    }
+    // 重绘窗（52×52——悬停 50px 域全覆盖；基底 = Dock 玻璃行基色〔确
+    // 定性恢复底〕）+ 图标盖印（48 常态 / 50 悬停——最近邻放大）。
+    let win = 52i32;
+    let wx = slots[idx] - 2;
+    let wy = dock_y + (FLUID_DOCK_H - win) / 2;
+    let mut n = 0u64;
+    for dy in 0..win {
+        let base = fluid_dock_base(wy + dy);
+        for dx in 0..win {
+            crate::fb::stage_px_write(wx + dx, wy + dy, base);
+            n += 1;
+        }
+    }
+    let iw = if hovered { 50 } else { 48 };
+    let ox = wx + (win - iw) / 2;
+    let oy = wy + (win - iw) / 2;
+    for dy in 0..iw {
+        for dx in 0..iw {
+            // 放大域：1.05× 映射 = 源 48 网格中点对齐最近邻（d×48/iw）。
+            let sx = dx * 48 / iw;
+            let sy = dy * 48 / iw;
+            let c = buf[(sy * 48 + sx) as usize];
+            if c != 0 {
+                crate::fb::stage_px_write(ox + dx, oy + dy, c);
+                n += 1;
+            }
+        }
+    }
+    crate::fb::fb_damage_mark_kernel(wx, wy, win as u32, win as u32);
+    n
+}
+
+/// Dock 悬停槽域（hover 检测几何窗——52×52 外扩容差）。
+fn fluid_dock_hover_hit(cx: i32, cy: i32) -> i8 {
+    let (_, dock_y, _, slots) = fluid_dock_geometry();
+    for (i, &sx) in slots.iter().enumerate() {
+        if cx >= sx - 2 && cx < sx + 50 && cy >= dock_y && cy < dock_y + FLUID_DOCK_H {
+            return i as i8;
+        }
+    }
+    -1
+}
+
+/// face Dock 成面（M72 流曜 3.4：悬浮圆角玻璃舱 + 48 档 glyph 图标四
+/// 枚 + 高光描边）。
+fn desktop_face_paint_dock() {
+    let (dock_x, dock_y, dock_w, _) = fluid_dock_geometry();
+    let _ = crate::fb::stage_fill_round_blend(
+        dock_x,
+        dock_y,
+        dock_w,
+        FLUID_DOCK_H,
+        FLUID_ROUND,
+        FLUID_GLASS,
+        FLUID_ALPHA_DOCK,
+    );
+    let _ = crate::fb::stage_round_stroke(
+        dock_x,
+        dock_y,
+        dock_w,
+        FLUID_DOCK_H,
+        FLUID_ROUND,
+        FLUID_EDGE_TOP,
+        FLUID_EDGE_BOT,
+    );
+    for i in 0..4usize {
+        let _ = fluid_dock_icon_paint(i, false);
+    }
+}
+
+/// face Panel 右窗刷新（BEAT 每拍——状态 + 时钟：wayland/ap/compose
+/// 状态 + 「up Ns」时钟；基底 = Panel 玻璃行基色确定性恢复〔全窗重涂
+/// 防残影〕+ 损伤入账——下一拍 compose 消费 → BEAT 行 ticks 单调递
+/// 增 = GUI 活体自证）。wayland 值 = 成功语义色（FLUID_OK——表 2-2）。
 fn desktop_face_clock() {
     if !DESKTOP_FACE_ON.load(Ordering::Acquire) {
         return;
     }
+    let w = crate::fb::width() as i32;
+    let base = fluid_panel_base(23);
+    // 时钟（主文本，右对齐）。
     let secs = ostd::time::now_ms() / 1000;
-    let mut b = [0u8; 20];
-    b[..3].copy_from_slice(b"up ");
-    let mut n = 3;
-    n += put_dec(&mut b[n..], secs);
-    b[n] = b's';
-    n += 1;
-    // 右对齐（时钟区右缘 = WIDTH - PAD——字符串只增宽，bg 整格承载
-    // 无残影；损伤区固定右缘窗覆盖全域）。
-    let x = crate::fb::width() as i32 - DESKTOP_CLOCK_PAD - n as i32 * 8;
-    crate::fb::stage_text(x, 10, &b[..n], DESKTOP_BAR_FG, DESKTOP_PANEL_BG);
+    let mut cb = [0u8; 20];
+    cb[..3].copy_from_slice(b"up ");
+    let mut cn = 3;
+    cn += put_dec(&mut cb[cn..], secs);
+    cb[cn] = b's';
+    cn += 1;
+    let clock_x = w - FLUID_PAD - cn as i32 * 8;
+    // 状态行（次级文本 + 语义色值——时钟左邻 8px 间距）。
+    let way_up = crate::waycomp::WLCOMP_BOUND.load(Ordering::Acquire);
+    let way_val: &str = if way_up { "up" } else { "down" };
+    let ap = smp::online_ap_id();
+    let ticks = crate::fb::fb_compose_ticks();
+    let mut tail = [0u8; 96];
+    let mut n = 0usize;
+    tail[n..n + 6].copy_from_slice(b"  ap: ");
+    n += 6;
+    let mut tn = [0u8; 16];
+    let tnl = put_dec(&mut tn, u64::from(ap));
+    tail[n..n + tnl].copy_from_slice(&tn[..tnl]);
+    n += tnl;
+    tail[n..n + 11].copy_from_slice(b"  compose: ");
+    n += 11;
+    let mut tk = [0u8; 16];
+    let tkl = put_dec(&mut tk, ticks);
+    tail[n..n + tkl].copy_from_slice(&tk[..tkl]);
+    n += tkl;
+    let way_x = clock_x - 8 - (8 + way_val.len()) as i32 * 8 - n as i32 * 8;
+    // 右窗重涂（从状态行首 - 16 到右缘——确定性恢复底全覆盖）。
+    let win_l = way_x
+        .saturating_sub(16)
+        .min(w.saturating_sub(FLUID_PANEL_RW).max(160));
+    for y in 16..32 {
+        for x in win_l.max(0)..w {
+            crate::fb::stage_px_write(x, y, fluid_panel_base(y));
+        }
+    }
+    crate::fb::stage_text(way_x, 16, b"wayland:", FLUID_TEXT_DIM, base);
+    crate::fb::stage_text(
+        way_x + 64,
+        16,
+        way_val.as_bytes(),
+        if way_up { FLUID_OK } else { FLUID_TEXT_DIM },
+        base,
+    );
+    crate::fb::stage_text(
+        way_x + 64 + way_val.len() as i32 * 8,
+        16,
+        &tail[..n],
+        FLUID_TEXT_DIM,
+        base,
+    );
+    crate::fb::stage_text(clock_x, 16, &cb[..cn], FLUID_TEXT, base);
     crate::fb::fb_damage_mark_kernel(
-        crate::fb::width() as i32 - DESKTOP_CLOCK_PAD - DESKTOP_CLOCK_W,
+        win_l.max(0),
         0,
-        DESKTOP_CLOCK_W as u32,
-        DESKTOP_BAR_H as u32,
+        (w - win_l.max(0)) as u32,
+        FLUID_PANEL_H as u32,
     );
 }
 
-/// face 状态行刷新（fastboot 延后服务谱收尾——wayland 合成器状态上屏；
-/// M70：底栏面板条带全幅重绘〔面板底色覆盖旧文防残影〕+ compose 活体
-/// 指标随行）。
+/// face 状态刷新（fastboot 延后服务谱收尾——wayland 合成器状态上屏；
+/// M72：Panel 右窗域 = [`desktop_face_clock`] 同体承载〔状态行随
+/// compose 活体指标〕；本口收敛为右窗重绘 + 首拍即时合成〔BEAT 首拍
+/// 前可见〕）。
 fn desktop_face_refresh_status() {
     if !DESKTOP_FACE_ON.load(Ordering::Acquire) {
         return;
     }
-    let w = crate::fb::width() as i32;
-    let h = crate::fb::height() as i32;
-    let way = if crate::waycomp::WLCOMP_BOUND.load(Ordering::Acquire) {
-        "up"
-    } else {
-        "down"
-    };
-    let ap = smp::online_ap_id();
-    let ticks = crate::fb::fb_compose_ticks();
-    let mut status = [0u8; 96];
-    let mut n = 0usize;
-    let put = |s: &str, status: &mut [u8; 96], n: &mut usize| {
-        let b = s.as_bytes();
-        status[*n..*n + b.len()].copy_from_slice(b);
-        *n += b.len();
-    };
-    put("desktop:resident", &mut status, &mut n);
-    put("  -  wayland:", &mut status, &mut n);
-    put(way, &mut status, &mut n);
-    put("  -  ap:", &mut status, &mut n);
-    n += put_dec(&mut status[n..], u64::from(ap));
-    put("  -  compose:", &mut status, &mut n);
-    n += put_dec(&mut status[n..], ticks);
-    // 条带全幅重绘（面板底色覆盖旧文——变宽零残影）。
-    let ty = h - DESKTOP_STATUS_H + 8;
-    crate::fb::stage_fill_rect(16, ty, w - 32, 16, DESKTOP_PANEL_BG);
-    crate::fb::stage_text(16, ty, &status[..n], DESKTOP_STATUS_FG, DESKTOP_PANEL_BG);
-    crate::fb::fb_damage_mark_kernel(
-        0,
-        h - DESKTOP_STATUS_H,
-        crate::fb::width(),
-        DESKTOP_STATUS_H as u32,
-    );
+    desktop_face_clock();
+    let _ = crate::fb::fb_compose_tick();
 }
 
 /// 十进制 u64 → ASCII（无分配缓冲版；返回写入字节数）。
@@ -15245,16 +15553,55 @@ fn desktop_boot_enter(
     desktop_resident_loop(log)
 }
 
+/// Dock 悬停槽寄存（M72 流曜 5.3——-1 = 无悬停；10ms 输入子拍门控变
+/// 更域：hit 变化即旧/新槽双绘〔放大 1.05× + 提亮 ↔ 恢复 48 档〕）。
+static FLUID_HOVER: core::sync::atomic::AtomicI8 = core::sync::atomic::AtomicI8::new(-1);
+
+/// 桌面输入子拍轮询（M72 实机鼠标修复承载面）：aux 泵（会话无关车道
+/// ——waycomp accept 阻塞域之外的第一消费者）+ 光标 sprite 桌面车道
+/// （位移即损伤 + 批尾单合成）+ Dock 悬停联动（5.3——hit 变更门控）。
+/// 调用域 = kmain 桌面常驻环 10ms 子拍（任务语境——aux_pump SpinLock
+/// 窗合法域）。
+fn desktop_input_poll() {
+    // ① aux 泵：AUX_RING 排空 → 三/四字节包状态机 → 增量光标寄存
+    //   （AUX_CUR + waycomp cursor 同源推进）。
+    let _ = crate::kbd::aux_pump();
+    // ② 光标 sprite 桌面车道：位移即平面寄存 + 旧/新画布损伤 + 批尾
+    //   单合成（compose 顶层盖章——光标移动即刻可见）。
+    let (cx, cy) = crate::waycomp::waycomp_cursor();
+    crate::waycomp::cursor_sprite_service(cx, cy);
+    // ③ Dock 悬停联动（face 在场域——hover hit 变更门控重绘）。
+    if DESKTOP_FACE_ON.load(Ordering::Acquire) {
+        let hit = fluid_dock_hover_hit(cx, cy);
+        let prev = FLUID_HOVER.swap(hit, Ordering::AcqRel);
+        if prev != hit {
+            if prev >= 0 && (prev as usize) < 4 {
+                let _ = fluid_dock_icon_paint(prev as usize, false);
+            }
+            if hit >= 0 && (hit as usize) < 4 {
+                let _ = fluid_dock_icon_paint(hit as usize, true);
+            }
+            let _ = crate::fb::fb_compose_tick();
+        }
+    }
+}
+
 /// M67 桌面常驻域执行体：census 全绿 + desktop 旗标武装后让位常驻环——
 /// 每拍 fb_compose_tick 损伤仲裁随行（静息零写）+ LUMINA-DESKTOP-BEAT
 /// 心跳行串口取证（500ms 拍距；宿主 boot-test 到时强杀——BEAT 单调/
 /// 连续/零故障判定）。裸机同谱：常驻环永续，GUI 活体不退场。
 /// M69 增量：face 时钟每拍刷新（损伤 + 合成——BEAT ticks 递增 = GUI
 /// 活体自证）+ fastboot 延后服务谱逐拍步进（桌面先见——服务后置）。
+/// M72 增量：500ms 拍窗内嵌 10ms 输入子拍轮询（[`desktop_input_poll`]
+/// ——实机鼠标修复承载面：aux 泵 + 光标 sprite 桌面车道 + Dock 悬停
+/// 联动）+ 工作区活动点 BEAT 呼吸（流曜 6.x 动效——info-first 克制
+/// 谱）。
 fn desktop_resident_loop(log: &mut DualLog) -> ! {
     let mut beat: u64 = 0;
     let mut defer_step: u8 = 0;
     let fastboot = FASTBOOT_BOOT.load(Ordering::Acquire) == 1;
+    // M72 桌面输入车道取证行（fail-visible：子拍轮询 armed 显形）。
+    let _ = writeln!(log, "LUMINA-INPUT-DESKTOP-LANE poll_ms=10 (aux pump + cursor sprite + dock hover——无会话桌面输入承载)");
     loop {
         let _ = crate::fb::fb_compose_tick();
         beat += 1;
@@ -15265,12 +15612,21 @@ fn desktop_resident_loop(log: &mut DualLog) -> ! {
             ostd::time::now_ms(),
             crate::fb::fb_compose_ticks()
         );
+        // 拍内输入子拍轮询（10ms 节奏——500ms 拍窗 50 子拍）。
         let dl = ostd::time::now_ms() + 500;
         while ostd::time::now_ms() < dl {
-            core::hint::spin_loop();
+            desktop_input_poll();
+            let sub = ostd::time::now_ms() + 10;
+            while ostd::time::now_ms() < sub {
+                core::hint::spin_loop();
+            }
         }
-        // face 时钟刷新（下一拍 compose 消费——ticks 单调递增）。
+        // face 时钟/状态刷新（下一拍 compose 消费——ticks 单调递增）。
         desktop_face_clock();
+        // 工作区活动点呼吸（流曜动效——偶/奇拍 α255/α200 交替）。
+        if DESKTOP_FACE_ON.load(Ordering::Acquire) {
+            fluid_workspace_dots(if beat & 1 == 0 { 255 } else { 200 });
+        }
         // fastboot 延后服务谱（每拍一步——BEAT 流不断流）。
         if fastboot {
             desktop_fastboot_deferred_step(log, &mut defer_step);

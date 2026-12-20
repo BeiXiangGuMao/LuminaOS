@@ -642,6 +642,32 @@ fn cursor_sprite_move(x: i32, y: i32) {
     SPRITE_MOVED.store(true, Ordering::Release);
 }
 
+/// 光标 sprite 桌面车道（M72 无会话桌面输入域——实机鼠标修复批）：
+/// **判因定谳**：[`cursor_sprite_move`] 原唯一消费面 = waycomp 会话环
+/// `drain_input`（accept 阻塞域）——实机桌面无 Wayland 客户端（ap:0）
+/// 时会话永不建立，aux 环无人排空、sprite 平面永不更新 = 光标死锁。
+/// 本口为**会话无关**车道：桌面常驻环每 10ms 子拍调用（指针位权威
+/// [`waycomp_cursor`]），位移即 sprite 联动 + 批尾单合成（
+/// [`fb::fb_compose_tick`]——SPRITE_MOVED 旗消费，drain 尾承接谱同源
+/// 不冲突：双车道以同位重注门控 + damage 幂等收敛）。返回本拍是否
+/// 发生位移联动（取证面）。
+pub fn cursor_sprite_service(x: i32, y: i32) -> bool {
+    cursor_sprite_move(x, y);
+    if SPRITE_MOVED.swap(false, Ordering::AcqRel) {
+        let _ = crate::fb::fb_compose_tick();
+        true
+    } else {
+        false
+    }
+}
+
+/// 指针种子放置（M72 桌面输入域——[`crate::kbd::aux_cursor_place`] 联
+/// 动面）：纯坐标寄存 [`cursor_store`]（屏域钳制），零事件生产、零损
+/// 伤、零合成（首笔位移由 [`cursor_sprite_service`] 同位重注门控承载）。
+pub fn input_cursor_seed(x: i32, y: i32) {
+    cursor_store(x, y);
+}
+
 /// 光标 sprite 渲染面取证读面（t129 对账——(画布左上角, 指针落点)；
 /// 零变更只读）。
 pub fn waycomp_cursor_sprite() -> ((i32, i32), (i32, i32)) {

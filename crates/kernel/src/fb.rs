@@ -1622,6 +1622,121 @@ pub fn stage_fill_rect(x: i32, y: i32, w: i32, h: i32, color: u32) -> u64 {
     n
 }
 
+/// stage 像素混合写（M72 流曜材质域）：读-改-写三步——现值经
+/// [`stage_px_read`] 直取，与 `rgb` 按 alpha（0..255，0 = 全透零写 /
+/// 255 = 不透明覆写）线性插值后写回。三级玻璃材质（背景 10% / 表面
+/// 20% / 浮层 24% —— 美术指南 4.1）的逐像素承载原语；越屏静默丢弃
+/// 同 [`stage_px_write`]。
+pub fn stage_px_blend(x: i32, y: i32, rgb: u32, alpha: u32) {
+    if alpha >= 255 {
+        stage_px_write(x, y, rgb);
+        return;
+    }
+    if alpha == 0 {
+        return;
+    }
+    let pages = STAGE_PAGES.load(Ordering::Acquire);
+    if pages == 0 || x < 0 || y < 0 {
+        return;
+    }
+    let cur = stage_px_read(pages, stage_stride_now(), x, y);
+    let a = alpha.min(255);
+    // 逐通道线性插值（整数域：a/255 近似 —— (cur*(255-a) + rgb*a) 四舍
+    // 五入 +255/2）。
+    let ch = |c: u32, n: u32| -> u32 {
+        let v = (c * (255 - a) + n * a + 127) / 255;
+        v.min(255)
+    };
+    let out = (ch((cur >> 16) & 0xFF, (rgb >> 16) & 0xFF) << 16)
+        | (ch((cur >> 8) & 0xFF, (rgb >> 8) & 0xFF) << 8)
+        | ch(cur & 0xFF, rgb & 0xFF);
+    stage_px_write(x, y, out);
+}
+
+/// 圆角矩形行内跨度（M72 流曜圆角刻度域——美术指南 4.3）：quarter-
+/// circle 内缩展开（整数域 r²-d² 平方根近似——四舍五入）；返回该行
+/// （row ∈ [0,h)）的 (左内缩, 填充宽)。r ≥ 半边时钳制为胶囊形。
+pub fn stage_round_span(w: i32, h: i32, r: i32, row: i32) -> (i32, i32) {
+    if w <= 0 || h <= 0 {
+        return (0, 0);
+    }
+    let r = r.clamp(0, (w / 2).min(h / 2));
+    if r == 0 {
+        return (0, w);
+    }
+    // 中线对称：上半行 dy = r-1-row 的四分圆内缩；row 距两缘取近。
+    let dy = if row < h / 2 {
+        r - 1 - row
+    } else {
+        row - (h - r)
+    };
+    if dy <= 0 {
+        return (0, w);
+    }
+    // inset = r - sqrt(r² - dy²)（牛顿迭代一次即可收敛到 ±1——整数域
+    // 平方根用二分收敛，r ≤ 64 窗口预算有界）。
+    let mut lo = 0usize;
+    let mut hi = r as usize + 1;
+    let target = (r as usize) * (r as usize) - (dy as usize) * (dy as usize);
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        if mid * mid < target {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    let inset = (r as usize - lo.min(r as usize)) as i32;
+    (inset, w - inset * 2)
+}
+
+/// stage 圆角矩形混合填充（M72 流曜玻璃面板/Dock/Hero 卡承载面）：
+/// 逐行 [`stage_round_span`] 裁剪 + [`stage_px_blend`] 玻璃混合。返回
+/// 混合像素数（取证面）。
+pub fn stage_fill_round_blend(x: i32, y: i32, w: i32, h: i32, r: i32, rgb: u32, alpha: u32) -> u64 {
+    let mut n = 0u64;
+    for row in 0..h {
+        let (inset, span) = stage_round_span(w, h, r, row);
+        for dx in inset..inset + span {
+            stage_px_blend(x + dx, y + row, rgb, alpha);
+            n += 1;
+        }
+    }
+    n
+}
+
+/// stage 圆角高光描边（M72 流曜 4.2 高光描边域）：1px 轮廓——上缘半程
+/// 取 `c_top`（白光 45%），下缘半程取 `c_bot`（暗缘 12%），玻璃「厚
+/// 度」语言的单像素化承载；行端点由 [`stage_round_span`] 对齐。返回
+/// 描边像素数（取证面）。
+pub fn stage_round_stroke(x: i32, y: i32, w: i32, h: i32, r: i32, c_top: u32, c_bot: u32) -> u64 {
+    let mut n = 0u64;
+    for row in 0..h {
+        let (inset, span) = stage_round_span(w, h, r, row);
+        if span <= 0 {
+            continue;
+        }
+        let edge = if row < h / 2 { c_top } else { c_bot };
+        stage_px_write(x + inset, y + row, edge);
+        stage_px_write(x + inset + span - 1, y + row, edge);
+        n += 2;
+    }
+    // 顶/底横缘（首/末行 span 全宽——c_top/c_bot 分域）。
+    if h > 0 {
+        let (i0, s0) = stage_round_span(w, h, r, 0);
+        for dx in 0..s0.max(0) {
+            stage_px_write(x + i0 + dx, y, c_top);
+            n += 1;
+        }
+        let (i1, s1) = stage_round_span(w, h, r, h - 1);
+        for dx in 0..s1.max(0) {
+            stage_px_write(x + i1 + dx, y + h - 1, c_bot);
+            n += 1;
+        }
+    }
+    n
+}
+
 /// stage 文本绘制（M69 桌面 face 域）：8×16 位图字形逐字符写入 stage
 /// 后备（bg 整格承载 + fg 位展开；越屏经 [`stage_px_write`] 静默裁剪）。
 /// 返回前景像素数（取证面）。与 [`draw_text`] 的 LFB 直写车道相区分：
