@@ -262,18 +262,50 @@ mod svga {
     pub const HEIGHT: u32 = 3;
     pub const MAX_WIDTH: u32 = 4;
     pub const MAX_HEIGHT: u32 = 5;
+    /// M71 退役记档：DEPTH 系规范 SetMode 的**读回**面（非写入面）——
+    /// 参考驱动实证仅写 W/H/BPP，写退役、常量保留为规范谱记档。
+    #[allow(dead_code)]
     pub const DEPTH: u32 = 6;
     pub const BITS_PER_PIXEL: u32 = 7;
+    /// M71 退役记档：DEPTH/掩码三件系规范 SetMode 的**读回**面（非写入
+    /// 面）——参考驱动 SVGA_SetMode 实证仅写 W/H/BPP，本批写退役、
+    /// 常量保留为规范谱记档（读回域消费面挂账）。
+    #[allow(dead_code)]
     pub const RED_MASK: u32 = 9;
+    #[allow(dead_code)]
     pub const GREEN_MASK: u32 = 10;
+    #[allow(dead_code)]
     pub const BLUE_MASK: u32 = 11;
     pub const BYTES_PER_LINE: u32 = 12;
+    /// 废弃寄存器（M71 退役记档）：SVGA_REG_FB_START——旧 SVGA v1 接口
+    /// 遗产，svga_reg.h 注释 (Deprecated)；读写均已退役（实机域未定义
+    /// 行为面——M70 前谱读它当帧缓冲基址是实机黑屏第一病灶候选）。
+    #[allow(dead_code)]
     pub const FB_START: u32 = 13;
+    /// 可见帧缓冲在 VRAM（BAR1）内的字节偏移（M71 规范收口——GFB =
+    /// BAR1 + FB_OFFSET；主机侧可选非零可见偏移，未读即画 BAR1+0 在
+    /// 实机域可能全部落不可见区 = 黑屏直接病灶候选）。
+    pub const FB_OFFSET: u32 = 14;
     pub const VRAM_SIZE: u32 = 15;
+    /// 可绘制帧缓冲预算（M71 预算面收口——与 VRAM 总量分账）。
+    pub const FB_SIZE: u32 = 16;
+    /// 能力寄存器（M71——TRACES/8BIT_EMULATION 判读源）。
+    pub const CAPABILITIES: u32 = 17;
+    /// 主机原生像素位深（BPP 只读域的真相源——无 8BIT_EMULATION 能力
+    /// 时 BITS_PER_PIXEL 写被忽略，实际位深 = 本寄存器）。
+    pub const HOST_BITS_PER_PIXEL: u32 = 28;
     pub const CONFIG_DONE: u32 = 20;
+    /// 直写帧缓冲跟踪使能（M71——「FIFO 禁用时 traces 自动开」的显式
+    /// 兑底：能力位在场即写 1，防御温复位谱残留态）。
+    pub const TRACES: u32 = 45;
     /// 使能值（SVGA 态）。
     pub const ENABLED: u32 = 1;
 }
+
+/// 能力位：直写帧缓冲跟踪（SVGA_CAP_TRACES —— svga_reg.h 规范值）。
+const SVGA_CAP_TRACES: u32 = 0x0020_0000;
+/// 能力位：可编程像素位深（无此位 BITS_PER_PIXEL 只读 = 主机原生）。
+const SVGA_CAP_8BIT_EMULATION: u32 = 0x0000_0100;
 
 /// VMware SVGA II 探测结果。
 pub struct VmwareProbe {
@@ -296,19 +328,20 @@ fn svga_read(io_base: u16, index: u32) -> u32 {
     ports::read_u32(io_base + 1)
 }
 
-/// 探测 VMware SVGA II（M70 实机 BAR 谱系双布局收口）：PCI 总线 0
+/// 探测 VMware SVGA II（M70 BAR 三梯保持 + M71 记档勘误）：PCI 总线 0
 /// 逐设备扫描 15ad:0405。
 ///
-/// **双布局揭雷（M70 黑屏报障判因实锤）**：QEMU `-vga vmware` 域 =
-/// BAR0 I/O 端口对 + BAR1 VRAM；VMware Workstation/ESX 实机域 =
-/// BAR0 **MMIO**（寄存器 + FIFO）+ BAR1 VRAM + **BAR2 I/O 端口对**
-///（SVGA II 规范谱系）。M69b 前谱仅认 QEMU 布局——实机 BAR0=MMIO
-///（bit0=0 非零）恒 `return None` → 显示车道永不设定 → 实机全黑屏
-///（QEMU 实测域无法显形的谱系盲区）。修法 = VRAM 恒取 BAR1（双布局
-/// 一致）+ I/O 基址三梯：BAR0(I/O)【QEMU】→ BAR2(I/O)【实机】→
-/// 传统基址 0x4560（SVGA_LEGACY_BASE 规范兼容域）。错梯由
+/// **BAR 布局权威定谳（M71 勘误——Linux vmwgfx vmw_setup_pci_resources
+/// 源码实锤）**：SVGA2（15ad:0405）双布局恒谱 = **BAR0 I/O 端口对**
+///〔io_start——vmw_write 经 outl(io_start+0/+1) 访问，与 svga_interface
+/// .txt「0405 索引/数据端口 = BAR0+0 / BAR0+1」逐位一致〕+ **BAR1
+/// VRAM** + BAR2 FIFO MMIO。M70 记档「实机 BAR0=MMIO/BAR2=I/O」系误判
+///（三梯探测序仍落在 BAR0 正确车道故行为无差），本批勘误收口。I/O
+/// 基址三梯：BAR0(I/O)【QEMU + 实机双域】→ BAR2(I/O)【防御梯】→
+/// 传统基址 0x4560（SVGA_LEGACY_BASE_PORT 规范兼容域）。错梯由
 /// [`bring_up_vmware`] ID 握手 fail-closed 兑底（读回不符即拒收）。
 /// fail-closed：标识不符 / VRAM BAR 形状不符返回 None。
+/// 命中即发 PCI 证据行（M71——实机域黑屏判读锚点）。
 pub fn probe_vmware() -> Option<VmwareProbe> {
     for dev in 0..32u8 {
         let id = pci_read_dword(0, dev, 0, 0x00);
@@ -330,8 +363,8 @@ pub fn probe_vmware() -> Option<VmwareProbe> {
         if vram_base == 0 {
             return None;
         }
-        // I/O 基址三梯（M70）：BAR0 I/O（QEMU 布局）→ BAR2 I/O（实机
-        // 布局）→ 传统基址 0x4560（规范兼容域——BAR 未指派谱）。
+        // I/O 基址三梯（M70）：BAR0 I/O（QEMU + 实机双域）→ BAR2 I/O
+        //（防御梯）→ 传统基址 0x4560（规范兼容域——BAR 未指派谱）。
         let io_base = if bar0 & 0x1 == 1 {
             (bar0 & 0xFFFF_FFFC) as u16
         } else if bar2 & 0x1 == 1 {
@@ -339,6 +372,26 @@ pub fn probe_vmware() -> Option<VmwareProbe> {
         } else {
             0x4560
         };
+        // PCI 证据行（M71）：BDF + 三 BAR 全谱显形（实机域判读锚点——
+        // 设备在场而车道拒收时，谱面可辨）。
+        {
+            let mut buf = [0u8; 112];
+            let mut n = put(&mut buf, 0, b"LUMINA-FB-VMWARE-PCI dev=");
+            n = put_udec(&mut buf, n, u64::from(dev));
+            n = put(&mut buf, n, b" bar0=");
+            n = put_udec(&mut buf, n, u64::from(bar0 & 0xFFFF_FFFC));
+            n = put(&mut buf, n, b"[io]");
+            n = put(&mut buf, n, if bar0 & 0x1 == 1 { b"=" } else { b"!" });
+            n = put(&mut buf, n, b" bar1=");
+            n = put_udec(&mut buf, n, vram_base);
+            n = put(&mut buf, n, b" bar2=");
+            n = put_udec(&mut buf, n, u64::from(bar2 & 0xFFFF_FFFC));
+            n = put(&mut buf, n, b"[io]");
+            n = put(&mut buf, n, if bar2 & 0x1 == 1 { b"=" } else { b"!" });
+            n = put(&mut buf, n, b" io=");
+            n = put_udec(&mut buf, n, u64::from(io_base));
+            crate::console::serial_log_bytes(&buf[..n]);
+        }
         return Some(VmwareProbe { vram_base, io_base });
     }
     None
@@ -349,60 +402,63 @@ const FW_MIN_W: u32 = 800;
 /// 自适应固件模式地板：高下限（文本域 720×400 / logo 域 640×480 拒收）。
 const FW_MIN_H: u32 = 600;
 
-/// VMware SVGA II 单段模式设定（停 → 几何 → 掩码 → FB 基址 → 起 →
-/// 配置完成）。几何参数化（自适应目标几何消费）。
+/// VMware SVGA II 单段模式设定（M71 参考驱动同谱最小序列：停 →
+/// W/H/BPP 三件 → 起 → 配置完成。M70 前谱的 DEPTH/掩码三件/
+/// BYTES_PER_LINE/FB_START 四类写全部退役——规范 SetMode 域这些是
+/// **读回**面非写入面〔svga_interface.txt L573-579：SetMode 后 READ
+/// FB_OFFSET/BYTES_PER_LINE/DEPTH/掩码〕，参考驱动 SVGA_SetMode 实证
+/// 仅写 W/H/BPP；FB_START 更是废弃寄存器〔svga_reg.h L13 注释
+/// (Deprecated)〕——实机域写/读废弃寄存器 = 未定义行为面，M70 前谱
+/// fb_phys_vmware 读它当帧缓冲基址是实机黑屏第一病灶候选）。pitch
+/// 由设备侧解析后读回消费（bring_up_vmware）——主机 PITCHLOCK 域
+/// 强制行距时写 w×4 反而可能被忽略/冲突，读回才是唯一真相源）。
 fn vmware_setmode(p: &VmwareProbe, w: u32, h: u32) {
     svga_write(p.io_base, svga::ENABLE, 0);
     svga_write(p.io_base, svga::WIDTH, w);
     svga_write(p.io_base, svga::HEIGHT, h);
     svga_write(p.io_base, svga::BITS_PER_PIXEL, 32);
-    svga_write(p.io_base, svga::DEPTH, 24);
-    svga_write(p.io_base, svga::RED_MASK, 0x00FF_0000);
-    svga_write(p.io_base, svga::GREEN_MASK, 0x0000_FF00);
-    svga_write(p.io_base, svga::BLUE_MASK, 0x0000_00FF);
-    svga_write(p.io_base, svga::BYTES_PER_LINE, w * 4);
-    // FB_START：写入 BAR0 基址（旧接口兼容），读回值承载设备侧解析的
-    // 帧缓冲物理基址（读零回退 BAR0——防御面，[`fb_phys_vmware`] 消费）。
-    svga_write(p.io_base, svga::FB_START, p.vram_base as u32);
-    let _ = svga_read(p.io_base, svga::FB_START);
     svga_write(p.io_base, svga::ENABLE, svga::ENABLED);
     svga_write(p.io_base, svga::CONFIG_DONE, 1);
 }
 
-/// SVGA FB 物理基址解析（FB_START 读回值承载设备侧解析基址——读零
-/// 回退 BAR0/VRAM 基址防御面）。
-fn fb_phys_vmware(p: &VmwareProbe) -> u64 {
-    let fb_read = svga_read(p.io_base, svga::FB_START);
-    if fb_read == 0 {
-        p.vram_base
-    } else {
-        u64::from(fb_read)
-    }
-}
+/// 几何梯子（M71 实机黑屏收口第三病灶修复）：目标几何候选谱——
+/// 固件几何被地板拒收后，不再硬编码 1080p 单点（M69/M70 谱：实机
+/// MAX_WIDTH/MAX_HEIGHT 由主机按 VM 显示配置裁定——host 显示小于
+/// 1080p 谱〔笔记本 1366×768 / 1600×900 域〕时 max < 1920×1080 恒
+/// `return None` → 车道整拒 → 黑屏；QEMU 域 max 恒大永不显形）。
+/// 逐级下探取首个「≤ max 几何 ∧ 预算内」候选。
+const GEOM_LADDER: [(u32, u32); 8] = [
+    (1920, 1080),
+    (1680, 1050),
+    (1440, 900),
+    (1366, 768),
+    (1280, 1024),
+    (1280, 720),
+    (1024, 768),
+    (800, 600),
+];
 
-/// VMware SVGA II 上电序列：ID 握手 → 能力闸（VRAM ≥ 8 MiB 映射窗预算 +
-/// 设备最大几何覆盖目标分辨率）→ **固件模式读取（M69b 屏幕自适应）**
-/// → 停 → 几何四件 + 掩码三件 → FB_START 写读回 → 起 → 配置完成 →
-/// 设定回读对账（fail-closed：任一步不符即拒收——文本态维持可辨）。
-/// 成功返回（帧缓冲句柄，SVGA 版本 2）并登记 [`FB_BASE`] 服务句柄
-///（dispi 车道同款登记面）。
+/// VMware SVGA II 上电序列（M71 规范收口版）：ID 握手 → 能力/预算读
+///（VRAM + FB_SIZE + MAX 几何 + CAPABILITIES）→ 固件模式读取
+///（M69b 自适应保持）→ 几何梯子选标 → setmode → TRACES 显式使能 →
+/// 读回对账（W/H/BPP）→ **pitch 读回**（设备解析行距 = 真相源）→
+/// **FB_OFFSET 读回**（GFB = BAR1 + FB_OFFSET——规范 SetMode 序列
+/// 明示步骤）→ 恒等映射 → 服务句柄登记。
+/// 成功返回（帧缓冲句柄，SVGA 版本 2）并登记 [`FB_BASE`] 族 statics。
 ///
-/// **几何自适应梯（M69b）**：固件当前模式优先——VMware 域固件在
-/// 引导前已设的当前几何 = VM 显示尺寸代理（UEFI GOP 域 = 固件为
-/// 控制台选定的真实显示几何；读 SVGA_REG_WIDTH/HEIGHT，位于任何
-/// 几何写之前）。有效判据：≥ 800×600（地板拒收 BIOS 临态——文本域
-/// 720×400 / logo 域 640×480 非真实尺寸信号；QEMU BIOS 域实测
-/// fw=640×480/720×400 两谱均拒）+ ≤ 设备最大几何 + 帧预算 ≤
-/// [`LFB_BYTES`]（stage 8 MiB 后备同谱闸）。缺席/越界回退默认 1080p。
+/// **M71 病灶记档（m70fix 后实机仍黑屏判因，承用户令「还是黑屏」）**：
+/// ① FB_START 废弃寄存器读当基址（M70 前谱）——实机域未定义返回值，
+/// 垃圾基址 = 恒等映射 + 绘制全部落错物理内存，屏幕停在 setmode 置
+/// 黑的空 VRAM = **全黑屏**（QEMU 域 vmsvga 对该寄存器返回恒等值故
+/// 实测域从未显形——QEMU/实机域谱系盲区第三例）；② 1080p 单点硬编
+/// 码撞实机 MAX 几何小屏域恒整拒；③ pitch 写入面在 PITCHLOCK 主机
+/// 域可能被忽略，w×4 假设谱撕裂。三例同修：GFB 规范读回 + 几何梯子
+/// + pitch 读回消费。
 ///
-/// **QEMU 域谱系（实测）**：BIOS 域（SeaBIOS）固件模式读 640×480
-///（logo VBE 态）/720×400（文本态）——两谱均被地板拒收 → 恒回退
-/// 1080p（QEMU 证据域与 M69 逐位同谱零扰动）；UEFI 域（OVMF GOP
-/// ≥ 800×600）fw 命中 → 自适应几何采纳。**QEMU vmsvga 表面重建怪
-/// 疕实录**：vmsvga_check_size 仅在新几何与当前控制台表面【不同】时
-/// 才以 vram_ptr 重建表面——fw 恰等于初态表面的唯一怪癖域
-///（640×480）恰被地板拒收，回退 1080p ≠ 初态表面 → 表面重建恒触发
-///（直写 VRAM 上屏链路在环；BIOS 残影黑屏谱型不可达）。
+/// **几何自适应梯（M69b 保持）**：固件当前模式优先（≥ 800×600 地板
+/// 拒收 BIOS 临态 + ≤ max + 预算内）；QEMU vmsvga 表面重建怪癖域
+///（fw==初态表面）仍被地板拒收——回退梯级 ≠ 初态表面，表面重建恒
+/// 触发（直写 VRAM 上屏链路在环；BIOS 残影黑屏谱型不可达）。
 pub fn bring_up_vmware(p: &VmwareProbe, frames: &FrameAllocator) -> Option<(Framebuffer, u16)> {
     // ID 握手：SVGA II 接口在场判（旧版 SVGA_ID_1/VGA 兼容域拒收——
     // 32bpp 直通几何仅 SVGA II 契约承载）。
@@ -411,28 +467,89 @@ pub fn bring_up_vmware(p: &VmwareProbe, frames: &FrameAllocator) -> Option<(Fram
         return None;
     }
     let vram = svga_read(p.io_base, svga::VRAM_SIZE);
+    let fb_size = svga_read(p.io_base, svga::FB_SIZE);
     let max_w = svga_read(p.io_base, svga::MAX_WIDTH);
     let max_h = svga_read(p.io_base, svga::MAX_HEIGHT);
+    let caps = svga_read(p.io_base, svga::CAPABILITIES);
     if u64::from(vram) < LFB_BYTES {
         return None;
     }
+    // 可绘制预算：FB_SIZE 优先（与 VRAM 总量分账——主机可保留部分
+    // VRAM 域），读零回退 VRAM 总量（老主机兼容）。
+    let budget = if fb_size != 0 {
+        u64::from(fb_size)
+    } else {
+        u64::from(vram)
+    };
     // M69b 固件模式读取（任何几何写之前——当前模式 = 固件所设几何）。
     let fw_w = svga_read(p.io_base, svga::WIDTH);
     let fw_h = svga_read(p.io_base, svga::HEIGHT);
-    let fw_ok = fw_w >= FW_MIN_W
-        && fw_h >= FW_MIN_H
-        && fw_w <= max_w
-        && fw_h <= max_h
-        && u64::from(fw_w) * u64::from(fw_h) * 4 <= LFB_BYTES;
-    let (w, h) = if fw_ok { (fw_w, fw_h) } else { (WIDTH, HEIGHT) };
-    if max_w < w || max_h < h {
+    // M71 几何梯子：fw 命中即取；否则沿梯下探首个 ≤ max 且预算内的
+    // 候选（1080p 打头 = QEMU/大屏域与 M70 前谱恒等零扰动；小屏实机
+    // 域〔max < 1080p〕不再整拒——1440×900 / 1366×768 等级承载）。
+    let fit = |gw: u32, gh: u32| {
+        gw <= max_w && gh <= max_h && u64::from(gw) * u64::from(gh) * 4 <= budget
+    };
+    let fw_ok = fw_w >= FW_MIN_W && fw_h >= FW_MIN_H && fit(fw_w, fw_h);
+    let (w, h, src): (u32, u32, &[u8]) = if fw_ok {
+        (fw_w, fw_h, b"fw-native")
+    } else {
+        match GEOM_LADDER.iter().find(|&&(gw, gh)| fit(gw, gh)) {
+            Some(&(gw, gh)) => (gw, gh, b"ladder-fit"),
+            None => {
+                // 连 800×600 都装不下的设备几何——车道整拒（fail-closed
+                // 保持；证据行承载 max/budget 供实机判读）。
+                let mut buf = [0u8; 96];
+                let mut n = put(&mut buf, 0, b"LUMINA-FB-VMSVGA reject=geom-cap max=");
+                n = put_udec(&mut buf, n, u64::from(max_w));
+                n = put(&mut buf, n, b"x");
+                n = put_udec(&mut buf, n, u64::from(max_h));
+                n = put(&mut buf, n, b" budget=");
+                n = put_udec(&mut buf, n, budget);
+                crate::console::serial_log_bytes(&buf[..n]);
+                return None;
+            }
+        }
+    };
+    // setmode + TRACES + 读回对账 + GFB/pitch 解析（证据行随读回后置）。
+    vmware_setmode(p, w, h);
+    // TRACES 显式使能（M71）：「FIFO 禁用时 traces 自动开」的显式兑
+    // 底——能力位在场即写 1（温复位谱：前次 OS 可关过 traces；QEMU
+    // vmsvga 域无本寄存器副作用 = 零扰动）。
+    if caps & SVGA_CAP_TRACES != 0 {
+        svga_write(p.io_base, svga::TRACES, 1);
+    }
+    // 设定回读对账（fail-closed）：W/H 精确回声；BPP 32 直取或主机
+    // 原生 32 + 无 8BIT_EMULATION（写被忽略的只读域——主机原生即真相）。
+    if svga_read(p.io_base, svga::WIDTH) != w || svga_read(p.io_base, svga::HEIGHT) != h {
         return None;
     }
-    // 证据行（M69b）：vram/max 能力面 + fw 固件模式 + tgt 最终采纳几何。
+    let bpp_rb = svga_read(p.io_base, svga::BITS_PER_PIXEL);
+    let host_bpp = svga_read(p.io_base, svga::HOST_BITS_PER_PIXEL);
+    if bpp_rb != 32 && !(caps & SVGA_CAP_8BIT_EMULATION == 0 && host_bpp == 32) {
+        return None;
+    }
+    // pitch 读回（M71）：设备解析行距 = 真相源（PITCHLOCK 主机域写
+    // w×4 可能被忽略/改写）。卫生闸：≥ w×4〔32bpp〕∧ 4 字节对齐 ∧
+    // ≤ 64 KiB（异常谱拒收）。
+    let pitch = svga_read(p.io_base, svga::BYTES_PER_LINE);
+    if pitch < w * 4 || !pitch.is_multiple_of(4) || pitch > 65536 {
+        return None;
+    }
+    // GFB = BAR1 + FB_OFFSET（M71 规范收口）：可见帧缓冲物理基址。
+    // 偏移 + 可见面必须落在 VRAM 内（越界 = 主机谱异常，拒收）。
+    let fb_off = svga_read(p.io_base, svga::FB_OFFSET);
+    let gfb = p.vram_base + u64::from(fb_off);
+    let surface = u64::from(pitch) * u64::from(h);
+    if u64::from(fb_off) + surface > u64::from(vram) {
+        return None;
+    }
     {
-        let mut buf = [0u8; 112];
+        let mut buf = [0u8; 144];
         let mut n = put(&mut buf, 0, b"LUMINA-FB-VMSVGA vram=");
         n = put_udec(&mut buf, n, u64::from(vram));
+        n = put(&mut buf, n, b" fbsz=");
+        n = put_udec(&mut buf, n, budget);
         n = put(&mut buf, n, b" max=");
         n = put_udec(&mut buf, n, u64::from(max_w));
         n = put(&mut buf, n, b"x");
@@ -445,47 +562,37 @@ pub fn bring_up_vmware(p: &VmwareProbe, frames: &FrameAllocator) -> Option<(Fram
         n = put_udec(&mut buf, n, u64::from(w));
         n = put(&mut buf, n, b"x");
         n = put_udec(&mut buf, n, u64::from(h));
+        n = put(&mut buf, n, b" pitch=");
+        n = put_udec(&mut buf, n, u64::from(pitch));
+        n = put(&mut buf, n, b" fboff=");
+        n = put_udec(&mut buf, n, u64::from(fb_off));
+        n = put(&mut buf, n, b" caps=");
+        n = put_udec(&mut buf, n, u64::from(caps));
         n = put(&mut buf, n, b" src=");
-        n = put(
-            &mut buf,
-            n,
-            if fw_ok {
-                b"fw-native"
-            } else {
-                b"default-1080p"
-            },
-        );
+        n = put(&mut buf, n, src);
         crate::console::serial_log_bytes(&buf[..n]);
     }
-    // 单段式 setmode（M69b：fw==初态表面的 QEMU 表面重建怪癖域已被
-    // 地板拒收——回退 1080p ≠ 初态表面，表面重建恒触发；真机 SVGA II
-    // 按编程几何扫描，无怪癖域）。
-    vmware_setmode(p, w, h);
-    let fb_phys = fb_phys_vmware(p);
-    // 设定回读对账（fail-closed：设备未接受几何即拒收）。
-    if svga_read(p.io_base, svga::WIDTH) != w
-        || svga_read(p.io_base, svga::HEIGHT) != h
-        || svga_read(p.io_base, svga::BITS_PER_PIXEL) != 32
-    {
-        return None;
-    }
-    // LFB 映射窗恒为 LFB_BYTES（8 MiB——QEMU 域恒等不变；自适应小屏
-    // 域越可见区的用户态写落入 VRAM 余量无效应，零页故障面）。
-    map_lfb(frames, fb_phys, LFB_BYTES).ok()?;
-    FB_BASE.store(fb_phys, Ordering::Release);
+    // LFB 映射窗 = 可见面页对齐 + 余量至 LFB_BYTES（用户态写越可见区
+    // 落入 VRAM 余量无效应，零页故障面；上限 VRAM 界内钳制）。
+    let map_bytes = LFB_BYTES
+        .min(u64::from(vram) - u64::from(fb_off))
+        .max(surface);
+    map_lfb(frames, gfb, map_bytes).ok()?;
+    FB_BASE.store(gfb, Ordering::Release);
     FB_W.store(w, Ordering::Release);
     FB_H.store(h, Ordering::Release);
-    // M70 车道登记面：stride = w×4 恒等谱 + vmware 源标签 + 映射预算。
-    FB_STRIDE.store(w * 4, Ordering::Release);
+    // M71 车道登记面：stride = 设备读回 pitch（真相源）+ vmware 源
+    // 标签 + 映射预算。
+    FB_STRIDE.store(pitch, Ordering::Release);
     FB_BPP.store(32, Ordering::Release);
     FB_SRC.store(FbSource::VmwareSvga2.code(), Ordering::Release);
-    FB_MAP_BYTES.store(LFB_BYTES, Ordering::Release);
+    FB_MAP_BYTES.store(map_bytes, Ordering::Release);
     Some((
         Framebuffer {
-            base: fb_phys,
+            base: gfb,
             w,
             h,
-            stride: w * 4,
+            stride: pitch,
             bpp: 32,
         },
         0x0002, // SVGA 版本 2（证据域：与 dispi 0xB0Cx 谱系互斥可辨）
@@ -638,7 +745,8 @@ fn bring_up_mb2(f: &crate::multiboot2::Mb2Fb, frames: &FrameAllocator) -> Option
 /// 缓冲优先**〔固件祝福模式——真机 UEFI 域主车道〕→ stdvga dispi
 ///〔QEMU 参考域——MB1/`-kernel` 恒无 MB2 上下文即本车道承载，行为
 /// 与 M69 逐位同谱零回归〕→ VMware SVGA II〔实机/QEMU `-vga vmware`
-/// 域——M70 实机 BAR 双布局收口〕。返回句柄 + 源标签（证据行取证域）。
+/// 域——M71 规范收口：GFB/pitch 读回 + 几何梯子〕。返回句柄 + 源
+/// 标签（证据行取证域）。
 pub fn bring_up_chain(frames: &FrameAllocator) -> Option<(Framebuffer, u16, FbSource)> {
     if let Some(f) = *MB2_FB.lock() {
         if let Some(fb) = bring_up_mb2(&f, frames) {
@@ -651,6 +759,125 @@ pub fn bring_up_chain(frames: &FrameAllocator) -> Option<(Framebuffer, u16, FbSo
     let p = probe_vmware()?;
     let (fb, v) = bring_up_vmware(&p, frames)?;
     Some((fb, v, FbSource::VmwareSvga2))
+}
+
+// ---- M71 fail-visible 显示横幅域（实机黑屏判读锚点）----
+//
+// 病灶（承用户令「还是黑屏」）：三车道整拒时——UEFI 域 GRUB 已切图形
+// 模式（MB2 framebuffer 请求 tag 副作用）→ 文本控制台 0xB8000 不可
+// 见 → 串口证据行实机无串口窗 = **无任何可见失败信号**，用户只见黑
+// 屏无法判读。本节补屏上失败横幅三车道：
+// ① MB2 帧缓冲直绘（GOP 模式即便被采纳闸拒收〔24bpp/掩码谱〕，固件
+//    祝福的 LFB 仍是唯一可靠画布——映射后 8x16 字体直绘〔draw_text
+//    24/32bpp 双分派〕）；② VGA 文本直写（BIOS 域文本态可见——用户
+//    12-16/17 报障截图谱域）；③ 串口证据行（既有谱保持）。
+
+/// 横幅行谱（MB2 fb 域像素行距 20px；VGA 文本域行号 0..4）。
+const BANNER_LINES: [&[u8]; 5] = [
+    b"LUMINA OS -- display bring-up FAILED",
+    b"lanes: mb2-gop / stdvga-dispi / vmware-svga2",
+    b"evidence: LUMINA-FB-* lines on COM1 serial",
+    b"real-hw notes: fb-offset+pitch readback,",
+    b"geometry ladder, SVGA2 spec init sequence",
+];
+
+/// VGA 文本单元属性（黑底亮青——与桌面青绿强调线同谱系）。
+const BANNER_VGA_ATTR: u16 = 0x0B;
+
+/// MB2 帧缓冲横幅直绘（车道整拒域 fail-visible 唯一图形面）：几何
+/// 卫生闸（w/h/pitch/bpp sane + 预算 ≤ 32 MiB）→ 页表映射（帧分配器
+/// 缺席/映射失败即静默退位——横幅是尽力而为面，绝不 panic）→
+/// draw_text 逐行直绘（8x16 字体，左上 24px 起逐 20px 行距）。
+/// 返回是否已绘制（串口证据域对账面）。
+fn banner_draw_mb2(frames: &FrameAllocator) -> bool {
+    let f = match *MB2_FB.lock() {
+        Some(f) => f,
+        None => return false,
+    };
+    // 几何卫生闸（与 bring_up_mb2 采纳契约同谱——但 bpp 24/32 双收：
+    // 横幅域 draw_text 双 bpp 分派承载，GOP 24bpp 拒收域同样可绘）。
+    if !(320..=8192).contains(&f.w) || !(200..=8192).contains(&f.h) {
+        return false;
+    }
+    if f.bpp != 24 && f.bpp != 32 {
+        return false;
+    }
+    let pitch = u64::from(f.pitch);
+    let min_pitch = u64::from(f.w) * u64::from(f.bpp) / 8;
+    if pitch < min_pitch || pitch > (1 << 20) {
+        return false;
+    }
+    let budget = pitch * u64::from(f.h);
+    if budget == 0 || budget > MB2_FB_MAX_BYTES || f.addr == 0 {
+        return false;
+    }
+    let bytes = budget.next_multiple_of(4096);
+    if map_lfb(frames, f.addr, bytes).is_err() {
+        return false;
+    }
+    let fb = Framebuffer {
+        base: f.addr,
+        w: f.w,
+        h: f.h,
+        stride: f.pitch,
+        bpp: u32::from(f.bpp),
+    };
+    for (i, line) in BANNER_LINES.iter().enumerate() {
+        draw_text(&fb, 24, 24 + i as i64 * 20, line);
+    }
+    true
+}
+
+/// VGA 文本横幅直写（BIOS 文本态域）：0..4 行左上角固定位直写
+///（滚动语义零接触——诊断横幅不进日志流）。
+fn banner_draw_vga() {
+    for (r, line) in BANNER_LINES.iter().enumerate() {
+        for (c, &b) in line.iter().enumerate() {
+            if c >= ostd::hw::vga_text::COLS {
+                break;
+            }
+            let cell = (u16::from(b)) | (BANNER_VGA_ATTR << 8);
+            ostd::hw::vga_text::write_cell(r * ostd::hw::vga_text::COLS + c, cell);
+        }
+    }
+}
+
+/// 显示 bring-up 失败横幅（M71 fail-visible 三车道总入口）：串口证据
+/// 行 + MB2 fb 直绘 + VGA 文本直写。车道整拒时由 kmain 双入口
+///（fastboot / census t66）调用——「黑屏可判读」承托面。
+pub fn display_fail_banner(phase: &str) {
+    // 串口证据行（实机无串口窗时由双屏面承载——本行是 CI/取证域）。
+    {
+        let mut buf = [0u8; 96];
+        let mut n = put(&mut buf, 0, b"LUMINA-FB-BANNER phase=");
+        n = put(&mut buf, n, phase.as_bytes());
+        n = put(&mut buf, n, b" mb2fb=");
+        n = put(&mut buf, n, b"see-below");
+        crate::console::serial_log_bytes(&buf[..n]);
+    }
+    // MB2 fb 直绘尽力而为（UEFI 图形态唯一可见面）；VGA 文本域
+    //（BIOS 文本态 + gfx 态无害——0xB8000 写恒合法无内存风险）。
+    let drawn = match crate::vmm::global_frames() {
+        Some(frames) => banner_draw_mb2(frames),
+        None => false,
+    };
+    banner_draw_vga();
+    let _ = drawn;
+}
+
+/// panic 横幅（M71 panic 可见性承托）：fb 车道已采纳域（FB_BASE≠0）
+/// panic 消息直绘帧缓冲首两行——UEFI 图形态 panic 黑屏域判读面
+///（BIOS 域 VGA 文本面由 panic 处理器既有谱承载）。尽力而为：无 fb
+/// /越界零绘不 panic。
+pub fn panic_banner(msg: &str) {
+    if FB_BASE.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    if let Some(fb) = fb_handle() {
+        let line0: &str = "LUMINA KERNEL-PANIC (see COM1):";
+        let _ = draw_text(&fb, 16, 16, line0.as_bytes());
+        let _ = draw_text(&fb, 16, 36, msg.as_bytes());
+    }
 }
 
 // ---- M23-S2 文本渲染服务：8x16 位图字体 + SYS_FB_TEXT 主体 ----

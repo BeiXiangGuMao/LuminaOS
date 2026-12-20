@@ -584,6 +584,9 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
                     log,
                     "LUMINA-FASTBOOT-FB bringup=FAIL (无 stdvga/vmware-svga 环境——桌面常驻域仍入场，文本控制台驻留 fail-visible)"
                 );
+                // M71 fail-visible 横幅（UEFI 图形态域黑屏判读面）：
+                // MB2 fb 直绘 + VGA 文本双车道。
+                crate::fb::display_fail_banner("fastboot");
             }
         }
         let _ = writeln!(
@@ -3633,6 +3636,9 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
         }
         None => {
             let _ = writeln!(log, "fb: bring-up fail（无 stdvga/vmware-svga?）");
+            // M71 fail-visible 横幅（census 域同款——三车道整拒时屏上
+            // 判读锚点，黑屏→可判读翻案）。
+            crate::fb::display_fail_banner("census-t66");
             false
         }
     };
@@ -15535,6 +15541,36 @@ fn panic(info: &PanicInfo) -> ! {
     let mut vga = console::VgaConsole::new();
     let _ = writeln!(serial, "\nKERNEL-PANIC: {info}");
     let _ = writeln!(vga, "\nKERNEL-PANIC: {info}");
+    // M71 panic 可见性承托：fb 车道已采纳域（UEFI 图形态）panic 消息
+    // 直绘帧缓冲首两行——图形态 VGA 文本不可见 = 黑屏无判读面病灶。
+    // 禁分配纪律保持：栈缓冲 fmt 承载（200 字节——行:列与消息主体）。
+    {
+        // 禁分配纪律：栈缓冲 + 手写 fmt::Write（&mut [u8] 无稳定实现域）。
+        struct PanicBuf<'a> {
+            buf: &'a mut [u8],
+            pos: usize,
+        }
+        impl core::fmt::Write for PanicBuf<'_> {
+            fn write_str(&mut self, s: &str) -> core::fmt::Result {
+                let b = s.as_bytes();
+                let n = b.len().min(self.buf.len() - self.pos);
+                self.buf[self.pos..self.pos + n].copy_from_slice(&b[..n]);
+                self.pos += n;
+                Ok(())
+            }
+        }
+        let mut msg = [0u8; 200];
+        let pos = {
+            let mut pb = PanicBuf {
+                buf: &mut msg,
+                pos: 0,
+            };
+            let _ = core::write!(pb, "{info}");
+            pb.pos
+        };
+        let end = msg[..pos].iter().position(|&b| b == b'\n').unwrap_or(pos);
+        crate::fb::panic_banner(core::str::from_utf8(&msg[..end]).unwrap_or("panic"));
+    }
     let _ = writeln!(serial, "LUMINA-PANIC-EXIT");
     kernel_exit(EXIT_FAILURE);
 }
