@@ -279,6 +279,19 @@ for si in (0, 1):
         break
 print(f"[shot] dock glyph icon ink: {'OK' if icon_seen else 'FAIL'}")
 ok &= icon_seen
+# M73 投影景深：卡底投影带（card_cy+ch+3 居中列 = bg 上叠 α110 暗影）。
+SHADOW = 0x00030510
+sh_want = blend(bg_row(card_cy + card_ch + 3, h), SHADOW, 110)
+sh_got = get(card_x + card_w // 2, card_cy + card_ch + 3)
+sh_ok = near(sh_got, sh_want, tol=0x18)
+print(f"[shot] card shadow base = {sh_got:#08x} want≈{sh_want:#08x}: {'OK' if sh_ok else 'FAIL'}")
+ok &= sh_ok
+# M73 Dock 活性点暗态基线（boot 期零开窗——点位 = Dock 玻璃底）。
+dot_got = get(dock_x + 24 + 24, dock_y + 65)
+dot_ok = near(dot_got, dock_base(dock_y + 65, h), tol=0x12)
+print(f"[shot] dock active-dot idle = {dot_got:#08x} want≈{dock_base(dock_y + 65, h):#08x}: {'OK' if dot_ok else 'FAIL'}")
+ok &= dot_ok
+
 # 非黑占比
 nb = sum(1 for i in range(0, min(len(px), w * h * 3), 3) if px[i] | px[i + 1] | px[i + 2])
 tot = min(len(px), w * h * 3) // 3

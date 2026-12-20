@@ -79,27 +79,27 @@ pub const ICONS: &[IconDef] = &[
             },
         ],
     },
-    // terminal：外框 + 提示符「>_」
+    // terminal：提示符「>_」（M73 美化——去外框统一线宽，语义直读）
     IconDef {
         name: "terminal",
         prims: &[
-            Prim::Rect {
-                x: 3.0,
-                y: 4.0,
-                w: 18.0,
-                h: 16.0,
-            },
             Prim::Line {
-                x1: 7.0,
-                y1: 9.0,
+                x1: 6.0,
+                y1: 6.0,
                 x2: 11.0,
-                y2: 13.0,
+                y2: 12.0,
             },
             Prim::Line {
                 x1: 11.0,
-                y1: 13.0,
-                x2: 16.0,
-                y2: 13.0,
+                y1: 12.0,
+                x2: 6.0,
+                y2: 18.0,
+            },
+            Prim::Line {
+                x1: 13.0,
+                y1: 18.0,
+                x2: 19.0,
+                y2: 18.0,
             },
         ],
     },
@@ -345,17 +345,17 @@ mod tests {
     }
 
     #[test]
-    fn terminal_rect_outline_center_hollow() {
+    fn terminal_prompt_chevron_underscore() {
         let icon = find("terminal").unwrap();
         let (mut buf, stride) = canvas(24);
         render(icon, 24, INK, &mut buf, stride).unwrap();
-        // 框角亮：左上 (3,4) 与右下 (21,20)
-        assert_eq!(buf[4 * 24 + 3], INK);
-        assert_eq!(buf[20 * 24 + 21], INK);
-        // 框内中心空心（提示符线不经过）
-        assert_eq!(buf[12 * 24 + 12], 0);
-        // 提示符下划线亮
-        assert_eq!(buf[13 * 24 + 14], INK);
+        // 提示符「>_」：V 型双臂端点 + 底划线端点全亮（Bresenham 含两端）
+        for (x, y) in [(6, 6), (11, 12), (6, 18), (13, 18), (19, 18)] {
+            assert_eq!(buf[y * 24 + x], INK, "({x},{y}) 应亮");
+        }
+        // V 型内域与右上方空心（外框退役——「>_」语义纯形）
+        assert_eq!(buf[12 * 24 + 7], 0, "V 型内域空心");
+        assert_eq!(buf[10 * 24 + 16], 0, "右上方空心");
     }
 
     #[test]

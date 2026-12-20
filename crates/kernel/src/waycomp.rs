@@ -769,17 +769,24 @@ pub fn input_pointer_motion(x: i32, y: i32) -> bool {
 /// 指针移动生产核（M42-AUXR3 笔㉚抽取面——[`input_pointer_motion`] 与
 /// ring3 授权车道 [`sys_ptr_inject`] 同心出口）：MPMC 直推受理
 /// + 光标状态随批 + 唤醒链锁外域。
+///
+/// **M73 光标态无条件化（实机「鼠标只能动一下」根修）**：光标坐标
+/// = 状态面 ≠ 事件面——队满只丢弃事件流（消费域零客户端时事件无消
+/// 费者，丢弃无语义损失），光标态寄存不受受理闸门控（否则无客户端
+/// 实机桌面 PTR_Q 16 深度灌满后光标永久冻结——M72 判官域注入量未过
+/// 阈值的盲区）。`cursor_store` 前置无条件化，桌面车道（
+/// [`cursor_sprite_service`]）与会话车道同源消费。
 fn ptr_motion_produce(x: i32, y: i32) -> bool {
     let raw = (((x as u32) as u64) << 32) | ((y as u32) as u64 & 0xFFFF_FFFF);
+    // 光标状态随批（M73 无条件化——状态面先寄存，事件流受理独立裁决）。
+    cursor_store(x, y);
     // MPMC 零锁直推（M45-MPMC46——input_key 同谱）
     let accepted = {
         WLCOMP_MPS.fetch_add(1, Ordering::AcqRel);
         PTR_Q.send(raw & !(1u64 << 63)).is_ok() // bit63 = 0（移动域）
     };
     if accepted {
-        // 光标状态随批（M42-DMG28 笔㉘——生产域屏幕坐标寄存，消费域
-        // 消费联动直标——cursor 与受理事件同源推进）。
-        cursor_store(x, y);
+        // 唤醒链（会话消费域定向显形——受理域独立于光标态）。
         task::wake_tasks(|w| matches!(w, task::WaitWhat::CompIn { .. }));
         true
     } else {
@@ -972,11 +979,11 @@ pub fn input_pointer_motion_isr(x: i32, y: i32) -> bool {
     let (cpu, prev) = isr_arm_enter();
     let ok = if input_guard() {
         let raw = (((x as u32) as u64) << 32) | ((y as u32) as u64 & 0xFFFF_FFFF);
+        // M73 光标态无条件化（实机「只能动一下」根修——状态面先寄存，
+        // 事件受理独立裁决；原子存零锁 ISR 语境纪律，损伤直标留消费域）。
+        cursor_store(x, y);
         let accepted = isr_arm_send(|| PTR_Q.send(raw & !(1u64 << 63)).is_ok());
         if accepted {
-            // 光标状态随批（M42-DMG28 笔㉘——ISR 臂受理同谱寄存；原子
-            // 存零锁 ISR 语境纪律，损伤直标留消费域）。
-            cursor_store(x, y);
             isr_arm_wake();
         }
         accepted

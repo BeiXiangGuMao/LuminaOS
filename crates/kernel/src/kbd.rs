@@ -255,6 +255,14 @@ pub fn aux_cursor() -> (i32, i32) {
     )
 }
 
+/// aux 指针按钮位当前态读面（M73 桌面窗口交互域——bit0 左 / bit1 右
+/// / bit2 中；`aux_emit_packet` 每包寄存 = 按钮态单一事实源，桌面子
+/// 拍轮询消费沿检测）。PS/2 仅变更上报——无包域 = 态保持，读面恒
+/// 反映设备当前按钮位。
+pub fn aux_buttons() -> u8 {
+    AUX_BTN_PREV.load(core::sync::atomic::Ordering::Acquire) as u8 & 0x07
+}
+
 /// aux 光标种子放置（M72 桌面输入域）：桌面 face 入场把光标绝对坐标
 /// 种到屏幕中心（(0,0) 出厂基线 → 中心——无鼠标域光标可见性 + 首包
 /// 位移从中心起步）。仅 seed：不产生 motion 事件、不触按钮沿（纯坐

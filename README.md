@@ -159,7 +159,7 @@ TRACES 显式使能 + setmode 参考驱动化最小序列；三车道整拒域 f
 显示横幅（MB2 fb 直绘 + VGA 文本双通道——黑屏→可判读翻案）+ panic
 帧缓冲直绘。pitch/bpp/几何运行时化全链（4K 域 32 MiB 画布覆盖）。
 
-### 桌面输入车道 + 流曜 face（M72 起——实机鼠标根修 + 美术指南落地）
+### 桌面输入车道 + 流曜 face + 桌面窗口系统（M72–M73——实机鼠标根修×2 + 美术指南落地 + 窗口交互）
 
 **M72 实机鼠标死锁根修**（判因定谳）：aux 消费泵 `aux_pump` 与光标
 sprite 联动原唯一消费面 = waycomp 会话环——无 Wayland 客户端桌面
@@ -167,23 +167,42 @@ sprite 联动原唯一消费面 = waycomp 会话环——无 Wayland 客户端�
 常驻环 **10ms 输入子拍轮询**（`desktop_input_poll`：aux 泵 + 光标
 sprite 会话无关车道 `cursor_sprite_service` + Dock 悬停联动；
 `LUMINA-INPUT-DESKTOP-LANE` 证据行）+ `aux_boot_settle` 应答窗超限
-收口（实机 ACK/ID 节奏谱防御）+ 光标种子屏幕中心。**PS/2 真件 e2e
-验证**（QEMU 默认 PS/2 鼠标 QMP rel 注入 → IRQ12 → 光标精确落位像素
-对账）。
+收口（实机 ACK/ID 节奏谱防御）+ 光标种子屏幕中心。
 
-**流曜 Fluid Glass 桌面**（LUM-ART-003 落地首割）：四停渐变壁纸（深夜
-幕→曜紫→靛蓝→深海）+ 三条极光带 + Panel 48px（品牌/工作区 2×3 点阵/
-状态/时钟）+ Dock 72px 悬浮圆角玻璃舱（r-2xl + glyph 48 档图标四枚 +
-悬停 1.05× 提亮）+ Hero 玻璃卡（wordmark + 渐变下划线 + 系统信息三
-行）+ 工作区活动点 BEAT 呼吸。暗色白纱玻璃三档（Panel 13% / Dock
-15% / 卡 19%——指南表 2-3）+ 高光描边；绘制原语四件随批
-（stage_px_blend / stage_round_span / stage_fill_round_blend /
-stage_round_stroke）。桌面 face（M70 美化改版 → M72 流曜重塑）入场即
-真画面，BEAT 行 `ticks` 每拍递增 = GUI 活体自证。五域像素级验证：
-`-vga vmware` 流曜桌面全采样精确（白纱玻璃镜像公式 + 中心光标 +
-Dock 图标墨迹）+ OVMF UEFI 回退谱 + 横幅车道（-vga none 整拒域）+
-温复位二次引导 + **PS/2 鼠标 e2e**（rel 注入光标精确落位），全部
-PASS（证据日志随 m72fix 交付）。
+**M73 实机「鼠标只能动一下」根修**（判因定谳）：`ptr_motion_produce`/
+`input_pointer_motion_isr` 中光标态寄存 `cursor_store` 受 `PTR_Q`（深
+16）受理闸门控——实机无客户端桌面队列永无人排空，16 个鼠标包后光标
+态**永久冻结**（M72 判官域注入量未过阈值的盲区）。修法 = **光标态
+无条件化**（坐标 = 状态面 ≠ 事件面，队满只丢事件流不冻光标态）+
+**响应式早断子拍**（忙等内 `aux_pending() > 0` 即破等即刻泵——光标
+延迟 <1ms）+ 拍窗双半段 250ms（时钟/活内容 4Hz 刷新）。**长时饱和
+e2e 实测**（300 包 × 10Hz 连续 30s = 18.75× 队深——光标位流全程推进
++1558px、尾段仍 +200px、终位像素精确落位，修复前 16 包即停摆）。
+
+**M73 桌面窗口系统**（会话无关窗口车道——「功能不全」收口）：内核态
+face 域软件渲染三 app 窗——**Terminal**（klog 环尾行活体流 4Hz）/
+**Files**（/bin vfs 探针清单真实字节计数）/**System**（七行活体指标
+含 mouse 四元健康度直读）；交互全链 = Dock 槽点击开/关窗 + close 槽
+全关 + **标题栏拖拽**（40ms 节流重绘）+ 窗体 close 钮 + 点击焦点顶置
+（z 序）+ Dock 活性点指示；渲染纪律 = 窗体自底面恢复（玻璃透纯桌面
+渐变）+ z 序遮蔽闸（活内容仅顶层/无遮挡窗刷新）+ 区域恢复原语
+`desktop_bg_restore`（壁纸 + 极光带逐像素数学重放）。**PS/2 真件交互
+e2e 实测 PASS**（开窗/关闭/拖拽 +120px 落位/恢复全链像素断言）。
+
+**流曜 Fluid Glass 桌面**（LUM-ART-003 落地首割 + M73 二割）：四停渐变
+壁纸（深夜幕→曜紫→靛蓝→深海）+ 三条极光带 + Panel 48px（品牌/工作区
+2×3 点阵/状态/时钟）+ Dock 72px 悬浮圆角玻璃舱（r-2xl + glyph 48 档图
+标四枚〔terminal = `>_` 提示符纯形〕+ 悬停 1.05× 提亮 + 活性点）+
+Hero 玻璃卡（wordmark + 渐变下划线 + **投影景深双层** + **信息块整块
+居中**）+ 工作区活动点 BEAT 呼吸 + 标签/次级文本对比度提亮。暗色白纱
+玻璃三档（Panel 13% / Dock 15% / 卡 19%——指南表 2-3）+ 高光描边；绘
+制原语四件随批（stage_px_blend / stage_round_span /
+stage_fill_round_blend / stage_round_stroke）。桌面 face（M70 美化改版
+→ M72 流曜重塑 → M73 窗口化）入场即真画面，BEAT 行 `ticks` 每拍递增
+= GUI 活体自证。像素级验证域：`-vga vmware` 流曜全采样精确（含 M73
+投影带/活性点暗态升谱）+ OVMF UEFI 回退谱 + 横幅车道 + 温复位二次引
+导 + **PS/2 鼠标长时饱和/交互双 e2e**，全部 PASS（证据日志随 v0.55.0
+交付）。
 
 ISO 工具链 = xorriso 单一构建器（完整性闸 fail-visible——ISOLINUX 件闸 +
 EFI 模块闸 + mtools 闸，零静默回退）。系统 PATH 与 `LUMINA_ISO_CLOSURE`
