@@ -103,14 +103,15 @@ def cursor_now():
     return (x + 2, y + 2)
 
 
-# 桌面几何镜像（kernel fluid_dock_geometry / DeskWinState 同谱）。
+# 桌面几何镜像（kernel fluid_dock_geometry / DeskWinState 同谱——M75
+# 对齐 M74 五槽 Dock：dock_w = 48 + 96×5；Terminal 窗出厂位 (200,96)）。
 W, H = 1920, 1080
-DOCK_W = 24 * 2 + 96 * 4
+DOCK_W = 24 * 2 + 96 * 5
 DOCK_X = (W - DOCK_W) // 2
 DOCK_Y = H - 72 - 16
 SLOT0 = DOCK_X + 24                 # terminal 图标左缘
-ICON0 = (SLOT0 + 24, DOCK_Y + 36)   # 图标心位
-WIN_X, WIN_Y = 232, 104             # Terminal 窗出厂位
+ICON0 = (SLOT0 + 24, DOCK_Y + 36)   # 图标心位 (744,1028)
+WIN_X, WIN_Y = 200, 96             # Terminal 窗出厂位（M74 四窗族）
 WIN_W, WIN_H = 576, 400
 DOT = (SLOT0 + 24, DOCK_Y + 62 + 3)  # Dock 活性点采样位（点阵行 1055..1059）
 

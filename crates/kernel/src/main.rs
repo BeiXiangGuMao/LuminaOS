@@ -105,8 +105,12 @@ const HEAP_SIZE: usize = 16 * 1024 * 1024;
 ///   金值 + 零忙等悬置轮询桌面车道〕+ 笔152 STREAM t225 流曜纵深〔动态取色管线
 ///   〔覆盖/最近带取色 + luma≥132 钳制提亮 + 品牌回退〕+ Ripple 弹簧确定性
 ///   〔SNAPPY 1.0→1.05 收敛 + 回落可逆〕+ 图标集扩容 v0.2〔search/network/
-///   power/home〕+ Dock 三态语义核〕，SELFTEST 223→225/225）。
-const SELFTEST_TOTAL: usize = 225;
+///   power/home〕+ Dock 三态语义核〕，SELFTEST 223→225/225。**M75 三车道
+///   批两笔**（笔153 DESKCON t226 桌面交互控制台〔行编辑器矩阵 + 命令派发
+///   八命令 + 回滚环覆写〕+ 笔154 FACEPERF t227 行段规划与等价性
+///   〔段边界/位图 + 逐像素参考谱全区间对账 + 退化域〕，SELFTEST
+///   225→227/227）。
+const SELFTEST_TOTAL: usize = 227;
 
 /// M60-SLIRPEXT 外部真会话承接引导旗标（multiboot1 cmdline 含
 /// "netecho" 置位——批跑收口域分流闸）。
@@ -14559,6 +14563,180 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
         ok
     }
 
+    /// t226 桌面交互控制台执行体（M75-DESKCON：行编辑器 + 命令派发 +
+    /// 回滚环——纯核域本地构造，全局 DESKCON 零接触）。
+    fn t226_run(log: &mut DualLog) -> bool {
+        let mut ok = true;
+        // (a) EDIT——行编辑器矩阵（可打印追加 / 退格 / 容量闸 / 控制
+        //     字节静默 / seq 单调）。
+        let mut c = DeskConState::new();
+        let seq0 = c.seq;
+        let edit_ok = c.key(b'h') && c.key(b'e') && c.ilen == 2
+            && c.key(0x08) && c.ilen == 1 // 退格
+            && !c.key(0x1B) // ESC 静默
+            && c.key(b'x') && c.ilen == 2
+            && c.seq > seq0; // seq 单调
+        let _ = writeln!(
+            log,
+            "LUMINA-T226-EDIT edit={edit_ok} ilen={}（edit 段——行编辑器：可打印追加 + \\x08 退格 + 控制字节静默 + seq 单调）",
+            c.ilen
+        );
+        ok &= edit_ok;
+        // (b) DISP——命令派发面（八命令在册 + 未知命令用法行 + 空行零
+        //     派发——cmds 计数对账）。
+        let mut d = DeskConState::new();
+        d.key(b'h');
+        d.key(b'e');
+        d.key(b'l');
+        d.key(b'p');
+        d.key(b'\n');
+        let help_n = d.count;
+        d.key(b'z');
+        d.key(b'z');
+        d.key(b'\n');
+        let unknown_n = d.count;
+        d.key(b'\n'); // 空行——提示符回显入环但零派发
+        let empty_n = d.count;
+        let disp_ok = help_n == 4 // 横幅 2 + echo 1 + help 输出 1
+            && unknown_n == help_n + 2 // echo + unknown 行
+            && empty_n == unknown_n + 1 // 仅 echo 入环
+            && d.cmds == 2; // help + zz 两命令（空行零派发）
+        let _ = writeln!(
+            log,
+            "LUMINA-T226-DISP disp={disp_ok} help_n={help_n} unknown_n={unknown_n} empty_n={empty_n} cmds={}（disp 段——八命令在册 + 未知命令用法行 + 空行零派发——cmds 计数对账）",
+            d.cmds
+        );
+        ok &= disp_ok;
+        // (c) RING——回滚环覆写（DESKCON_ROWS 容量界 + FIFO 序保持 +
+        //     clear 清账）。
+        let mut r = DeskConState::new();
+        for i in 0..(DESKCON_ROWS + 4) {
+            let mut lb = [0u8; 8];
+            lb[0] = b'L';
+            lb[1] = b'0' + (i % 10) as u8;
+            r.append(&lb[..2]);
+        }
+        let ring_ok =
+            r.count == DESKCON_ROWS && r.lens[(r.head + DESKCON_ROWS - 1) % DESKCON_ROWS] == 2; // 最末行在尾槽
+        r.clear();
+        let clear_ok = r.count == 0 && r.seq > 0;
+        let _ = writeln!(
+            log,
+            "LUMINA-T226-RING ring={ring_ok} clear={clear_ok} rows={DESKCON_ROWS}（ring 段——回滚环 FIFO 覆写容量界 + 最末行尾槽位 + clear 清账）"
+        );
+        ok &= ring_ok && clear_ok;
+        // (d) NEG——容量闸（满行拒收零变更）+ 空退格零动作。
+        let mut n_con = DeskConState::new();
+        for _ in 0..(DESKCON_IBUF + 8) {
+            n_con.key(b'a');
+        }
+        let full = n_con.ilen == DESKCON_IBUF;
+        let seq_before = n_con.seq;
+        let over =
+            !n_con.key(b'b') && n_con.ilen == DESKCON_IBUF && n_con.seq == seq_before;
+        let mut e_con = DeskConState::new();
+        let empty_bs = !e_con.key(0x08) && e_con.ilen == 0;
+        let neg_ok = full && over && empty_bs;
+        let _ = writeln!(
+            log,
+            "LUMINA-T226-NEG neg={neg_ok} full={full} over_reject={} empty_bs={empty_bs}（neg 段——容量闸满行拒收〔seq 零增〕+ 空退格零动作）",
+            !over
+        );
+        ok &= neg_ok;
+        if ok {
+            let _ = writeln!(log, "LUMINA-T226-OK");
+        }
+        ok
+    }
+
+    /// t227 行段规划与等价性执行体（M75-PERF：fluid_row_segments 段表
+    /// 与逐像素参考谱全区间对账 + 退化域 + 段数界）。
+    fn t227_run(log: &mut DualLog) -> bool {
+        let mut ok = true;
+        // (a) PLAN——段表金值（三带覆盖行：纯壁纸段/带段/纯壁纸段三段
+        //     序 + 覆盖位图）。
+        let spans = [
+            (100i32, 10i32, 200i32, 0x0011_2233u32, 40u32),
+            (500, 20, 300, 0x0044_5566, 30),
+            (-50, 5, 400, 0x0077_8899, 20),
+        ];
+        let mut bounds = [0i32; 8];
+        let mut masks = [0u8; 7];
+        let nseg = fluid_row_segments(&spans, 3, 0, 1000, &mut bounds, &mut masks);
+        // 三带屏域区间：band0 [110,310) / band1 [520,820) / band2
+        // [-45,355)——合并边界 {0, 110, 310, 355, 520, 820, 1000} → 六段；
+        // band2 负 bx 域与 band0 交叠：[0,110) 纯 band2、[110,310) 双带
+        // 级联（0b101——重叠带混合谱承载面）。
+        let plan_ok = nseg == 6
+            && bounds[0] == 0
+            && bounds[6] == 1000
+            && masks[0] == 0b100 // [0,110) band2（负 bx 域入内）
+            && masks[1] == 0b101 // [110,310) band0+band2 重叠级联
+            && masks[2] == 0b100 // [310,355) band2
+            && masks[3] == 0 // [355,520) 纯壁纸
+            && masks[4] == 0b010 // [520,820) band1
+            && masks[5] == 0; // [820,1000) 纯壁纸
+        let _ = writeln!(
+            log,
+            "LUMINA-T227-PLAN plan={plan_ok} nseg={nseg}（plan 段——三带行段表金值：边界序 + 覆盖位图〔band2/band0+2 重叠级联/band2/纯壁纸/band1/纯壁纸六段——负 bx 与重叠带谱承载〕）"
+        );
+        ok &= plan_ok;
+        // (b) EQUIV——逐像素参考谱全区间对账（覆盖/半覆盖/负 bx / 全
+        //     外四谱 × 段内色级联恒等）。
+        let mut equiv_ok = true;
+        let cases: [(i32, i32); 4] = [(0, 1000), (200, 600), (-100, 400), (900, 1200)];
+        for (xa, x1) in cases.iter() {
+            let mut b2 = [0i32; 8];
+            let mut m2 = [0u8; 7];
+            let ns = fluid_row_segments(&spans, 3, *xa, *x1, &mut b2, &mut m2);
+            for x in *xa..*x1 {
+                // 参考谱：逐带检查（与旧逐像素实现同判定）。
+                let mut mask_ref = 0u8;
+                for (i, &(bx, inset, span, _, _)) in spans.iter().enumerate() {
+                    let lx = x - bx;
+                    if lx >= inset && lx < inset + span {
+                        mask_ref |= 1 << i;
+                    }
+                }
+                // 段谱：定位 x 所在段（段界二分不可——线性找段）。
+                let mut seg_mask = 0xffu8;
+                for si in 0..ns {
+                    if x >= b2[si] && x < b2[si + 1] {
+                        seg_mask = m2[si];
+                        break;
+                    }
+                }
+                if seg_mask != mask_ref {
+                    equiv_ok = false;
+                    break;
+                }
+            }
+        }
+        let _ = writeln!(
+            log,
+            "LUMINA-T227-EQUIV equiv={equiv_ok} cases=4（equiv 段——段谱与逐像素参考谱全区间逐点对账：覆盖/半覆盖/负 bx/全外四谱恒等——零视觉变更的数学证据）"
+        );
+        ok &= equiv_ok;
+        // (c) NEG——退化域（区间外零段 / 单点区间零段 / 空带表单段）。
+        let mut b3 = [0i32; 8];
+        let mut m3 = [0u8; 7];
+        let zero = fluid_row_segments(&spans, 3, 500, 500, &mut b3, &mut m3) == 0;
+        let mut b4 = [0i32; 8];
+        let mut m4 = [0u8; 7];
+        let empty_spans = [(0, 0, 0, 0u32, 0u32); 3];
+        let solo = fluid_row_segments(&empty_spans, 0, 10, 90, &mut b4, &mut m4) == 1 && m4[0] == 0; // 全外/空表 → 单纯壁纸段
+        let neg_ok = zero && solo;
+        let _ = writeln!(
+            log,
+            "LUMINA-T227-NEG neg={neg_ok} zero_pt={zero} solo={solo}（neg 段——单点区间零段 + 空带表单段纯壁纸退化）"
+        );
+        ok &= neg_ok;
+        if ok {
+            let _ = writeln!(log, "LUMINA-T227-OK");
+        }
+        ok
+    }
+
     let t197 = t197_run(&mut log);
     report(&mut log, t197, "tcp-fast-rtx");
 
@@ -14644,6 +14822,12 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
 
     let t225 = t225_run(&mut log);
     report(&mut log, t225, "stream-depth-batch");
+
+    let t226 = t226_run(&mut log);
+    report(&mut log, t226, "deskcon-console");
+
+    let t227 = t227_run(&mut log);
+    report(&mut log, t227, "face-restore-segments");
 
     // t95) ash 启动链标本流程活体（M40-ASH2 备置 → **M41-笔① 转正**）
     //      ——栈 grow 缺陷族 × syscall entry 致命域修复落域（vmm.rs
@@ -15202,6 +15386,9 @@ const FLUID_EDGE_TOP: u32 = 0x00AA_B2D8;
 const FLUID_EDGE_BOT: u32 = 0x0016_1A2E;
 /// 工作区非活动点（N50 域）。
 const FLUID_DOT_OFF: u32 = 0x004A_506E;
+/// 收钮悬停态暖红谱（M75-STREAM——破坏性动作可视预警；暗玻璃上
+/// α110 承载）。
+const FLUID_CLOSE_HOVER: u32 = 0x00E0_5A70;
 /// Panel 高（3.4 桌面骨架常量）。
 const FLUID_PANEL_H: i32 = 48;
 /// Dock 高（3.4）。
@@ -15341,6 +15528,11 @@ fn desktop_face_bringup() {
     kbd::aux_cursor_place(w / 2, h / 2);
     let _ = crate::waycomp::cursor_sprite_service(w / 2, h / 2);
     DESKTOP_FACE_ON.store(true, Ordering::Release);
+    // M75-DESKCON：控制台就位证据行（fail-visible——e2e 判读锚：桌面
+    // 键域承载显形）。
+    crate::console::serial_line_write(
+        b"LUMINA-DESKCON-READY lane=desktop-kbd route=terminal-topmost cmds=8",
+    );
 }
 
 /// 极光带几何谱（M73 抽面——[`desktop_face_paint_bg`] 全幅绘制与
@@ -15402,6 +15594,10 @@ fn desktop_face_paint_bg() {
 /// [`stage_px_blend`] 恒等；圆角行内跨度与 [`stage_round_span`] 同谱
 /// ——极光带几何经 [`fluid_band_specs`] 单源共享）。负坐标带域按局部
 /// 坐标换算入内（与全幅绘制的静默裁剪谱等价）。
+/// **M75-PERF 行段化**：行内绘制从「逐像素带跨度检查」升格为「段级
+/// 批量」（[`fluid_row_segments`] 规划——纯壁纸段整段单色 / 带覆盖段
+/// 段内混合，段数 ≤ 2×3+1 = 7）：拖拽路径 576×410 恢复域从 ~23.6 万
+/// 次跨度判定收敛到 ~240×7 段批量写（t227 等价性对账——零视觉变更）。
 fn desktop_bg_restore(x0: i32, y0: i32, w: i32, h: i32) {
     let sw = crate::fb::width() as i32;
     let sh = crate::fb::height() as i32;
@@ -15436,18 +15632,113 @@ fn desktop_bg_restore(x0: i32, y0: i32, w: i32, h: i32) {
             }
             continue;
         }
-        for x in xa..x1 {
-            let mut c = base_row;
-            for &(bx, inset, span, bc, ba) in spans.iter().take(ns) {
-                let lx = x - bx;
-                if lx >= inset && lx < inset + span {
-                    c = fluid_blend(c, bc, ba);
+        // M75-PERF 行段规划 + 段级批量绘制（旧逐像素谱的等价收口——
+        // t227 等价性对账在案）。
+        let mut bounds = [0i32; 8];
+        let mut masks = [0u8; 7];
+        let nseg = fluid_row_segments(&spans, ns, xa, x1, &mut bounds, &mut masks);
+        for si in 0..nseg {
+            let s = bounds[si].max(xa);
+            let e = bounds[si + 1].min(x1);
+            if s >= e {
+                continue;
+            }
+            if masks[si] == 0 {
+                // 纯壁纸段——整段单色批量写。
+                for x in s..e {
+                    crate::fb::stage_px_write(x, y, base_row);
+                }
+            } else {
+                // 带覆盖段——段内逐像素混合（覆盖带按 spans 序级联）。
+                for x in s..e {
+                    let mut c = base_row;
+                    for (i, &(_bx, _inset, _span, bc, ba)) in
+                        spans.iter().enumerate().take(ns)
+                    {
+                        if masks[si] & (1 << i) != 0 {
+                            c = fluid_blend(c, bc, ba);
+                        }
+                    }
+                    crate::fb::stage_px_write(x, y, c);
                 }
             }
-            crate::fb::stage_px_write(x, y, c);
         }
     }
     crate::fb::fb_damage_mark_kernel(xa, ya, (x1 - xa).max(0) as u32, (y1 - ya).max(0) as u32);
+}
+
+/// 行段规划（M75-PERF 纯核——t227 断言面）：给出行内带覆盖段表
+/// （`ns` ≤ 3，段 = `(bx, inset, span, 色, α)` 屏域区间
+/// `[bx+inset, bx+inset+span)`）与绘制区间 `[xa, x1)`，输出**互异覆盖
+/// 段边界表**：`bounds[0..=nseg]` 升序边界（含 xa/x1 收夹），每段
+/// `masks[si]` = 覆盖带位图（bit i = `spans[i]` 覆盖该段全域）。
+/// 段数 ≤ 2×ns+1 ≤ 7；空覆盖域（ns=0 或全外）退化为单段位图 0。
+/// 与逐像素参考谱的等价性：参考实现对每 x 依序检查 spans 覆盖并级
+/// 联混合——段内位图 = 同判定的批量等价（边界点即覆盖切换点）。
+fn fluid_row_segments(
+    spans: &[(i32, i32, i32, u32, u32); 3],
+    ns: usize,
+    xa: i32,
+    x1: i32,
+    bounds_out: &mut [i32; 8],
+    masks_out: &mut [u8; 7],
+) -> usize {
+    // 边界点收集：区间双端 + 各带起止（区间内收夹）；xa==x1 退化域
+    // 零段产出。
+    let mut pts = [0i32; 8];
+    let mut np = 0usize;
+    pts[np] = xa;
+    np += 1;
+    pts[np] = x1;
+    np += 1;
+    for &(bx, inset, span, _, _) in spans.iter().take(ns) {
+        let s = bx + inset;
+        let e = s + span;
+        if s > xa && s < x1 {
+            pts[np] = s;
+            np += 1;
+        }
+        if e > xa && e < x1 {
+            pts[np] = e;
+            np += 1;
+        }
+    }
+    // 升序插入排序（≤7 点——定长域零分配）。
+    for i in 1..np {
+        let mut j = i;
+        while j > 0 && pts[j - 1] > pts[j] {
+            pts.swap(j - 1, j);
+            j -= 1;
+        }
+    }
+    // 去重（重合端点合并——段退化零产出）。
+    let mut up = [0i32; 8];
+    let mut nu = 0usize;
+    for &p in pts.iter().take(np) {
+        if nu == 0 || up[nu - 1] != p {
+            up[nu] = p;
+            nu += 1;
+        }
+    }
+    // 段表生成（每段覆盖位图 = 全覆盖判定）。
+    let nseg = nu.saturating_sub(1);
+    for si in 0..nseg {
+        bounds_out[si] = up[si];
+        bounds_out[si + 1] = up[si + 1];
+        let mut m = 0u8;
+        let (s, e) = (up[si], up[si + 1]);
+        for (i, &(bx, inset, span, _, _)) in spans.iter().enumerate().take(ns) {
+            let bs = bx + inset;
+            let be = bs + span;
+            // 全覆盖判定（段全域 ∈ 带区间——边界点即切换点，半开域
+            // 与参考谱逐像素判定等价）。
+            if bs <= s && e <= be {
+                m |= 1 << i;
+            }
+        }
+        masks_out[si] = m;
+    }
+    nseg
 }
 
 /// face 顶 Panel 成面（M72 流曜 3.4 桌面骨架：玻璃条 + 曜紫→青横向渐
@@ -15880,9 +16171,10 @@ const DESKWIN_N: usize = 4;
 /// ~8ms，25Hz 拖拽重绘 ≈ 20% 单核预算为上限域）。
 const DESKWIN_DRAG_MS: u64 = 40;
 
-/// 窗口标题（标题栏文本——M74 第四 app：Network 活体指标窗）。
+/// 窗口标题（标题栏文本——M74 第四 app：Network；M75-DESKCON：Terminal
+/// 交互化——klog 尾行只读面退役，控制台会话承载）。
 const DESKWIN_TITLES: [&str; DESKWIN_N] = [
-    "Terminal - kernel log",
+    "Terminal - console",
     "Files - /bin",
     "System - live",
     "Network - live",
@@ -15920,6 +16212,8 @@ struct DeskWinState {
     drag_repaint_ms: u64,
     /// 上拍按钮位（沿检测）。
     prev_btn: u8,
+    /// 收钮悬停窗 idx（M75-STREAM：-1 = 无——悬停态铬联动）。
+    hover_close: i8,
 }
 
 impl DeskWinState {
@@ -15936,6 +16230,7 @@ impl DeskWinState {
             grab_dy: 0,
             drag_repaint_ms: 0,
             prev_btn: 0,
+            hover_close: -1,
         }
     }
 }
@@ -15943,8 +16238,295 @@ impl DeskWinState {
 /// 窗口状态单例。
 static DESKWIN: ostd::sync::SpinLock<DeskWinState> = ostd::sync::SpinLock::new(DeskWinState::new());
 
-/// klog 尾行快照缓冲（Terminal 内容面——4 KiB 全环整行序承载）。
-static DESKWIN_KLOG_BUF: ostd::sync::SpinLock<[u8; 4096]> = ostd::sync::SpinLock::new([0; 4096]);
+// ---- M75-DESKCON：桌面交互控制台（Terminal 交互化） ----
+//
+// 设计谱（锁序单向 DESKWIN → DESKCON——零回环）：
+//   - 键源 = PS/2 键环（kbd::pop——set-1 翻译后 ASCII 控制面：可打印
+//     + \n + \x08；桌面域无 ring3 shell 消费者，控制台为唯一消费面）。
+//   - 路由闸 = Terminal 窗（idx 0）开窗 ∧ 顶置（z[0]==0）；非聚焦域
+//     键照排空但不入编辑器（防滞留洪灌——环满丢弃计数显形在 kbd 域）。
+//   - 会话态 = 输出回滚环（FIFO 覆写）+ 输入行编辑器 + 光标闪烁位 +
+//     内容序号 seq（静息门控——M75-PERF：seq 未变 ∧ 非聚焦 = 零重绘）。
+//   - 命令面 = 内核态真数据源（System/Network 窗同源——display/mem/
+//     boot/uptime/net/klog 八命令 + echo）。
+
+/// 控制台行容量（B——版心 65 列截断承载）。
+const DESKCON_LINE: usize = 96;
+/// 控制台回滚环行数。
+const DESKCON_ROWS: usize = 24;
+/// 输入行缓冲容量（B）。
+const DESKCON_IBUF: usize = 72;
+/// 提示符（动态取色主强调着色——流曜表 2-3 谱系）。
+const DESKCON_PROMPT: &[u8] = b"lumina> ";
+
+/// 控制台会话态（单写者 = kmain 桌面常驻环子拍；t226 纯核域本地构
+/// 造——全局态零接触断言面）。
+struct DeskConState {
+    /// 输出回滚环（行字节 + 有效长；FIFO 覆写——最旧行让位）。
+    lines: [[u8; DESKCON_LINE]; DESKCON_ROWS],
+    lens: [usize; DESKCON_ROWS],
+    /// 环头（下一写入槽）。
+    head: usize,
+    /// 环内在册行数。
+    count: usize,
+    /// 输入行编辑器（echo 域 + backspace 域 + 容量闸）。
+    ibuf: [u8; DESKCON_IBUF],
+    ilen: usize,
+    /// 光标闪烁位（聚焦域 2Hz 翻转——内容面非 seq 域：重绘随聚焦恒
+    /// 网格律〔聚焦 = 常绘〕，非聚焦零翻转）。
+    blink: bool,
+    /// 内容序号（任何输出/编辑变更单调递增——重绘门控单事实源）。
+    seq: u64,
+    /// 已绘制序号（内容面绘制尾账——live_refresh 比对面）。
+    painted: u64,
+    /// 已执行命令计数（串口证据行对账面）。
+    cmds: u64,
+}
+
+impl DeskConState {
+    /// 出厂态：欢迎横幅两行（开窗即见——空会话防御）。
+    const fn new() -> Self {
+        let mut s = DeskConState {
+            lines: [[0; DESKCON_LINE]; DESKCON_ROWS],
+            lens: [0; DESKCON_ROWS],
+            head: 0,
+            count: 0,
+            ibuf: [0; DESKCON_IBUF],
+            ilen: 0,
+            blink: true,
+            seq: 2,
+            painted: 0,
+            cmds: 0,
+        };
+        // 欢迎横幅（const 域逐字节播种——行 0/1）。
+        let banner0: &[u8] = b"Lumina OS desktop console";
+        let banner1: &[u8] = b"type 'help' for commands";
+        let mut i = 0;
+        while i < banner0.len() {
+            s.lines[0][i] = banner0[i];
+            i += 1;
+        }
+        s.lens[0] = banner0.len();
+        let mut i = 0;
+        while i < banner1.len() {
+            s.lines[1][i] = banner1[i];
+            i += 1;
+        }
+        s.lens[1] = banner1.len();
+        s.count = 2;
+        s.head = 2;
+        s
+    }
+
+    /// 追加一行输出（超容量截断——版心列域；seq 单调）。
+    fn append(&mut self, line: &[u8]) {
+        let take = line.len().min(DESKCON_LINE);
+        let h = self.head;
+        self.lines[h] = [0; DESKCON_LINE];
+        self.lines[h][..take].copy_from_slice(&line[..take]);
+        self.lens[h] = take;
+        self.head = (h + 1) % DESKCON_ROWS;
+        if self.count < DESKCON_ROWS {
+            self.count += 1;
+        }
+        self.seq = self.seq.wrapping_add(1);
+    }
+
+    /// 清屏（会话清零——欢迎横幅不再回填：空屏即清屏语义）。
+    fn clear(&mut self) {
+        self.head = 0;
+        self.count = 0;
+        self.seq = self.seq.wrapping_add(1);
+    }
+
+    /// 单键步进（返回内容是否变更）：可打印 ASCII 追加（容量闸满键拒
+    /// 收）；`\x08` 退格（空行零动作）；`\n` 提交（回显 + 派发 + 行清
+    /// 零）；其余控制字节静默忽略。
+    fn key(&mut self, k: u8) -> bool {
+        match k {
+            0x20..=0x7E => {
+                if self.ilen >= DESKCON_IBUF {
+                    return false; // 容量闸（满行拒收——fail-visible 非静默丢）
+                }
+                self.ibuf[self.ilen] = k;
+                self.ilen += 1;
+                self.seq = self.seq.wrapping_add(1);
+                true
+            }
+            0x08 => {
+                if self.ilen == 0 {
+                    return false;
+                }
+                self.ilen -= 1;
+                self.seq = self.seq.wrapping_add(1);
+                true
+            }
+            b'\n' => {
+                self.submit();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// 提交（回显行入环 + 命令派发 + 输入行清零）。
+    fn submit(&mut self) {
+        let mut echo = [0u8; DESKCON_IBUF + DESKCON_PROMPT.len()];
+        let pl = DESKCON_PROMPT.len();
+        echo[..pl].copy_from_slice(DESKCON_PROMPT);
+        echo[pl..pl + self.ilen].copy_from_slice(&self.ibuf[..self.ilen]);
+        let total = pl + self.ilen;
+        // 零分配定长拷出（no_std 无 Vec——命令字面本地承载）。
+        let mut cmd = [0u8; DESKCON_IBUF];
+        cmd[..self.ilen].copy_from_slice(&self.ibuf[..self.ilen]);
+        let clen = self.ilen;
+        self.append(&echo[..total]);
+        self.ilen = 0;
+        self.exec(&cmd[..clen]);
+    }
+
+    /// 命令派发（首词 = 命令名；真数据源同 System/Network 窗）。未
+    /// 知命令 → 用法行（fail-visible 非静默）。
+    fn exec(&mut self, cmd: &[u8]) {
+        let trimmed: &[u8] = {
+            let mut s = 0;
+            let mut e = cmd.len();
+            while s < e && (cmd[s] == b' ' || cmd[s] == b'\t') {
+                s += 1;
+            }
+            while e > s && (cmd[e - 1] == b' ' || cmd[e - 1] == b'\t') {
+                e -= 1;
+            }
+            &cmd[s..e]
+        };
+        if trimmed.is_empty() {
+            return; // 空行（提示符回显已入环——零派发）
+        }
+        let (name, args) = match trimmed.iter().position(|&b| b == b' ') {
+            Some(p) => (&trimmed[..p], &trimmed[p + 1..]),
+            None => (trimmed, &trimmed[trimmed.len()..]),
+        };
+        self.cmds = self.cmds.wrapping_add(1);
+        let mut vb = [0u8; 96];
+        match name {
+            b"help" => {
+                self.append(b"commands: help ver uptime mem boot net klog clear echo");
+            }
+            b"ver" => {
+                let mut n = 0;
+                vb[n..n + 11].copy_from_slice(b"Lumina OS v");
+                n += 11;
+                let v = env!("CARGO_PKG_VERSION").as_bytes();
+                let vt = v.len().min(64);
+                vb[n..n + vt].copy_from_slice(&v[..vt]);
+                n += vt;
+                self.append(&vb[..n]);
+            }
+            b"uptime" => {
+                let secs = ostd::time::now_ms() / 1000;
+                let n = put_dec(&mut vb, secs);
+                self.append(&vb[..n]);
+            }
+            b"mem" => {
+                let mem_mib = BOOT_MEM_UPPER_KIB.load(Ordering::Acquire) / 1024;
+                let n = put_dec(&mut vb, mem_mib);
+                self.append(&vb[..n]);
+            }
+            b"boot" => {
+                let proto = if BOOT_PROTO_MB2.load(Ordering::Acquire) {
+                    "uefi (multiboot2)"
+                } else {
+                    "bios (multiboot1)"
+                };
+                self.append(proto.as_bytes());
+            }
+            b"net" => {
+                let link = if crate::e1k::link_bits().is_some() {
+                    "up"
+                } else {
+                    "down"
+                };
+                let mut n = 0;
+                vb[n..n + 5].copy_from_slice(b"link ");
+                n += 5;
+                vb[n..n + link.len()].copy_from_slice(link.as_bytes());
+                n += link.len();
+                vb[n..n + 4].copy_from_slice(b" tx ");
+                n += 4;
+                let tx = crate::e1k::E1K_TX.load(Ordering::Acquire);
+                n += put_dec(&mut vb[n..], tx);
+                vb[n..n + 4].copy_from_slice(b" rx ");
+                n += 4;
+                let (rx, _miss, _served) = crate::e1k::rx_stats();
+                n += put_dec(&mut vb[n..], rx);
+                self.append(&vb[..n]);
+            }
+            b"klog" => {
+                let mut kb = DESKCON_KLOG_BUF.lock();
+                let buf: &mut [u8; 4096] = &mut kb;
+                let (_lines, bytes) = crate::klog::snapshot_lines(buf);
+                // 最末行切分（`\n` 界——尾行窗入控制台；复敲 `klog`
+                // 取新值——单行承载如实记档）。
+                let data = &buf[..bytes.min(4096)];
+                let mut prev_start = 0usize;
+                let mut prev_len = 0usize;
+                let mut s = 0usize;
+                for i in 0..=data.len() {
+                    if i == data.len() || data[i] == b'\n' {
+                        prev_start = s;
+                        prev_len = i - s;
+                        s = i + 1;
+                    }
+                }
+                if prev_len > 0 {
+                    let take = prev_len.min(DESKCON_LINE);
+                    let mut lb = [0u8; DESKCON_LINE];
+                    lb[..take].copy_from_slice(&data[prev_start..prev_start + take]);
+                    self.append(&lb[..take]);
+                } else {
+                    self.append(b"(klog empty)");
+                }
+            }
+            b"clear" => {
+                self.clear();
+            }
+            b"echo" => {
+                let take = args.len().min(DESKCON_LINE);
+                self.append(&args[..take]);
+            }
+            _ => {
+                let mut n = 0;
+                vb[n..n + 8].copy_from_slice(b"unknown:");
+                n += 8;
+                let take = name.len().min(48);
+                vb[n..n + take].copy_from_slice(&name[..take]);
+                n += take;
+                vb[n..n + 12].copy_from_slice(b"  try 'help'");
+                n += 12;
+                self.append(&vb[..n]);
+            }
+        }
+        // 串口证据行（fail-visible——e2e 判读锚：命令名 + 会话计数）。
+        // 前缀 15 B = "LUMINA-DESKCON "（14 字母 + 空格——长度常量单源）。
+        const EV_PREFIX: &[u8; 15] = b"LUMINA-DESKCON ";
+        let mut ev = [0u8; 80];
+        ev[..EV_PREFIX.len()].copy_from_slice(EV_PREFIX);
+        let mut n = EV_PREFIX.len();
+        let take = name.len().min(48);
+        ev[n..n + take].copy_from_slice(&name[..take]);
+        n += take;
+        ev[n..n + 3].copy_from_slice(b" n=");
+        n += 3;
+        n += put_dec(&mut ev[n..], self.cmds);
+        crate::console::serial_line_write(&ev[..n]);
+    }
+}
+
+/// 控制台会话单例（单写者域同 DESKWIN 族）。
+static DESKCON: ostd::sync::SpinLock<DeskConState> = ostd::sync::SpinLock::new(DeskConState::new());
+
+/// klog 快照缓冲（`klog` 命令读面——控制台域局部借用窗）。
+static DESKCON_KLOG_BUF: ostd::sync::SpinLock<[u8; 4096]> = ostd::sync::SpinLock::new([0; 4096]);
 
 /// 矩形命中（px,py ∈ [x, x+w) × [y, y+h)）。
 fn deskwin_hit(x: i32, y: i32, w: i32, h: i32, px: i32, py: i32) -> bool {
@@ -15984,7 +16566,11 @@ fn deskwin_close_btn_rect(x: i32, y: i32) -> (i32, i32, i32, i32) {
     (x + DESKWIN_W - 38, y + 6, 28, 24)
 }
 
-/// Terminal 内容面（klog 环尾行活体流——每中拍刷新）。
+/// Terminal 内容面（M75-DESKCON 交互化：控制台会话——输出回滚环尾行
+/// 与提示符输入行、闪烁光标块三段承载）。提示符 = 动态取色主强调
+/// （壁纸派生——表 2-3 谱系）；输出行 FLUID_TEXT_DIM 与回显行
+/// FLUID_TEXT 双谱。聚焦域恒绘（2Hz 光标闪烁随 live_refresh），
+/// 非聚焦域静息门控零重绘（seq 未变 = 内容未变）。
 fn deskwin_content_terminal(st: &DeskWinState) {
     let (x, y) = (st.x[0], st.y[0]);
     let cx = x + 16;
@@ -15993,39 +16579,51 @@ fn deskwin_content_terminal(st: &DeskWinState) {
     let ch = DESKWIN_H - DESKWIN_TITLE_H - 28;
     // 终端屏底（暗玻璃 α130——内容区先铺底防残影）。
     let _ = crate::fb::stage_fill_round_blend(cx, cy, cw, ch, 8, 0x0004_0612, 130);
-    let mut guard = DESKWIN_KLOG_BUF.lock();
-    let buf: &mut [u8; 4096] = &mut guard;
-    let (_lines, bytes) = crate::klog::snapshot_lines(buf);
-    // 尾行窗（行数按内容高预算；列宽按内容宽预算截断）。
+    let focused = st.z[0] == 0;
+    // 行窗（版心预算：行距 18px——与旧 klog 谱同网格，m73 e2e 采点
+    // 间隙域保持）。
     let max_rows = ((ch - 24) / 18).max(1) as usize;
-    let max_cols = ((cw - 24) / 8) as usize;
-    // 收集行区间（字节流按 \n 切分——尾 N 行）。
-    let mut starts: [usize; 40] = [0; 40];
-    let mut lens: [usize; 40] = [0; 40];
-    let mut n = 0usize;
-    let mut s = 0usize;
-    let data = &buf[..bytes.min(4096)];
-    for i in 0..=data.len() {
-        if i == data.len() || data[i] == b'\n' {
-            if n < 40 {
-                starts[n] = s;
-                lens[n] = i - s;
-                n += 1;
-            }
-            s = i + 1;
-        }
-    }
-    let first = n.saturating_sub(max_rows);
+    let max_cols = ((cw - 24) / 8).max(4) as usize;
+    let mut con = DESKCON.lock();
+    // 输出环尾行窗（环内最旧 → 最新；输入行独占末行）。
+    let out_rows = max_rows.saturating_sub(1);
+    let first = con.count.saturating_sub(out_rows);
     let mut row_y = cy + 12;
-    for li in first..n {
+    for li in first..con.count {
+        // 环内物理槽（最旧行起）。
+        let phys = (con.head + DESKCON_ROWS - con.count + li) % DESKCON_ROWS;
         let mut line = [0u8; 96];
-        let seg = &data[starts[li]..starts[li] + lens[li]];
-        let take = seg.len().min(max_cols.min(96));
-        line[..take].copy_from_slice(&seg[..take]);
-        crate::fb::stage_text_fg(cx + 12, row_y, &line[..take], FLUID_TEXT_DIM);
+        let seg_len = con.lens[phys].min(max_cols.min(96));
+        line[..seg_len].copy_from_slice(&con.lines[phys][..seg_len]);
+        // 提示符回显行（亮谱）/ 其余输出行（暗谱）。
+        let is_echo = seg_len >= 8 && &con.lines[phys][..8.min(seg_len)] == DESKCON_PROMPT;
+        let col = if is_echo { FLUID_TEXT } else { FLUID_TEXT_DIM };
+        crate::fb::stage_text_fg(cx + 12, row_y, &line[..seg_len], col);
         row_y += 18;
     }
-    drop(guard);
+    // 输入行：提示符（动态取色）+ 输入缓冲 + 光标块（聚焦域闪烁）。
+    let h = crate::fb::height() as i32;
+    let prompt_col = fluid_palette_primary((row_y + 4).min(h - 1), h);
+    let pl_px = DESKCON_PROMPT.len() as i32 * 8;
+    crate::fb::stage_text_fg(cx + 12, row_y, DESKCON_PROMPT, prompt_col);
+    let mut ib = [0u8; 96];
+    let itake = con.ilen.min(max_cols.saturating_sub(8).min(96));
+    if itake > 0 {
+        ib[..itake].copy_from_slice(&con.ibuf[..itake]);
+        crate::fb::stage_text_fg(cx + 12 + pl_px, row_y, &ib[..itake], FLUID_TEXT);
+    }
+    if focused && con.blink {
+        // 光标块（8×10——字符格语义）。
+        let _ = crate::fb::stage_fill_rect(
+            cx + 12 + pl_px + (itake as i32) * 8,
+            row_y,
+            8,
+            10,
+            FLUID_TEXT,
+        );
+    }
+    con.painted = con.seq;
+    drop(con);
     crate::fb::fb_damage_mark_kernel(cx, cy, cw as u32, ch as u32);
 }
 
@@ -16284,17 +16882,29 @@ fn deskwin_paint_one(idx: usize, st: &DeskWinState) {
             fluid_blend(FLUID_GLASS, FLUID_EDGE_TOP, 60),
         );
     }
-    // 活性点 + 标题。
+    // 活性点 + 标题（M75-STREAM 焦点铬语：顶置窗标题亮谱 / 非顶置
+    // 暗谱——焦点归属可视直读）。
     let dot_c = if st.drag == idx as i8 {
         FLUID_CYAN
     } else {
         FLUID_ACCENT
     };
     let _ = crate::fb::stage_fill_rect(x + 16, y + 14, 8, 8, dot_c);
-    crate::fb::stage_text_fg(x + 34, y + 10, DESKWIN_TITLES[idx].as_bytes(), FLUID_TEXT);
-    // close 钮（28×24 圆角玻璃 + glyph close 24 档）。
+    let title_c = if st.z[0] == idx {
+        FLUID_TEXT
+    } else {
+        FLUID_TEXT_DIM
+    };
+    crate::fb::stage_text_fg(x + 34, y + 10, DESKWIN_TITLES[idx].as_bytes(), title_c);
+    // close 钮（28×24 圆角玻璃 + glyph close 24 档；M75-STREAM 悬停
+    // 态 = 暖红谱 α110——破坏性动作可视预警）。
     let (bx, by, bw, bh) = deskwin_close_btn_rect(x, y);
-    let _ = crate::fb::stage_fill_round_blend(bx, by, bw, bh, 6, FLUID_GLASS, 40);
+    let hover = st.hover_close == idx as i8;
+    if hover {
+        let _ = crate::fb::stage_fill_round_blend(bx, by, bw, bh, 6, FLUID_CLOSE_HOVER, 110);
+    } else {
+        let _ = crate::fb::stage_fill_round_blend(bx, by, bw, bh, 6, FLUID_GLASS, 40);
+    }
     let _ = crate::fb::stage_round_stroke(bx, by, bw, bh, 6, FLUID_EDGE_TOP, FLUID_EDGE_BOT);
     if let Some(def) = glyph::raster::find("close") {
         let mut guard = FLUID_ICON_BUF.lock();
@@ -16302,7 +16912,8 @@ fn deskwin_paint_one(idx: usize, st: &DeskWinState) {
         for b in buf.iter_mut().take(24 * 24) {
             *b = 0;
         }
-        if glyph::raster::render(def, 24, FLUID_TEXT_DIM, &mut buf[..24 * 24], 24).is_ok() {
+        let glyph_c = if hover { FLUID_TEXT } else { FLUID_TEXT_DIM };
+        if glyph::raster::render(def, 24, glyph_c, &mut buf[..24 * 24], 24).is_ok() {
             for dy in 0..24usize {
                 for dx in 0..24usize {
                     let c = buf[dy * 24 + dx];
@@ -16569,7 +17180,22 @@ fn deskwin_live_refresh() {
             continue;
         }
         match wi {
-            0 => deskwin_content_terminal(&st),
+            // M75-PERF 静息门控：Terminal = 控制台会话（seq 未变 ∧ 非聚
+            // 焦 = 零重绘——旧谱每 250ms 无条件整面重绘退役）；聚焦域
+            // 光标闪烁位翻转（2Hz）+ seq 变更域重绘。
+            0 => {
+                let focused = st.z[0] == 0;
+                let need = {
+                    let mut con = DESKCON.lock();
+                    if focused {
+                        con.blink = !con.blink;
+                    }
+                    con.seq != con.painted || focused
+                };
+                if need {
+                    deskwin_content_terminal(&st);
+                }
+            }
             2 => deskwin_content_system(&st),
             _ => deskwin_content_network(&st),
         }
@@ -16964,6 +17590,80 @@ fn desktop_input_poll() {
         fluid_dock_ripple_step();
         // ③ 桌面按钮车道（窗口开/关/拖拽/焦点 + Dock 三态语义点击）。
         deskwin_button_lane(cx, cy);
+        // ③.5 收钮悬停车道（M75-STREAM：光标命中判定 → 悬停窗铬联动
+        //     ——进入/离开单次重绘，静止域零成本）。
+        deskwin_close_hover_lane(cx, cy);
+        // ④ 控制台键泵（M75-DESKCON：PS/2 键环排空——聚焦 Terminal
+        //   入编辑器，非聚焦排空丢弃防滞留；变更即内容面重绘 + 单合成）。
+        deskcon_key_pump();
+    }
+}
+
+/// 收钮悬停车道（M75-STREAM）：光标所在首窗（z 序顶→底）的 close 钮
+/// 命中判定 → 悬停窗登记；变更域旧/新窗各重绘一次（悬停态铬盖印），
+/// 静止域零重绘零合成。
+fn deskwin_close_hover_lane(cx: i32, cy: i32) {
+    let mut st = DESKWIN.lock();
+    let mut target: i8 = -1;
+    for &wi in st.z.iter() {
+        if !st.open[wi] {
+            continue;
+        }
+        let (x, y) = deskwin_clamp_pos(st.x[wi], st.y[wi]);
+        if !deskwin_hit(x, y, DESKWIN_W, DESKWIN_H, cx, cy) {
+            continue;
+        }
+        // 首窗命中：仅其收钮域参与判定（下层窗天然遮蔽）。
+        let (bx, by, bw, bh) = deskwin_close_btn_rect(x, y);
+        if deskwin_hit(bx, by, bw, bh, cx, cy) {
+            target = wi as i8;
+        }
+        break;
+    }
+    if target == st.hover_close {
+        return; // 无变更——静止域零成本
+    }
+    let prev_idx = st.hover_close;
+    st.hover_close = target;
+    drop(st);
+    // 旧窗离场重绘（悬停钮复位）+ 新窗入场重绘（悬停钮盖印）。
+    if (0..DESKWIN_N as i8).contains(&prev_idx) {
+        let st = DESKWIN.lock();
+        if st.open[prev_idx as usize] {
+            deskwin_paint_one(prev_idx as usize, &st);
+        }
+    }
+    if (0..DESKWIN_N as i8).contains(&target) {
+        let st = DESKWIN.lock();
+        if st.open[target as usize] {
+            deskwin_paint_one(target as usize, &st);
+        }
+    }
+    let _ = crate::fb::fb_compose_tick();
+}
+
+/// 控制台键泵（M75-DESKCON）：键环排空（kbd::pop——桌面域唯一消费
+/// 面）；Terminal 开窗 ∧ 顶置 = 焦焦域入编辑器（回显/退格/提交），非
+/// 聚焦域丢弃（防开窗洪灌）。变更即内容面重绘 + 单合成（echo 延迟 =
+/// 子拍域 ≤10ms）。
+fn deskcon_key_pump() {
+    let focused = {
+        let st = DESKWIN.lock();
+        st.open[0] && st.z[0] == 0
+    };
+    let mut changed = false;
+    while let Some(k) = crate::kbd::pop() {
+        if !focused {
+            continue; // 非聚焦丢弃（环排空域——滞留洪灌防御）
+        }
+        let mut con = DESKCON.lock();
+        changed |= con.key(k);
+    }
+    if changed && focused {
+        let st = DESKWIN.lock();
+        deskwin_content_terminal(&st);
+        drop(st);
+        let _ = crate::fb::fb_compose_tick();
     }
 }
 

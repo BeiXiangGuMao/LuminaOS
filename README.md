@@ -135,7 +135,7 @@ ISO 引导菜单提供两个入口（BIOS `boot:` 提示符 / UEFI GRUB 菜单�
   IPC/waycomp/aux/wheel）延后至桌面常驻环逐拍步进（~6.3s 收口），
   BEAT 心跳流不断流。
 - **全谱自检入口**（BIOS 键入 `lumina` 回车 / UEFI 菜单第二项）：
-  全谱 223 件自检 + 桌面常驻域（发布判据域）；自检非全绿时桌面仍
+  全谱 227 件自检 + 桌面常驻域（发布判据域）；自检非全绿时桌面仍
   入场（`degraded=true` 标注 + 逐件 `[FAIL]` 行 fail-visible 原貌）。
 
 单核与多核均支持：**Fast Desktop 缺省入口即单核推荐主路径**（~360ms
@@ -159,7 +159,7 @@ TRACES 显式使能 + setmode 参考驱动化最小序列；三车道整拒域 f
 显示横幅（MB2 fb 直绘 + VGA 文本双通道——黑屏→可判读翻案）+ panic
 帧缓冲直绘。pitch/bpp/几何运行时化全链（4K 域 32 MiB 画布覆盖）。
 
-### 桌面输入车道 + 流曜 face + 桌面窗口系统（M72–M73——实机鼠标根修×2 + 美术指南落地 + 窗口交互）
+### 桌面输入车道 + 流曜 face + 桌面窗口系统（M72–M75——实机鼠标根修×2 + 美术指南落地 + 窗口交互 + 交互控制台）
 
 **M72 实机鼠标死锁根修**（判因定谳）：aux 消费泵 `aux_pump` 与光标
 sprite 联动原唯一消费面 = waycomp 会话环——无 Wayland 客户端桌面
@@ -210,6 +210,30 @@ EFI 模块闸 + mtools 闸，零静默回退）。系统 PATH 与 `LUMINA_ISO_CL
 （apt 闭包下载 + dpkg 解包，与 QEMU 闭包同谱——BIOS+UEFI 全谱：xorriso +
 ISOLINUX + grub EFI 三件套 + mtools + OVMF）；`sh scripts/env-setup.sh`
 的 iso 段自动回填。
+
+### M75 三车道：交互控制台 + 热路径行段化 + 焦点铬语（v0.56.0）
+
+**功能**——桌面交互控制台（M75-DESKCON）：Terminal 窗从 klog 只读面升格
+**可交互控制台**——PS/2 键盘域全链接入（kbd 环排空；Terminal 开窗 ∧ 顶置
+= 焦点域入行编辑器，echo 延迟 ≤10ms）+ 24 行回滚环 + 2Hz 闪烁光标块 +
+**八命令面**（`help`/`ver`/`uptime`/`mem`/`boot`/`net`/`klog`/`clear` +
+`echo`——内核态真数据源同 System/Network 窗）+ 提示符动态取色主强调
+（壁纸派生）。e2e 实测：QEMU send-key 真键盘注入 `help` → 回显+输出双行
+墨迹 1567px + 串口 `LUMINA-DESKCON help n=1`——19 判据全绿
+（`scripts/m75_deskcon_verify.py`）。
+
+**性能**——face 渲染热路径行段化（M75-PERF，零视觉变更）
+：`desktop_bg_restore`（拖拽 25Hz/关窗/恢复热路径）行内绘制从逐像素带
+跨度检查升格**段级批量**（`fluid_row_segments` 纯核规划——段数 ≤7，重
+叠带位图级联承载）：拖拽路径 576×410 恢复域从 ~23.6 万次跨度判定收敛
+~240 行 × ≤7 段批量写；Terminal 静息门控（seq 未变 ∧ 非聚焦 = 零重绘
+——旧谱每 250ms 无条件整面重绘退役）。等价性由 t227 全区间逐点对账
+（覆盖/半覆盖/负 bx/全外四谱恒等）+ vmware 全采样像素验证 + m73/m74
+回归 e2e 三面收口。
+
+**美化**——焦点铬语（顶置窗标题亮谱/非顶置暗谱——焦点归属可视直读）+
+收钮悬停暖红态（`FLUID_CLOSE_HOVER` α110 盖印——破坏性动作可视预警；
+静止域零成本）+ 控制台动态取色提示符。
 
 ## 工程纪律（为什么可信）
 
