@@ -135,11 +135,13 @@ ICON0 = (DOCK_X + 24 + 24, DOCK_Y + 36)  # slot0 terminal 图标心位 (744,1028
 WIN_X, WIN_Y = 200, 96                   # Terminal 窗出厂位（M74 四窗族）
 DOT_DOCK = (DOCK_X + 24 + 24, DOCK_Y + 62 + 3)
 DOT_WIN = (WIN_X + 16 + 4, WIN_Y + 14 + 4)
-# 内容区几何（cx=216/cy=144——行 18px 网格：横幅 @156/174、输入行 @192）。
+# 内容区几何（cx=216/cy=144——行 18px 网格。M76 升谱：help 输出两行
+# 后全环行位下移——命令带扩至 5 行窗（行 2..6——ver/cat 等后续命令
+# 输出行恒在带内）。
 CON_CX, CON_CY = WIN_X + 16, WIN_Y + 48
 BAND_BANNER = (CON_CX + 12 - 4, CON_CY + 12 - 4, CON_CX + 320, CON_CY + 12 + 12)
 BAND_PROMPT = (CON_CX + 8, CON_CY + 44, CON_CX + 100, CON_CY + 64)
-BAND_CMD = (CON_CX + 8, CON_CY + 44, CON_CX + 420, CON_CY + 84)
+BAND_CMD = (CON_CX + 8, CON_CY + 44, CON_CX + 420, CON_CY + 130)
 TITLE_BAND = (WIN_X + 30, WIN_Y + 8, WIN_X + 220, WIN_Y + 22)
 CLOSE_RECT = (WIN_X + 576 - 38, WIN_Y + 6, WIN_X + 576 - 10, WIN_Y + 30)
 

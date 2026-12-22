@@ -209,7 +209,11 @@ fn feed(sc: u8) {
     if let Some(b) = translate(sc, shift) {
         // Ctrl+小写字母 → 控制字节（仅小写域——其余键随常态翻译
         // 不受 Ctrl 干扰；Ctrl+S = 0x13 保存键首用）。
-        let out = if ctrl && b.is_ascii_lowercase() { b - 0x60 } else { b };
+        let out = if ctrl && b.is_ascii_lowercase() {
+            b - 0x60
+        } else {
+            b
+        };
         if KBD_RING.send(out).is_err() {
             KBD_DROP.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         }

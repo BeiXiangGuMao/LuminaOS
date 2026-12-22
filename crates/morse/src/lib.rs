@@ -146,7 +146,7 @@ pub fn translate(sc: u8, shift: bool) -> Option<u8> {
         }
         0x0E => 0x08,  // Backspace
         0x0F => b'\t', // Tab
-        0x01 => 0x1B, // Esc（M76-DESKED：编辑器退场键——控制字节面新入列）
+        0x01 => 0x1B,  // Esc（M76-DESKED：编辑器退场键——控制字节面新入列）
         0x1C => b'\n', // Enter
         0x39 => b' ',  // Space
         0x33 => {
@@ -315,9 +315,11 @@ mod tests {
     }
 
     /// 非映射键与释放态数字键全拒（fail-visible：None = 消费方静默裁量面）。
+    /// 0x01 Esc 为 M76-DESKED 批入列（→ 0x1B——编辑器退场/控制台静默键）
+    /// ——本测试面不含 0x01（control_keys_shift_invariant 承载）。
     #[test]
     fn unmapped_and_release_rejected() {
-        for sc in [0x00u8, 0x01, 0x1D, 0x38, 0x5B, 0x5C, 0x5D, 0xE0] {
+        for sc in [0x00u8, 0x1D, 0x38, 0x5B, 0x5C, 0x5D, 0xE0] {
             assert_eq!(translate(sc, false), None, "sc={sc:#04x}");
             assert_eq!(translate(sc, true), None, "sc={sc:#04x}");
         }

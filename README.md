@@ -135,7 +135,7 @@ ISO 引导菜单提供两个入口（BIOS `boot:` 提示符 / UEFI GRUB 菜单�
   IPC/waycomp/aux/wheel）延后至桌面常驻环逐拍步进（~6.3s 收口），
   BEAT 心跳流不断流。
 - **全谱自检入口**（BIOS 键入 `lumina` 回车 / UEFI 菜单第二项）：
-  全谱 227 件自检 + 桌面常驻域（发布判据域）；自检非全绿时桌面仍
+  全谱 230 件自检 + 桌面常驻域（发布判据域）；自检非全绿时桌面仍
   入场（`degraded=true` 标注 + 逐件 `[FAIL]` 行 fail-visible 原貌）。
 
 单核与多核均支持：**Fast Desktop 缺省入口即单核推荐主路径**（~360ms
@@ -210,6 +210,32 @@ EFI 模块闸 + mtools 闸，零静默回退）。系统 PATH 与 `LUMINA_ISO_CL
 （apt 闭包下载 + dpkg 解包，与 QEMU 闭包同谱——BIOS+UEFI 全谱：xorriso +
 ISOLINUX + grub EFI 三件套 + mtools + OVMF）；`sh scripts/env-setup.sh`
 的 iso 段自动回填。
+
+### M76 六合一批：控制台纵深 + 文件面 + 系统控制 + 文件管理器 + 编辑器 + LFS1 持久化闭环（v0.57.0）
+
+**控制台纵深**（M76-DEPTH）：命令历史环（8 条 ↑↓ 导航 + 草稿保持 + 逐顶
+去重）+ Tab 补全（命令名谱 / `open` app 名 / CWD 目录项三源——唯一候
+选替换 + 多义候选行）+ 参数谱（`DESKCON_CMDS` 十八命令名册单源：
+`help` 清单 / `help <cmd>` 用法行 / 补全候选三面同源）+ 方向键电气域
+（E0 双字节序列 → 哨兵 0x81..0x84）+ Ctrl 修饰面（Ctrl+S 保存键）。
+
+**文件面 + 系统控制**：`pwd`/`cd`/`ls`/`cat`/`mkdir`/`rm` 六命令（单一
+CWD 单事实源 + 词法规范化——`..` 鉗根/点段/斜杠收编/64B·16 段界）+
+`reboot`（8042 复位脉冲——e2e 真复位域）+ `open`（五 app 开窗派发）+
+`edit`（编辑器入口）。未挂载域 fail-visible 降级行。
+
+**Files 窗升格文件管理器**（M76-FILEMAN）：/bin 静态清单退役——lfs1 域
+CWD 头行 + `..` 上溯行 + 目录项行表（绘制/点击同源几何）+ 目录点击
+浏览迁移 + 文件点击 → 编辑器打开（控制台/Files 窗双入口同源）。
+
+**文本编辑器首割**（M76-DESKED，第五 app）：24×96 定容行缓冲 + 光标
+四向迁移（跨行接续）+ 行内插入/退格/分行/合并 + 行容量/行界双闸 +
+Ctrl+S 落盘（存在 truncate+write / 缺位 create+write）+ Esc 关窗 +
+dirty 标 + 尾随滚动行窗。
+
+**LFS1 持久化闭环**：crystal Lfs `format_or_open` 挂载（ATA 从盘真盘）
+→ 编辑 → Ctrl+S → 8042 真复位 → 二次引导 → `cat` 读回逐位存续——
+e2e 单进程双引导全链直证（`scripts/m76_deskfs_loop_verify.py`）。
 
 ### M75 三车道：交互控制台 + 热路径行段化 + 焦点铬语（v0.56.0）
 
