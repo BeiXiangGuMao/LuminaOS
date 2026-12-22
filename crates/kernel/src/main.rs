@@ -16165,32 +16165,29 @@ const DESKWIN_W: i32 = 576;
 const DESKWIN_H: i32 = 400;
 /// 窗下投影带高（重绘恢复域随行）。
 const DESKWIN_SHADOW: i32 = 10;
-/// 窗口数（Terminal / Files / System / Network）。
-const DESKWIN_N: usize = 4;
+/// 窗口数（Terminal / Files / System / Network / Editor——M76-FILEMAN
+/// 第五 app：Editor〔入口 = 控制台 `edit` / `open editor` / Files 窗点击
+/// 文件；Dock 五槽名册保持——编辑器无 Dock 槽，几何零扰动谱〕）。
+const DESKWIN_N: usize = 5;
 /// 拖拽重绘节流窗（ms——实机 VRAM 写入预算：~640×410 区域全重绘
 /// ~8ms，25Hz 拖拽重绘 ≈ 20% 单核预算为上限域）。
 const DESKWIN_DRAG_MS: u64 = 40;
 
 /// 窗口标题（标题栏文本——M74 第四 app：Network；M75-DESKCON：Terminal
-/// 交互化——klog 尾行只读面退役，控制台会话承载）。
+/// 交互化——klog 尾行只读面退役，控制台会话承载；M76-FILEMAN：Files
+/// 升格文件管理器〔lfs1 域〕+ 第五 app Editor 首割）。
 const DESKWIN_TITLES: [&str; DESKWIN_N] = [
     "Terminal - console",
-    "Files - /bin",
+    "Files - lfs1",
     "System - live",
     "Network - live",
+    "Editor - text",
 ];
 
-/// Files 探针清单（vfs::read_image 尺寸读面——真实字节计数）。
-const DESKWIN_FILES: [&str; 8] = [
-    "/bin/busybox",
-    "/bin/busybox-dyn",
-    "/bin/selftest.lxe",
-    "/bin/prog.lxe",
-    "/bin/grow.lxe",
-    "/bin/deep.lxe",
-    "/bin/prog.lwp",
-    "/bin/hello",
-];
+/// Dock 槽位数（M74 五槽谱保持：terminal/folder/record/network/close
+/// ——前三槽 + network 槽 = app 窗 0..3；末槽 = close-all。M76 Editor
+/// 第五 app 不入 Dock〔入口 = 控制台/Files 窗〕——几何零扰动谱）。
+const FLUID_DOCK_APP_SLOTS: usize = 4;
 
 /// 桌面窗口状态（单写者 = kmain 桌面常驻环——子拍轮询 + 中拍刷新同
 /// 任务语境串行；SpinLock 承载借用窗纪律与既有 statics 同族）。
@@ -16217,14 +16214,14 @@ struct DeskWinState {
 }
 
 impl DeskWinState {
-    /// 出厂态：四窗级联位（1080p 居中族——小屏在 clamp 收缩；M74 第
-    /// 四窗 Network 随批扩容）。
+    /// 出厂态：五窗级联位（1080p 居中族——小屏在 clamp 收缩；M76 第五
+    /// 窗 Editor 随批扩容）。
     const fn new() -> Self {
         DeskWinState {
             open: [false; DESKWIN_N],
-            x: [200, 312, 424, 536],
-            y: [96, 160, 224, 288],
-            z: [0, 1, 2, 3],
+            x: [200, 312, 424, 536, 648],
+            y: [96, 160, 224, 288, 352],
+            z: [0, 1, 2, 3, 4],
             drag: -1,
             grab_dx: 0,
             grab_dy: 0,
@@ -16237,6 +16234,617 @@ impl DeskWinState {
 
 /// 窗口状态单例。
 static DESKWIN: ostd::sync::SpinLock<DeskWinState> = ostd::sync::SpinLock::new(DeskWinState::new());
+
+// ---- M76-DESKFS：LFS1 桌面文件域（文件面命令 + 文件管理器 + 编辑器承载） ----
+//
+// 设计谱（锁序单向：键域〔DESKCON/DESKED 持锁 → DESKFS/DESKWIN 态变更
+// 零渲染〕→ 落锁 → 渲染域〔DESKWIN 持锁 → 内容面锁 DESKCON/DESKFS/
+// DESKED〕——零回环）：
+//   - 底座 = crystal Lfs（format_or_open 挂载即接管 + fsck-lite 脏旗
+//     修复）经 meridian::vfs 门面，DataBlock = ATA 主通道从盘（index 1
+//     数据盘——S8/boot-test 双域在位）。
+//   - 域 = 单一 CWD（控制台 pwd/cd 与 Files 窗浏览同源——双面单事实源）。
+//   - 内容序号 DESKFS_SEQ（任何 op 变更单调递增——Files 窗重绘门控，
+//     Terminal seq 同谱）。
+//   - 挂载点 = desktop_resident_loop 入场（fastboot/全谱双路径汇聚点
+//     单接线）；自检域 t229 先挂 → 幂等跳过（序贯共存零冲突）。
+
+use meridian::vfs::FileSystem as _;
+
+/// 桌面文件域会话态。
+struct DeskFsState {
+    /// 已挂载 Lfs 实例（单写者 = kmain 桌面域 + 自检域序贯）。
+    lfs: meridian::vfs::Lfs,
+    /// 当前工作目录（规范绝对路径字节串；根 = "/"，其余无尾斜杠）。
+    cwd: [u8; 64],
+    /// cwd 有效长度。
+    clen: usize,
+}
+
+/// 桌面文件域单例（None = 未挂载——文件命令面 fail-visible 降级行）。
+static DESKFS: ostd::sync::SpinLock<Option<DeskFsState>> = ostd::sync::SpinLock::new(None);
+/// 文件域内容序号（op 变更递增——Files 窗重绘门控单事实源）。
+static DESKFS_SEQ: AtomicU64 = AtomicU64::new(1);
+/// 键域窗效脏掩码（bit i = 窗 i 需重绘。exec 域〔DESKCON 持锁〕开窗/
+/// 文件变更只置位零渲染——锁序单向纪律；deskcon_key_pump 尾拍 swap
+/// 消费。bit1 = Files 窗〔deskfs_bump 置位〕、bit4 = Editor 窗）。
+static DESKCON_WIN_DIRTY: AtomicUsize = AtomicUsize::new(0);
+
+/// LFS1 桌面域挂载（幂等）：惰性块设备探测（fastboot 路径 block::init
+/// 唯一前置）→ format_or_open → 会话态入场 + fsck 修复报告证据行。
+/// 失败 fail-visible（ready=0 + 错误域行——文件命令面降级承载）。
+fn deskfs_mount(log: &mut DualLog) {
+    {
+        let g = DESKFS.lock();
+        if g.is_some() {
+            let _ = writeln!(
+                log,
+                "LUMINA-DESKFS-MOUNT skip=already-mounted (自检域先挂——幂等跳过零重复 format_or_open)"
+            );
+            return;
+        }
+    }
+    if !block::ready() {
+        // 惰性探测：自检域 t56 已探测则就绪直过；fastboot 路径首探
+        // （无盘域 ~2e7 轮询窗——延后域单拍预算内承载，t56 前置纪律
+        // 注记同源）。
+        if !block::init(log) {
+            let _ = writeln!(
+                log,
+                "LUMINA-DESKFS-MOUNT ready=0 reason=ata-identify-failed (无数据盘域 fail-visible——文件命令面降级行)"
+            );
+            return;
+        }
+    }
+    match meridian::vfs::Lfs::format_or_open(block::DataBlock::arced()) {
+        Ok(lfs) => {
+            let f = lfs.last_fsck();
+            let mut st = DeskFsState {
+                lfs,
+                cwd: [0; 64],
+                clen: 1,
+            };
+            st.cwd[0] = b'/';
+            *DESKFS.lock() = Some(st);
+            let _ = writeln!(
+                log,
+                "LUMINA-DESKFS-MOUNT ready=1 fsck orphans={} bitmap={} cookies={} refmt={} (LFS1 桌面文件域挂载——文件命令/文件管理器/编辑器/持久化闭环承载)",
+                f.orphans_freed, f.data_bitmap_fixed, f.cookies_repaired, f.reformatted as u8
+            );
+        }
+        Err(e) => {
+            let _ = writeln!(
+                log,
+                "LUMINA-DESKFS-MOUNT ready=0 reason=format-or-open-{e:?} (挂载拒收——文件命令面降级行)"
+            );
+        }
+    }
+}
+
+/// 文件域变更登记（DESKFS_SEQ 递增 + Files 窗脏位——deskcon_key_pump
+/// 尾拍消费的单拍重绘谱；live_refresh seq 门控兜底）。
+fn deskfs_bump() {
+    DESKFS_SEQ.fetch_add(1, Ordering::Release);
+    DESKCON_WIN_DIRTY.fetch_or(1 << 1, Ordering::AcqRel);
+}
+
+/// 路径词法规范化（cwd + 相对/绝对路径 → 规范绝对路径）：`..` 上溯
+/// （越根钳制在根）、`.` 直过、连续/尾随斜杠收编。64 B 界 + 16 段界。
+/// LFS 无符号链接——词法即语义（v0 记档）。
+fn deskfs_normalize(base: &[u8], path: &[u8], out: &mut [u8; 64]) -> Result<usize, meridian::vfs::FsError> {
+    let abs = !path.is_empty() && path[0] == b'/';
+    // 拼接域：abs = path；相对 = base + '/' + path（base 恒以 '/' 起）。
+    let mut joined = [0u8; 140];
+    let mut jl = 0usize;
+    let mut join = |s: &[u8]| -> Result<(), meridian::vfs::FsError> {
+        for &b in s.iter() {
+            if jl >= joined.len() {
+                return Err(meridian::vfs::FsError::InvalidPath);
+            }
+            joined[jl] = b;
+            jl += 1;
+        }
+        Ok(())
+    };
+    if abs {
+        join(path)?;
+    } else {
+        join(base)?;
+        if !path.is_empty() {
+            if jl == 0 || joined[jl - 1] != b'/' {
+                join(b"/")?;
+            }
+            join(path)?;
+        }
+    }
+    // 词法折叠：段栈（joined 内偏移）——`..` 弹栈（越根零动作）、`.`
+    // 直过、其余压栈。
+    let mut segs = [0usize; 16];
+    let mut segl = [0usize; 16];
+    let mut sp = 0usize;
+    let mut i = 0usize;
+    while i < jl {
+        while i < jl && joined[i] == b'/' {
+            i += 1;
+        }
+        if i >= jl {
+            break;
+        }
+        let s = i;
+        while i < jl && joined[i] != b'/' {
+            i += 1;
+        }
+        let l = i - s;
+        if &joined[s..i] == b".." {
+            if sp > 0 {
+                sp -= 1;
+            }
+        } else if &joined[s..i] != b"." {
+            if sp >= 16 {
+                return Err(meridian::vfs::FsError::InvalidPath);
+            }
+            segs[sp] = s;
+            segl[sp] = l;
+            sp += 1;
+        }
+    }
+    // 重组规范路径（根 = "/"；其余无尾随斜杠）。
+    out[0] = b'/';
+    let mut ol = 1usize;
+    for k in 0..sp {
+        let l = segl[k];
+        if ol + 1 + l > out.len() {
+            return Err(meridian::vfs::FsError::InvalidPath);
+        }
+        if ol > 1 {
+            out[ol] = b'/';
+            ol += 1;
+        }
+        out[ol..ol + l].copy_from_slice(&joined[segs[k]..segs[k] + l]);
+        ol += l;
+    }
+    Ok(ol)
+}
+
+/// `DeskFsState` 域内路径解析（→ vnode + 规范绝对路径）：规范化后根起
+/// 逐段 lookup（中段非目录自然拒绝）。
+fn deskfs_walk(
+    st: &DeskFsState,
+    path: &[u8],
+) -> Result<(u64, [u8; 64], usize), meridian::vfs::FsError> {
+    let mut canon = [0u8; 64];
+    let clen = deskfs_normalize(&st.cwd[..st.clen], path, &mut canon)?;
+    let mut cur = st.lfs.root_vnode();
+    let mut i = 1usize;
+    while i < clen {
+        let mut j = i;
+        while j < clen && canon[j] != b'/' {
+            j += 1;
+        }
+        let name = core::str::from_utf8(&canon[i..j])
+            .map_err(|_| meridian::vfs::FsError::InvalidPath)?;
+        cur = st.lfs.lookup(cur, name)?;
+        i = j + 1;
+    }
+    Ok((cur.0, canon, clen))
+}
+
+/// FsError → 控制台短名（fail-visible 行的面孔映射）。
+fn deskfs_err_name(e: meridian::vfs::FsError) -> &'static str {
+    match e {
+        meridian::vfs::FsError::InvalidPath => "invalid-path",
+        meridian::vfs::FsError::NotFound => "not-found",
+        meridian::vfs::FsError::NotADirectory => "not-a-dir",
+        meridian::vfs::FsError::IsDirectory => "is-a-dir",
+        meridian::vfs::FsError::AlreadyExists => "exists",
+        meridian::vfs::FsError::DirectoryNotEmpty => "dir-not-empty",
+        meridian::vfs::FsError::NotSupported => "not-supported",
+        meridian::vfs::FsError::Busy => "busy",
+        meridian::vfs::FsError::NoSpace => "no-space",
+    }
+}
+
+/// 错误行组装（"op: <err>" 定长拼装——返回行长；零串接分配）。
+fn deskfs_err_line(out: &mut [u8; 48], op: &[u8], e: meridian::vfs::FsError) -> usize {
+    let take = op.len().min(24);
+    out[..take].copy_from_slice(&op[..take]);
+    let name = deskfs_err_name(e).as_bytes();
+    let nt = name.len().min(48 - take);
+    out[take..take + nt].copy_from_slice(&name[..nt]);
+    take + nt
+}
+
+/// 父目录 + 末段名解析（mkdir/rm/edit 的 create/unlink 落点）。
+/// 末段必须具名（`.`/`..`/空段拒收）。返回 (父 vnode, 末段, 末段长,
+/// 规范全路径, 长度)。
+#[allow(clippy::type_complexity)]
+fn deskfs_split_parent(
+    st: &DeskFsState,
+    arg: &[u8],
+) -> Result<(u64, [u8; 31], usize, [u8; 64], usize), meridian::vfs::FsError> {
+    // 尾随斜杠修剪 + 末段界定位。
+    let mut end = arg.len();
+    while end > 0 && arg[end - 1] == b'/' {
+        end -= 1;
+    }
+    if end == 0 {
+        return Err(meridian::vfs::FsError::InvalidPath);
+    }
+    let mut start = end;
+    while start > 0 && arg[start - 1] != b'/' {
+        start -= 1;
+    }
+    let last = &arg[start..end];
+    if last.is_empty() || last == b"." || last == b".." || last.len() > 31 {
+        return Err(meridian::vfs::FsError::InvalidPath);
+    }
+    // 父链规范化（根上溯语义经 deskfs_normalize 词法折叠承载）。
+    let parent: &[u8] = if start <= 1 { b"" } else { &arg[..start - 1] };
+    let mut pcanon = [0u8; 64];
+    let plen = if parent.is_empty() {
+        pcanon[0] = b'/';
+        1
+    } else {
+        deskfs_normalize(&st.cwd[..st.clen], parent, &mut pcanon)?
+    };
+    let mut cur = st.lfs.root_vnode();
+    let mut i = 1usize;
+    while i < plen {
+        let mut j = i;
+        while j < plen && pcanon[j] != b'/' {
+            j += 1;
+        }
+        let name = core::str::from_utf8(&pcanon[i..j])
+            .map_err(|_| meridian::vfs::FsError::InvalidPath)?;
+        cur = st.lfs.lookup(cur, name)?;
+        i = j + 1;
+    }
+    // 全路径 = 父规范 + 末段。
+    let mut canon = pcanon;
+    let mut clen = plen;
+    if clen + 1 + last.len() > 64 {
+        return Err(meridian::vfs::FsError::InvalidPath);
+    }
+    if clen > 1 {
+        canon[clen] = b'/';
+        clen += 1;
+    }
+    canon[clen..clen + last.len()].copy_from_slice(last);
+    clen += last.len();
+    let mut lname = [0u8; 31];
+    lname[..last.len()].copy_from_slice(last);
+    Ok((cur.0, lname, last.len(), canon, clen))
+}
+
+/// Files 窗可见行表（首行 `..` 上溯〔根域省略〕+ 目录项行 ≤ 12）。
+/// 行 = (名字字节, 长度, 是否目录, 是否上溯行)。返回 (可见行数, 目录
+/// 项总数)。readdir 名字典序（Lfs 全量面稳定序——绘制/点击同源）。
+fn deskfs_dir_rows(rows: &mut [([u8; 31], u8, bool, bool); 13]) -> (usize, usize) {
+    let g = DESKFS.lock();
+    let Some(st) = g.as_ref() else {
+        return (0, 0);
+    };
+    let mut vis = 0usize;
+    if st.clen > 1 {
+        rows[vis].0[..2].copy_from_slice(b"..");
+        rows[vis].1 = 2;
+        rows[vis].2 = true;
+        rows[vis].3 = true;
+        vis += 1;
+    }
+    // cwd 逐段走查（cwd 已规范——免词法折叠直接 lookup）。
+    let mut cur = st.lfs.root_vnode();
+    let mut i = 1usize;
+    while i < st.clen {
+        let mut j = i;
+        while j < st.clen && st.cwd[j] != b'/' {
+            j += 1;
+        }
+        if let Ok(name) = core::str::from_utf8(&st.cwd[i..j]) {
+            if let Ok(v) = st.lfs.lookup(cur, name) {
+                cur = v;
+            }
+        }
+        i = j + 1;
+    }
+    match st.lfs.readdir(cur) {
+        Ok(entries) => {
+            let total = entries.len();
+            for e in entries.iter().take(13 - vis) {
+                let nb = e.name.as_bytes();
+                let take = nb.len().min(31);
+                rows[vis].0 = [0; 31];
+                rows[vis].0[..take].copy_from_slice(&nb[..take]);
+                rows[vis].1 = take as u8;
+                rows[vis].2 = e.kind.is_dir();
+                rows[vis].3 = false;
+                vis += 1;
+            }
+            (vis, total)
+        }
+        Err(_) => (vis, 0),
+    }
+}
+
+// ---- 控制台文件命令族（DESKCON 持锁域调用——DESKFS 二级锁序贯） ----
+
+/// `pwd`——当前工作目录。
+fn deskcon_op_pwd(con: &mut DeskConState) {
+    let g = DESKFS.lock();
+    match g.as_ref() {
+        Some(st) => {
+            let mut b = [0u8; 64];
+            let take = st.clen.min(64);
+            b[..take].copy_from_slice(&st.cwd[..take]);
+            con.append(&b[..take]);
+        }
+        None => con.append(b"fs: lfs1 not mounted"),
+    }
+}
+
+/// `cd <dir>`——工作目录迁移（目录性闸 + 规范化；缺省 = 根）。
+fn deskcon_op_cd(con: &mut DeskConState, arg: &[u8]) {
+    let mut g = DESKFS.lock();
+    let Some(st) = g.as_mut() else {
+        con.append(b"fs: lfs1 not mounted");
+        return;
+    };
+    let target: &[u8] = if arg.is_empty() { b"/" } else { arg };
+    let mut changed = false;
+    match deskfs_walk(st, target) {
+        Ok((v, canon, clen)) => {
+            let is_dir = st
+                .lfs
+                .metadata(meridian::vfs::VnodeId(v))
+                .map(|m| m.kind.is_dir())
+                .unwrap_or(false);
+            if is_dir {
+                st.cwd = canon;
+                st.clen = clen;
+                changed = true;
+            } else {
+                con.append(b"cd: not a dir");
+            }
+        }
+        Err(e) => {
+            let mut eb = [0u8; 48];
+            let n = deskfs_err_line(&mut eb, b"cd: ", e);
+            con.append(&eb[..n]);
+        }
+    }
+    drop(g);
+    if changed {
+        deskfs_bump();
+    }
+}
+
+/// `ls [path]`——目录清单（d/f 谱 + 目录 `/` 后缀 + 文件尺寸；空目录
+/// 占位行）。
+fn deskcon_op_ls(con: &mut DeskConState, arg: &[u8]) {
+    let g = DESKFS.lock();
+    let Some(st) = g.as_ref() else {
+        con.append(b"fs: lfs1 not mounted");
+        return;
+    };
+    let target: &[u8] = if arg.is_empty() {
+        &st.cwd[..st.clen]
+    } else {
+        arg
+    };
+    match deskfs_walk(st, target) {
+        Ok((v, _, _)) => {
+            let vn = meridian::vfs::VnodeId(v);
+            match st.lfs.readdir(vn) {
+                Ok(entries) => {
+                    if entries.is_empty() {
+                        con.append(b"(empty)");
+                        return;
+                    }
+                    for e in entries.iter() {
+                        let mut lb = [0u8; 56];
+                        let nb = e.name.as_bytes();
+                        let take = nb.len().min(40);
+                        lb[0] = if e.kind.is_dir() { b'd' } else { b'f' };
+                        lb[1] = b' ';
+                        lb[2..2 + take].copy_from_slice(&nb[..take]);
+                        let mut n = 2 + take;
+                        if e.kind.is_dir() {
+                            lb[n] = b'/';
+                            n += 1;
+                        } else {
+                            let size = st.lfs.metadata(e.vnode).map(|mm| mm.size).unwrap_or(0);
+                            lb[n] = b' ';
+                            n += 1;
+                            n += put_dec(&mut lb[n..], size);
+                            lb[n] = b'B';
+                            n += 1;
+                        }
+                        con.append(&lb[..n]);
+                    }
+                }
+                Err(e) => {
+                    let mut eb = [0u8; 48];
+                    let n = deskfs_err_line(&mut eb, b"ls: ", e);
+                    con.append(&eb[..n]);
+                }
+            }
+        }
+        Err(e) => {
+            let mut eb = [0u8; 48];
+            let n = deskfs_err_line(&mut eb, b"ls: ", e);
+            con.append(&eb[..n]);
+        }
+    }
+}
+
+/// `cat <file>`——文件内容（≤ 16 行 + 截断记档行；目录拒绝）。
+fn deskcon_op_cat(con: &mut DeskConState, arg: &[u8]) {
+    if arg.is_empty() {
+        con.append(b"usage: cat <file>");
+        return;
+    }
+    let g = DESKFS.lock();
+    let Some(st) = g.as_ref() else {
+        con.append(b"fs: lfs1 not mounted");
+        return;
+    };
+    match deskfs_walk(st, arg) {
+        Ok((v, _, _)) => {
+            let vn = meridian::vfs::VnodeId(v);
+            match st.lfs.metadata(vn) {
+                Ok(m) if m.kind.is_dir() => con.append(b"cat: is a dir"),
+                Ok(m) => {
+                    let mut data = [0u8; 1536];
+                    let mut got = 0usize;
+                    while got < data.len() {
+                        match st.lfs.read_at(vn, got as u64, &mut data[got..]) {
+                            Ok(0) => break,
+                            Ok(k) => got += k,
+                            Err(_) => break,
+                        }
+                    }
+                    // 行切分（\n 界；≤ 16 行窗 + 溢出记档行）。
+                    let mut lines_printed = 0usize;
+                    let mut s = 0usize;
+                    let mut i = 0usize;
+                    while i <= got && lines_printed < 16 {
+                        if i == got {
+                            if i > s {
+                                con.append(&data[s..i]);
+                                lines_printed += 1;
+                            }
+                            break;
+                        }
+                        if data[i] == b'\n' {
+                            if i > s {
+                                con.append(&data[s..i]);
+                                lines_printed += 1;
+                            }
+                            s = i + 1;
+                        }
+                        i += 1;
+                    }
+                    let total = m.size;
+                    if got < total as usize || lines_printed >= 16 {
+                        let mut vb = [0u8; 64];
+                        vb[..6].copy_from_slice(b"(+more");
+                        let mut n = 6usize;
+                        vb[n] = b' ';
+                        n += 1;
+                        n += put_dec(&mut vb[n..], total);
+                        vb[n] = b'B';
+                        n += 1;
+                        vb[n..n + 5].copy_from_slice(b" read");
+                        n += 5;
+                        vb[n] = b'=';
+                        n += 1;
+                        n += put_dec(&mut vb[n..], got as u64);
+                        con.append(&vb[..n]);
+                    }
+                }
+                Err(e) => {
+                    let mut eb = [0u8; 48];
+                    let n = deskfs_err_line(&mut eb, b"cat: ", e);
+                    con.append(&eb[..n]);
+                }
+            }
+        }
+        Err(e) => {
+            let mut eb = [0u8; 48];
+            let n = deskfs_err_line(&mut eb, b"cat: ", e);
+            con.append(&eb[..n]);
+        }
+    }
+}
+
+/// `mkdir <dir>`——目录创建（父目录解析 + create(Dir)）。
+fn deskcon_op_mkdir(con: &mut DeskConState, arg: &[u8]) {
+    if arg.is_empty() {
+        con.append(b"usage: mkdir <dir>");
+        return;
+    }
+    let mut g = DESKFS.lock();
+    let Some(st) = g.as_mut() else {
+        con.append(b"fs: lfs1 not mounted");
+        return;
+    };
+    let mut created = false;
+    match deskfs_split_parent(st, arg) {
+        Ok((pv, lname, llen, _, _)) => {
+            let name = core::str::from_utf8(&lname[..llen])
+                .map_err(|_| meridian::vfs::FsError::InvalidPath)
+                .and_then(|n| Ok(n));
+            match name {
+                Ok(nm) => match st.lfs.create(meridian::vfs::VnodeId(pv), nm, meridian::vfs::NodeKind::Dir) {
+                    Ok(_) => {
+                        con.append(b"ok");
+                        created = true;
+                    }
+                    Err(e) => {
+                        let mut eb = [0u8; 48];
+                        let n = deskfs_err_line(&mut eb, b"mkdir: ", e);
+                        con.append(&eb[..n]);
+                    }
+                },
+                Err(e) => {
+                    let mut eb = [0u8; 48];
+                    let n = deskfs_err_line(&mut eb, b"mkdir: ", e);
+                    con.append(&eb[..n]);
+                }
+            }
+        }
+        Err(e) => {
+            let mut eb = [0u8; 48];
+            let n = deskfs_err_line(&mut eb, b"mkdir: ", e);
+            con.append(&eb[..n]);
+        }
+    }
+    drop(g);
+    if created {
+        deskfs_bump();
+    }
+}
+
+/// `rm <name>`——摘除（文件/空目录；目录非空拒绝 fail-visible）。
+fn deskcon_op_rm(con: &mut DeskConState, arg: &[u8]) {
+    if arg.is_empty() {
+        con.append(b"usage: rm <name>");
+        return;
+    }
+    let mut g = DESKFS.lock();
+    let Some(st) = g.as_mut() else {
+        con.append(b"fs: lfs1 not mounted");
+        return;
+    };
+    let mut removed = false;
+    match deskfs_split_parent(st, arg) {
+        Ok((pv, lname, llen, _, _)) => {
+            match core::str::from_utf8(&lname[..llen]) {
+                Ok(nm) => match st.lfs.unlink(meridian::vfs::VnodeId(pv), nm) {
+                    Ok(()) => {
+                        con.append(b"ok");
+                        removed = true;
+                    }
+                    Err(e) => {
+                        let mut eb = [0u8; 48];
+                        let n = deskfs_err_line(&mut eb, b"rm: ", e);
+                        con.append(&eb[..n]);
+                    }
+                },
+                Err(_) => con.append(b"rm: invalid-path"),
+            }
+        }
+        Err(e) => {
+            let mut eb = [0u8; 48];
+            let n = deskfs_err_line(&mut eb, b"rm: ", e);
+            con.append(&eb[..n]);
+        }
+    }
+    drop(g);
+    if removed {
+        deskfs_bump();
+    }
+}
 
 // ---- M75-DESKCON：桌面交互控制台（Terminal 交互化） ----
 //
@@ -16258,6 +16866,40 @@ const DESKCON_ROWS: usize = 24;
 const DESKCON_IBUF: usize = 72;
 /// 提示符（动态取色主强调着色——流曜表 2-3 谱系）。
 const DESKCON_PROMPT: &[u8] = b"lumina> ";
+/// 命令历史环容量（条——M76-DEPTH：↑↓导航 + 草稿保持）。
+const DESKCON_HIST: usize = 8;
+
+/// 命令名册 + 参数谱（M76-DEPTH 单一事实源：help 清单 / help <cmd>
+/// 用法行 / Tab 补全候选三面同源）。
+const DESKCON_CMDS: [(&[u8], &[u8]); 18] = [
+    (b"help", b"help [cmd] -- command list / usage"),
+    (b"ver", b"ver -- version"),
+    (b"uptime", b"uptime -- seconds since boot"),
+    (b"mem", b"mem -- MiB upper memory"),
+    (b"boot", b"boot -- boot protocol"),
+    (b"net", b"net -- link/tx/rx"),
+    (b"klog", b"klog -- last kernel log line"),
+    (b"clear", b"clear -- clear console"),
+    (b"echo", b"echo <text> -- print text"),
+    (b"pwd", b"pwd -- print working dir"),
+    (b"cd", b"cd <dir> -- change dir"),
+    (b"ls", b"ls [path] -- list dir"),
+    (b"cat", b"cat <file> -- print file"),
+    (b"mkdir", b"mkdir <dir> -- create dir"),
+    (b"rm", b"rm <name> -- remove file/empty dir"),
+    (b"reboot", b"reboot -- reset machine"),
+    (b"open", b"open <app> -- terminal/files/system/network/editor"),
+    (b"edit", b"edit <file> -- open editor"),
+];
+
+/// `open` 命令 app 名册（M76-DEPTH 补全候选面 + 派发映射面）。
+const DESKCON_APPS: [(&[u8], usize); 5] = [
+    (b"terminal", 0),
+    (b"files", 1),
+    (b"system", 2),
+    (b"network", 3),
+    (b"editor", 4),
+];
 
 /// 控制台会话态（单写者 = kmain 桌面常驻环子拍；t226 纯核域本地构
 /// 造——全局态零接触断言面）。
@@ -16272,6 +16914,19 @@ struct DeskConState {
     /// 输入行编辑器（echo 域 + backspace 域 + 容量闸）。
     ibuf: [u8; DESKCON_IBUF],
     ilen: usize,
+    /// 命令历史环（提交入册；↑↓ 导航回填）。
+    hist: [[u8; DESKCON_IBUF]; DESKCON_HIST],
+    /// 历史行有效长。
+    hlens: [usize; DESKCON_HIST],
+    /// 历史在册条数。
+    hlen: usize,
+    /// 历史环写头（下一入册槽）。
+    hhead: usize,
+    /// 历史导航位（-1 = 实时行；≥0 = 距最新偏移）。
+    hnav: i32,
+    /// 草稿（首次 ↑ 存实时行——↓ 到底回填）。
+    draft: [u8; DESKCON_IBUF],
+    dlen: usize,
     /// 光标闪烁位（聚焦域 2Hz 翻转——内容面非 seq 域：重绘随聚焦恒
     /// 网格律〔聚焦 = 常绘〕，非聚焦零翻转）。
     blink: bool,
@@ -16293,6 +16948,13 @@ impl DeskConState {
             count: 0,
             ibuf: [0; DESKCON_IBUF],
             ilen: 0,
+            hist: [[0; DESKCON_IBUF]; DESKCON_HIST],
+            hlens: [0; DESKCON_HIST],
+            hlen: 0,
+            hhead: 0,
+            hnav: -1,
+            draft: [0; DESKCON_IBUF],
+            dlen: 0,
             blink: true,
             seq: 2,
             painted: 0,
@@ -16341,7 +17003,8 @@ impl DeskConState {
 
     /// 单键步进（返回内容是否变更）：可打印 ASCII 追加（容量闸满键拒
     /// 收）；`\x08` 退格（空行零动作）；`\n` 提交（回显 + 派发 + 行清
-    /// 零）；其余控制字节静默忽略。
+    /// 零）；`\t` 补全（M76：命令名/参数感知谱）；`\x81/\x82` ↑↓（
+    /// M76：历史导航 + 草稿保持）；其余控制字节静默忽略。
     fn key(&mut self, k: u8) -> bool {
         match k {
             0x20..=0x7E => {
@@ -16361,6 +17024,9 @@ impl DeskConState {
                 self.seq = self.seq.wrapping_add(1);
                 true
             }
+            0x09 => self.complete(),
+            0x81 => self.hist_prev(),
+            0x82 => self.hist_next(),
             b'\n' => {
                 self.submit();
                 true
@@ -16369,7 +17035,208 @@ impl DeskConState {
         }
     }
 
-    /// 提交（回显行入环 + 命令派发 + 输入行清零）。
+    /// 历史上溯（↑：首次存草稿；到最旧零动作）。
+    fn hist_prev(&mut self) -> bool {
+        if self.hlen == 0 {
+            return false;
+        }
+        if self.hnav == -1 {
+            // 草稿保存（实时行——↓ 到底回填面）。
+            self.draft[..self.ilen].copy_from_slice(&self.ibuf[..self.ilen]);
+            self.dlen = self.ilen;
+            self.hnav = 0;
+        } else if (self.hnav as usize) + 1 < self.hlen {
+            self.hnav += 1;
+        } else {
+            return false; // 已在最旧
+        }
+        let idx = (self.hhead + DESKCON_HIST - 1 - self.hnav as usize) % DESKCON_HIST;
+        self.ibuf = [0; DESKCON_IBUF];
+        let l = self.hlens[idx];
+        self.ibuf[..l].copy_from_slice(&self.hist[idx][..l]);
+        self.ilen = l;
+        self.seq = self.seq.wrapping_add(1);
+        true
+    }
+
+    /// 历史下溯（↓：到底回草稿；实时域零动作）。
+    fn hist_next(&mut self) -> bool {
+        if self.hnav == -1 {
+            return false;
+        }
+        self.hnav -= 1;
+        let l = if self.hnav < 0 {
+            self.hnav = -1;
+            self.dlen
+        } else {
+            let idx = (self.hhead + DESKCON_HIST - 1 - self.hnav as usize) % DESKCON_HIST;
+            self.hlens[idx]
+        };
+        self.ibuf = [0; DESKCON_IBUF];
+        if self.hnav < 0 {
+            self.ibuf[..l].copy_from_slice(&self.draft[..l]);
+        } else {
+            let idx = (self.hhead + DESKCON_HIST - 1 - self.hnav as usize) % DESKCON_HIST;
+            self.ibuf[..l].copy_from_slice(&self.hist[idx][..l]);
+        }
+        self.ilen = l;
+        self.seq = self.seq.wrapping_add(1);
+        true
+    }
+
+    /// 历史入册（提交拍：非空 ∧ 异于最新；导航复位）。
+    fn hist_push(&mut self, cmd: &[u8]) {
+        if cmd.is_empty() {
+            return;
+        }
+        let newest = if self.hlen > 0 {
+            let idx = (self.hhead + DESKCON_HIST - 1) % DESKCON_HIST;
+            Some((idx, self.hlens[idx]))
+        } else {
+            None
+        };
+        if let Some((idx, l)) = newest {
+            if l == cmd.len() && &self.hist[idx][..l] == cmd {
+                self.hnav = -1;
+                self.dlen = 0;
+                return; // 逐顶重复不入册
+            }
+        }
+        let take = cmd.len().min(DESKCON_IBUF);
+        self.hist[self.hhead] = [0; DESKCON_IBUF];
+        self.hist[self.hhead][..take].copy_from_slice(&cmd[..take]);
+        self.hlens[self.hhead] = take;
+        self.hhead = (self.hhead + 1) % DESKCON_HIST;
+        if self.hlen < DESKCON_HIST {
+            self.hlen += 1;
+        }
+        self.hnav = -1;
+        self.dlen = 0;
+    }
+
+    /// 输入行末词定位：返回 (首词是否唯一词, 末词起始, 末词长)。
+    fn last_word(&self) -> (bool, usize, usize) {
+        let mut ws = self.ilen;
+        while ws > 0 && self.ibuf[ws - 1] != b' ' {
+            ws -= 1;
+        }
+        let first = ws == 0; // 末词即首词（无空格前缀）
+        (first, ws, self.ilen - ws)
+    }
+
+    /// Tab 补全（M76-DEPTH）：首词 = 命令名谱；参数位 = 命令感知候选
+    /// （open → app 名 / cd·ls·cat·rm·mkdir·edit → CWD 目录项）。唯一
+    /// → 替换末词 + 尾空格；多义 → 候选行入回滚环；零命中零动作。
+    /// v0 记档：目录项候选限 CWD 面（带 `/` 的路径段不补全）。
+    fn complete(&mut self) -> bool {
+        let (first, ws, wlen) = self.last_word();
+        if wlen == 0 {
+            return false; // 空词零动作
+        }
+        let word = &self.ibuf[ws..ws + wlen];
+        // 候选源。
+        let mut cands: [[u8; 31]; 18] = [[0; 31]; 18];
+        let mut clens = [0usize; 18];
+        let mut nc = 0usize;
+        if first {
+            for (name, _) in DESKCON_CMDS.iter() {
+                if name.len() >= wlen && &name[..wlen] == word {
+                    cands[nc][..name.len()].copy_from_slice(name);
+                    clens[nc] = name.len();
+                    nc += 1;
+                }
+            }
+        } else {
+            // 首词提取。
+            let mut fs = 0usize;
+            while fs < self.ilen && self.ibuf[fs] != b' ' {
+                fs += 1;
+            }
+            let cmd = &self.ibuf[..fs];
+            let has_slash = word.contains(&b'/');
+            if cmd == b"open" {
+                for (name, _) in DESKCON_APPS.iter() {
+                    if name.len() >= wlen && &name[..wlen] == word {
+                        cands[nc][..name.len()].copy_from_slice(name);
+                        clens[nc] = name.len();
+                        nc += 1;
+                    }
+                }
+            } else if matches!(cmd, b"cd" | b"ls" | b"cat" | b"rm" | b"mkdir" | b"edit")
+                && !has_slash
+            {
+                // CWD 目录项前缀谱（DESKFS 二级锁——exec 同序贯）。
+                let g = DESKFS.lock();
+                if let Some(st) = g.as_ref() {
+                    let mut cur = st.lfs.root_vnode();
+                    let mut i = 1usize;
+                    while i < st.clen {
+                        let mut j = i;
+                        while j < st.clen && st.cwd[j] != b'/' {
+                            j += 1;
+                        }
+                        if let Ok(nm) = core::str::from_utf8(&st.cwd[i..j]) {
+                            if let Ok(v) = st.lfs.lookup(cur, nm) {
+                                cur = v;
+                            }
+                        }
+                        i = j + 1;
+                    }
+                    if let Ok(entries) = st.lfs.readdir(cur) {
+                        for e in entries.iter() {
+                            let nb = e.name.as_bytes();
+                            if nb.len() >= wlen && nb.len() <= 31 && &nb[..wlen] == word {
+                                cands[nc][..nb.len()].copy_from_slice(nb);
+                                clens[nc] = nb.len();
+                                nc += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        match nc {
+            0 => false,
+            1 => {
+                // 唯一命中：替换末词 + 尾随空格（容量闸内；前缀先存后拼）。
+                let cand = &cands[0][..clens[0]];
+                let new_ilen = ws + cand.len() + 1;
+                if new_ilen > DESKCON_IBUF {
+                    return false;
+                }
+                let mut pre = [0u8; DESKCON_IBUF];
+                pre[..ws].copy_from_slice(&self.ibuf[..ws]);
+                self.ibuf = [0; DESKCON_IBUF];
+                self.ibuf[..ws].copy_from_slice(&pre[..ws]);
+                self.ibuf[ws..ws + cand.len()].copy_from_slice(cand);
+                self.ibuf[ws + cand.len()] = b' ';
+                self.ilen = new_ilen;
+                self.seq = self.seq.wrapping_add(1);
+                true
+            }
+            _ => {
+                // 多义：候选行入回滚环（空格界拼装 ≤ DESKCON_LINE）。
+                let mut lb = [0u8; DESKCON_LINE];
+                let mut n = 0usize;
+                for i in 0..nc {
+                    if n > 0 && n < DESKCON_LINE {
+                        lb[n] = b' ';
+                        n += 1;
+                    }
+                    let c = &cands[i][..clens[i]];
+                    if n + c.len() > DESKCON_LINE {
+                        break;
+                    }
+                    lb[n..n + c.len()].copy_from_slice(c);
+                    n += c.len();
+                }
+                self.append(&lb[..n]);
+                true
+            }
+        }
+    }
+
+    /// 提交（回显行入环 + 历史入册 + 命令派发 + 输入行清零）。
     fn submit(&mut self) {
         let mut echo = [0u8; DESKCON_IBUF + DESKCON_PROMPT.len()];
         let pl = DESKCON_PROMPT.len();
@@ -16382,11 +17249,26 @@ impl DeskConState {
         let clen = self.ilen;
         self.append(&echo[..total]);
         self.ilen = 0;
+        // 历史入册（M76-DEPTH：首尾空白修剪后非空入册）。
+        let mut s = 0usize;
+        let mut e = clen;
+        while s < e && (cmd[s] == b' ' || cmd[s] == b'\t') {
+            s += 1;
+        }
+        while e > s && (cmd[e - 1] == b' ' || cmd[e - 1] == b'\t') {
+            e -= 1;
+        }
+        self.hist_push(&cmd[s..e]);
+        self.hnav = -1;
+        self.dlen = 0;
         self.exec(&cmd[..clen]);
     }
 
-    /// 命令派发（首词 = 命令名；真数据源同 System/Network 窗）。未
-    /// 知命令 → 用法行（fail-visible 非静默）。
+    /// 命令派发（首词 = 命令名；真数据源同 System/Network 窗）。未知
+    /// 命令 → 用法行（fail-visible 非静默）。M76-DEPTH：十八命令面
+    /// （M75 八命令 + echo + 文件面 pwd/cd/ls/cat/mkdir/rm + 系统控制
+    /// reboot/open + 编辑器入口 edit）；`help <cmd>` → 参数谱用法行
+    /// （DESKCON_CMDS 名册单源三面同源）。
     fn exec(&mut self, cmd: &[u8]) {
         let trimmed: &[u8] = {
             let mut s = 0;
@@ -16408,9 +17290,27 @@ impl DeskConState {
         };
         self.cmds = self.cmds.wrapping_add(1);
         let mut vb = [0u8; 96];
+        let mut do_reboot = false;
         match name {
             b"help" => {
-                self.append(b"commands: help ver uptime mem boot net klog clear echo");
+                if args.is_empty() {
+                    self.append(
+                        b"commands: help ver uptime mem boot net klog clear echo pwd cd ls cat mkdir rm reboot open edit",
+                    );
+                    self.append(b"help <cmd> for usage, tab completes");
+                } else {
+                    let mut found = false;
+                    for (nm, usage) in DESKCON_CMDS.iter() {
+                        if *nm == args {
+                            self.append(usage);
+                            found = true;
+                            break;
+                        }
+                    }
+                    if !found {
+                        self.append(b"help: unknown command");
+                    }
+                }
             }
             b"ver" => {
                 let mut n = 0;
@@ -16494,6 +17394,44 @@ impl DeskConState {
                 let take = args.len().min(DESKCON_LINE);
                 self.append(&args[..take]);
             }
+            b"pwd" => deskcon_op_pwd(self),
+            b"cd" => deskcon_op_cd(self, args),
+            b"ls" => deskcon_op_ls(self, args),
+            b"cat" => deskcon_op_cat(self, args),
+            b"mkdir" => deskcon_op_mkdir(self, args),
+            b"rm" => deskcon_op_rm(self, args),
+            b"reboot" => {
+                self.append(b"rebooting...");
+                do_reboot = true;
+            }
+            b"open" => {
+                let mut matched = false;
+                for (app, idx) in DESKCON_APPS.iter() {
+                    if *app == args {
+                        // 开窗 + 顶置（态变更零渲染——锁序单向纪律；
+                        // 泵尾拍窗效位消费）。
+                        {
+                            let mut st = DESKWIN.lock();
+                            st.open[*idx] = true;
+                            deskwin_bump(&mut st, *idx);
+                        }
+                        DESKCON_WIN_DIRTY.fetch_or(1 << idx, Ordering::AcqRel);
+                        self.append(b"ok");
+                        matched = true;
+                        break;
+                    }
+                }
+                if !matched {
+                    self.append(b"usage: open <app>");
+                }
+            }
+            b"edit" => {
+                if args.is_empty() {
+                    self.append(b"usage: edit <file>");
+                } else {
+                    desked_open_path(self, args);
+                }
+            }
             _ => {
                 let mut n = 0;
                 vb[n..n + 8].copy_from_slice(b"unknown:");
@@ -16519,6 +17457,11 @@ impl DeskConState {
         n += 3;
         n += put_dec(&mut ev[n..], self.cmds);
         crate::console::serial_line_write(&ev[..n]);
+        if do_reboot {
+            // 证据行先行（同步串口已落地）——8042 复位脉冲收口（LFS1
+            // 持久化闭环 e2e 锚：二次引导域判读面）。
+            deskcon_reboot_pulse();
+        }
     }
 }
 
@@ -16527,6 +17470,73 @@ static DESKCON: ostd::sync::SpinLock<DeskConState> = ostd::sync::SpinLock::new(D
 
 /// klog 快照缓冲（`klog` 命令读面——控制台域局部借用窗）。
 static DESKCON_KLOG_BUF: ostd::sync::SpinLock<[u8; 4096]> = ostd::sync::SpinLock::new([0; 4096]);
+
+// ---- M76-DESKED：文本编辑器（第五 app——首割） ----
+//
+// 入口 = 控制台 `edit <file>` / `open editor` / Files 窗点击文件。
+// 会话态 = 行缓冲（24×96）+ 光标行列 + 路径 + dirty 标 + seq（重绘门
+// 控——Terminal 同谱）。键路由 = Editor 开窗 ∧ 顶置 = 键泵优先域
+// （先于 Terminal 判定）；Ctrl+S（0x13）保存 / Esc（0x1B）关窗。
+// 保存谱 = 存在 → truncate + write_at；缺位 → create + write_at（v0
+// 全量重写——无增量写面，如实记档）。
+
+/// 编辑器行数界。
+const DESKED_ROWS: usize = 24;
+/// 编辑器行列容量（B）。
+const DESKED_COLS: usize = 96;
+/// 编辑器路径容量（B）。
+const DESKED_PATH: usize = 48;
+
+/// 编辑器会话态。
+struct DeskEdState {
+    /// 行缓冲（定长 24×96——v0 容量界；超行拒收 fail-visible）。
+    lines: [[u8; DESKED_COLS]; DESKED_ROWS],
+    lens: [usize; DESKED_ROWS],
+    /// 有效行数（≥ 1——空缓冲 = 单空行）。
+    nrows: usize,
+    /// 光标行。
+    cl: usize,
+    /// 光标列。
+    cc: usize,
+    /// 编辑目标路径（空 = 无目标——`open editor` 白板域不可保存）。
+    path: [u8; DESKED_PATH],
+    plen: usize,
+    /// 未保存标记。
+    dirty: bool,
+    /// 光标闪烁位（聚焦域 2Hz）。
+    blink: bool,
+    /// 内容序号（编辑/装载变更递增——重绘门控单事实源）。
+    seq: u64,
+    painted: u64,
+    /// 保存成功计数（串口证据行对账面）。
+    saves: u64,
+}
+
+impl DeskEdState {
+    /// 出厂态（白板单空行）。
+    const fn new() -> Self {
+        DeskEdState {
+            lines: [[0; DESKED_COLS]; DESKED_ROWS],
+            lens: [0; DESKED_COLS_len_placeholder()],
+            nrows: 1,
+            cl: 0,
+            cc: 0,
+            path: [0; DESKED_PATH],
+            plen: 0,
+            dirty: false,
+            blink: true,
+            seq: 1,
+            painted: 0,
+            saves: 0,
+        }
+    }
+}
+
+/// Placeholder（const fn 域常量表达式辅助——lens 数组长度）。
+const fn DESKED_COLS_len_placeholder() -> usize {
+    DESKED_ROWS
+}
+
 
 /// 矩形命中（px,py ∈ [x, x+w) × [y, y+h)）。
 fn deskwin_hit(x: i32, y: i32, w: i32, h: i32, px: i32, py: i32) -> bool {

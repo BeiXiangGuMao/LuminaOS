@@ -78,6 +78,27 @@ pub static KBD_DROP: core::sync::atomic::AtomicUsize = core::sync::atomic::Atomi
 /// 当前 Shift 按下态（0x2A 左 / 0x36 右；释放位 bit7=1 清除）。
 static SHIFT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
+/// 当前 Ctrl 按下态（0x1D 按下 / 0x9D 释放——M76-DESKED 入列：
+/// Ctrl+S 保存键的修饰面寄存。SHIFT 同谱：ISR 语境单写、任务语境
+/// 单读，AtomicBool 契约）。
+static CTRL: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// 0xE0 前缀挂起态（扩展域双字节序列状态机——M76 入列：方向键族
+/// E0 48/50/4B/4D → 哨兵字节。morse 纯翻译面不承载序列状态，状态
+/// 机归本电气侧〔SHIFT/CTRL 同族的单字节挂起位〕）。
+static E0_PEND: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// 扩展域哨兵字节（E0 前缀 + 第二字节 → 控制台/编辑器消费域；
+/// M76-DESKED 批入列。取值域与 ASCII 控制面〔0x00..=0x1F + 可打印
+/// 0x20..=0x7E〕零交叠——消费面可安全分流）。
+const SENT_UP: u8 = 0x81;
+/// 0x82 = Down。
+const SENT_DOWN: u8 = 0x82;
+/// 0x83 = Left。
+const SENT_LEFT: u8 = 0x83;
+/// 0x84 = Right。
+const SENT_RIGHT: u8 = 0x84;
+
 /// t64 取证：中断驱动入环计数（IRQ1 活体触发面，批跑环境通常为 0）。
 pub static KBD_IRQ_COUNT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 
@@ -131,22 +152,65 @@ pub fn inject_isr(sc: u8) -> bool {
 
 /// 统一入口：scancode set 1 翻译 → ASCII 控制面 → 入环。
 ///
-/// 只处理按下事件（bit7=1 的释放事件仅维护 Shift 态）；非映射键
+/// 只处理按下事件（bit7=1 的释放事件仅维护 Shift/Ctrl 态）；非映射键
 /// 静默忽略。控制面：`\n`（0x1C Enter）、`\x08`（0x0E Backspace）、
-/// 可打印 ASCII（字母大小写随 Shift、数字行符号随 Shift 最小集）。
-/// 翻译表与事件分类在 `morse`（M31-N1 外移）；Shift 态寄存留本模块
-/// （电气侧相邻状态——ISR 语境单写，任务语境单读，AtomicBool 契约）。
+/// `\t`（0x0F Tab）、`\x1b`（0x01 Esc）、可打印 ASCII（字母大小写随
+/// Shift、数字行符号随 Shift 最小集）。
+/// M76-DESKED 扩展面：①E0 前缀双字节序列（方向键四族 → 哨兵
+/// 0x81..0x84；多媒体键族域外字节丢弃——morse 域 E0 直传挂账收敛
+/// 的 kbd 消费侧首割）；②Ctrl+小写字母 → 控制字节（`b-0x60` ASCII
+/// 语义——Ctrl+S = 0x13 编辑器保存键）。
+/// 翻译表与事件分类在 `morse`（M31-N1 外移）；Shift/Ctrl/E0 态寄存留
+/// 本模块（电气侧相邻状态——ISR 语境单写，任务语境单读，AtomicBool
+/// 契约）。
 fn feed(sc: u8) {
+    // E0 扩展域：首字节挂起；第二字节裁量（方向键 → 哨兵入环；
+    // 释放域〔bit7 置位〕与多媒体族域外字节丢弃）。
+    if sc == 0xE0 {
+        E0_PEND.store(true, core::sync::atomic::Ordering::Relaxed);
+        return;
+    }
+    if E0_PEND.swap(false, core::sync::atomic::Ordering::Relaxed) {
+        let sent = match sc {
+            0x48 => Some(SENT_UP),
+            0x50 => Some(SENT_DOWN),
+            0x4B => Some(SENT_LEFT),
+            0x4D => Some(SENT_RIGHT),
+            _ => None,
+        };
+        if let Some(b) = sent {
+            if KBD_RING.send(b).is_err() {
+                KBD_DROP.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        return;
+    }
     if let Some(down) = shift_event(sc) {
         SHIFT.store(down, core::sync::atomic::Ordering::Relaxed);
         return;
+    }
+    // Ctrl 态寄存（0x1D 按下 / 0x9D 释放——SHIFT 同谱电气侧相邻态）。
+    match sc {
+        0x1D => {
+            CTRL.store(true, core::sync::atomic::Ordering::Relaxed);
+            return;
+        }
+        0x9D => {
+            CTRL.store(false, core::sync::atomic::Ordering::Relaxed);
+            return;
+        }
+        _ => {}
     }
     if is_release(sc) {
         return; // 其余释放事件忽略
     }
     let shift = SHIFT.load(core::sync::atomic::Ordering::Relaxed);
+    let ctrl = CTRL.load(core::sync::atomic::Ordering::Relaxed);
     if let Some(b) = translate(sc, shift) {
-        if KBD_RING.send(b).is_err() {
+        // Ctrl+小写字母 → 控制字节（仅小写域——其余键随常态翻译
+        // 不受 Ctrl 干扰；Ctrl+S = 0x13 保存键首用）。
+        let out = if ctrl && b.is_ascii_lowercase() { b - 0x60 } else { b };
+        if KBD_RING.send(out).is_err() {
             KBD_DROP.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         }
     }

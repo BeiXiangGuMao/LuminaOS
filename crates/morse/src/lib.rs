@@ -55,7 +55,8 @@ pub fn shift_event(sc: u8) -> Option<bool> {
 ///
 /// 非映射键返回 `None`（静默忽略语义由消费方裁量）。控制面：
 /// `\n`（0x1C Enter）、`\x08`（0x0E Backspace）、`\t`（0x0F Tab）、
-/// 可打印 ASCII（字母大小写随 Shift、数字行符号随 Shift 最小集）。
+/// `\x1b`（0x01 Esc——M76 入列）、可打印 ASCII（字母大小写随 Shift、
+/// 数字行符号随 Shift 最小集）。
 pub fn translate(sc: u8, shift: bool) -> Option<u8> {
     let c = match sc {
         // 数字行（Shift = 符号最小集）
@@ -145,6 +146,7 @@ pub fn translate(sc: u8, shift: bool) -> Option<u8> {
         }
         0x0E => 0x08,  // Backspace
         0x0F => b'\t', // Tab
+        0x01 => 0x1B, // Esc（M76-DESKED：编辑器退场键——控制字节面新入列）
         0x1C => b'\n', // Enter
         0x39 => b' ',  // Space
         0x33 => {
@@ -258,12 +260,14 @@ mod tests {
         }
     }
 
-    /// 控制面四键：Backspace / Tab / Enter / Space（Shift 不影响）。
+    /// 控制面五键：Backspace / Tab / Esc / Enter / Space（Shift 不影响；
+    /// Esc 为 M76-DESKED 批入列——编辑器退场 + 控制台静默键）。
     #[test]
     fn control_keys_shift_invariant() {
         for shift in [false, true] {
             assert_eq!(translate(0x0E, shift), Some(0x08));
             assert_eq!(translate(0x0F, shift), Some(b'\t'));
+            assert_eq!(translate(0x01, shift), Some(0x1B));
             assert_eq!(translate(0x1C, shift), Some(b'\n'));
             assert_eq!(translate(0x39, shift), Some(b' '));
         }
