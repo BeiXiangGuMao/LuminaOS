@@ -1,10 +1,10 @@
 # Lumina OS · 曜光系统
 
 > **100% Rust 打造的桌面操作系统，从裸机引导到 Wayland 桌面，一条工具链直达。**
-> 无 Linux 内核、无 C 运行时依赖、无第三方 OS 组件——223 项裸机自检逐项验尸，
+> 无 Linux 内核、无 C 运行时依赖、无第三方 OS 组件——232 项裸机自检逐项验尸，
 > 每一行金值都有串口证据可查。
 
-[![selftest](https://img.shields.io/badge/selftest-223%2F223-brightgreen)](docs/MATURITY.md)
+[![selftest](https://img.shields.io/badge/selftest-232%2F232-brightgreen)](docs/MATURITY.md)
 [![abi](https://img.shields.io/badge/ABI-v0.27-blue)](crates/bedrock/src/abi.rs)
 [![rust](https://img.shields.io/badge/rust-1.99.0%20%2B%20no__std-orange)](rust-toolchain.toml)
 [![qemu](https://img.shields.io/badge/boot-QEMU%20%7C%20multiboot1-9cf)](#快速开始)
@@ -45,8 +45,8 @@ PLT-GOT 全链）。存储走 AHCI NCQ、网络走 e1000 真件、输入走 xHCI
 
 | 指标 | 值 | 证据面 |
 |---|---|---|
-| 裸机自检 | **223/223**（QEMU 退出码 33 自动验收） | census 逐件账单 + 串口短行内化 |
-| CI 冒烟标记 | S8 required **506** + longrun **514** 双面板 | xtask 逐标记串口断言 |
+| 裸机自检 | **232/232**（QEMU 退出码 33 自动验收） | census 逐件账单 + 串口短行内化 |
+| CI 冒烟标记 | S8 required **551** + longrun **559** 双面板 | xtask 逐标记串口断言 |
 | 宿主单元测试 | 全 workspace 绿（prism 76 / kernel 108 / …） | `cargo test` S4 门禁 |
 | 系统调用 ABI | v0.27 | bedrock::abi 契约表 |
 | 一轮冒烟 | 约 7 分钟（11 阶段 fail-fast） | `cargo run -p xtask -- smoke` |
@@ -64,7 +64,7 @@ PLT-GOT 全链）。存储走 AHCI NCQ、网络走 e1000 真件、输入走 xHCI
 | USB（xHCI） | ✅ 可用 | 链式 TRB、中断化、三级集线器级联；HID 键盘/鼠标真件车道；**HID report descriptor 真件解析 + usage 键控精判**（X@1/Y@2/Wheel@3 精确偏移——真件 64 B 五钮三轴对账） |
 | 块设备（AHCI） | ✅ 可用 | 读写扇区、multi-PRDT、FLUSH；NCQ/FPDMA 深度队列与错误恢复；**64 扇区齐宽满额批车道**（8 目×4 KiB 单命令 DMA + 盘外 OOB 探针 fail-visible）；双盘并行车道 |
 | 文件系统 | ✅ 可用 | crystal 格式 v1：WAL、快照、校验和 |
-| shell 与用户程序 | ✅ 可用 | ash 交互 shell；busybox 静态运行；musl 动态程序真执行（自研 ld-lumina.so） |
+| shell 与用户程序 | ✅ 可用 | ash 交互 shell；busybox 静态运行；musl 动态程序真执行（自研 ld-lumina.so）；**桌面控制台 19 命令面**（文件族 pwd/cd/ls/cat/mkdir/rm/ren + 历史环/Tab 补全）；**文本编辑器 v1**（自由滚动 vtop 视口 + PageUp/Down/Home/End + 鼠轮 + **增量写**——影子差区间尾段保存 + resize 收缩 + 零差快径）+ **文件管理器 v1**（滚动视窗/右键重命名）on LFS1 |
 | 网络 | ✅ 可用 | e1000 真件；TCP 全谱（握手/重传/零窗探测/被动关闭/快速重传/SACK/连接表拥塞面）；内核 TCP 回显服务（大载荷 + RTO 重传臂 + 幽灵 SYN 硬化域四件）；DNS（CNAME/缓存） |
 | GPU 加速车道 | ✅ 可用（实验） | Fill/Blit/Blend 命令面；ICD 清单扫描（真机 ICD 收口挂账） |
 | 物理真机 | 🔜 挂账 | R1-R8 真机窗口域实测已回填（v1.4）；物理机专属窗窗面成像 + 像素级渲染接线已落域（真机窗 bit24=1 六窗齐现即像素面上屏）；物理值随物理窗口批次清账 |

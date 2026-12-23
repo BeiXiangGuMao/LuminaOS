@@ -61,6 +61,17 @@ pub trait FileSystem: Send + Sync {
         Err(FsError::NotSupported)
     }
 
+    /// 同目录改名（M77-FILEMAN 重命名车道承接位）：`dir` 内名字 `old`
+    /// 改为 `new`——不换父（无层级迁移），inode 与数据链原样保留。
+    /// 语义闸：`old` 缺失 → [`FsError::NotFound`]；`new` 同名已存在 →
+    /// [`FsError::AlreadyExists`]；`old == new` 幂等零写成功；名字非
+    /// 法 → [`FsError::InvalidPath`]。缺省不支持——实现方按域承接
+    /// （Lfs：墓碑 + 复用 ino 追加，with_dirty 同窗）。
+    fn rename(&self, dir: VnodeId, _old: &str, _new: &str) -> Result<(), FsError> {
+        let _ = dir;
+        Err(FsError::NotSupported)
+    }
+
     /// 列举目录 `dir` 的全部目录项（骨架一次性返回全量；流式列举留待文件面块）。
     fn readdir(&self, dir: VnodeId) -> Result<Vec<DirEntry>, FsError>;
 

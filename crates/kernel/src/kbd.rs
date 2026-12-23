@@ -98,6 +98,41 @@ const SENT_DOWN: u8 = 0x82;
 const SENT_LEFT: u8 = 0x83;
 /// 0x84 = Right。
 const SENT_RIGHT: u8 = 0x84;
+/// 0x85 = PageUp（M77-DESKED 编辑器自由滚动键面）。
+const SENT_PGUP: u8 = 0x85;
+/// 0x86 = PageDown。
+const SENT_PGDN: u8 = 0x86;
+/// 0x87 = Home（行首——与 Ctrl 家族零交叠）。
+const SENT_HOME: u8 = 0x87;
+/// 0x88 = End（行尾）。
+const SENT_END: u8 = 0x88;
+
+/// 桌面轮档累积器（M77-FILEMAN/DESKED 桌面滚动车道：PS/2 dz / IMEX
+/// nibble dz / USB wheel 三源合流，正 = 向上滚动〔QEMU 谱两源同极性〕；
+/// 桌面域 10ms 子拍 take-drain 消费〔`desktop_wheel_take`〕，零消费者
+/// 累积饱和钳制 ±i16::MAX 防溢出）。ISR/任务双语境写入。
+static DESKTOP_WHEEL: core::sync::atomic::AtomicI32 = core::sync::atomic::AtomicI32::new(0);
+
+/// 桌面轮档累积读出并清零（消费面：desktop_input_poll 滚轮车道——
+/// 光标所在窗 Files/Editor 视口滚动承载；窗未命中丢弃记档）。
+pub fn desktop_wheel_take() -> i32 {
+    DESKTOP_WHEEL.swap(0, core::sync::atomic::Ordering::AcqRel)
+}
+
+/// 轮档累积写入（饱和钳制防溢出；三源共面）。
+fn desktop_wheel_add(dz: i32) {
+    if dz == 0 {
+        return;
+    }
+    let cur = DESKTOP_WHEEL.fetch_add(dz, core::sync::atomic::Ordering::AcqRel);
+    if cur.abs() > i16::MAX as i32 {
+        // 饱和钳制（长期无消费面窗域防溢出——钳回边界值）。
+        DESKTOP_WHEEL.store(
+            dz.signum() * i16::MAX as i32,
+            core::sync::atomic::Ordering::Release,
+        );
+    }
+}
 
 /// t64 取证：中断驱动入环计数（IRQ1 活体触发面，批跑环境通常为 0）。
 pub static KBD_IRQ_COUNT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
@@ -176,6 +211,12 @@ fn feed(sc: u8) {
             0x50 => Some(SENT_DOWN),
             0x4B => Some(SENT_LEFT),
             0x4D => Some(SENT_RIGHT),
+            // M77-DESKED：编辑器自由滚动键面四族（E0 49/51/47/4F——
+            // 释放域 bit7 置位同旧谱丢弃）。
+            0x49 => Some(SENT_PGUP),
+            0x51 => Some(SENT_PGDN),
+            0x47 => Some(SENT_HOME),
+            0x4F => Some(SENT_END),
             _ => None,
         };
         if let Some(b) = sent {
@@ -837,6 +878,8 @@ pub fn aux_pump() -> usize {
                             );
                             let _ = crate::waycomp::input_pointer_frame();
                             AUX_WHEEL_AXIS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                            // M77 桌面轮车道合流（正 = 向上滚动）。
+                            desktop_wheel_add(val);
                         }
                         let prev_hi = AUX_BTN_HI_PREV.load(core::sync::atomic::Ordering::Acquire);
                         for bit in 0..2u32 {
@@ -861,6 +904,8 @@ pub fn aux_pump() -> usize {
                         );
                         let _ = crate::waycomp::input_pointer_frame();
                         AUX_WHEEL_AXIS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                        // M77 桌面轮车道合流（正 = 向上滚动）。
+                        desktop_wheel_add(dz);
                     }
                 }
                 AUX_PACKETS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
@@ -986,6 +1031,8 @@ fn usb_ptr_consume(abs: bool, a: i32, b: i32, buttons: u8, wheel: i8) {
         );
         let _ = crate::waycomp::input_pointer_frame();
         USB_PTR_AXES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        // M77 桌面轮车道合流（QEMU 谱 +1 = 向上——与 PS/2 dz 同极性）。
+        desktop_wheel_add(i32::from(wheel));
     }
 }
 

@@ -753,17 +753,21 @@ impl Lfs {
         entry.extend_from_slice(&cookie.to_le_bytes());
         entry.push(bytes.len() as u8);
         entry.extend_from_slice(bytes);
-        // 追加可能跨越块界：逐字节对齐落位（v0 简单实现）。
+        // 追加可能跨块界：块粒度对齐落位（M77 批量化——每块一次读改
+        // 写，与逐字节旧谱逐位等价；rename 车道重用本面）。
         let start = rec.size;
-        for (i, byte) in entry.iter().enumerate() {
+        let mut i = 0usize;
+        while i < entry.len() {
             let pos = start + i as u64;
             let bi = pos / BLOCK_SIZE as u64;
             let rel = (pos % BLOCK_SIZE as u64) as usize;
+            let take = (entry.len() - i).min(BLOCK_SIZE - rel);
             let lba = self.ensure_block_lba(dev, dir, &mut rec, bi)?;
             let mut b = [0u8; BLOCK_SIZE];
             dev.read_block(lba, &mut b).map_err(io_err)?;
-            b[rel] = *byte;
+            b[rel..rel + take].copy_from_slice(&entry[i..i + take]);
             dev.write_block(lba, &b).map_err(io_err)?;
+            i += take;
         }
         rec.size = start + entry.len() as u64;
         rec.next_cookie = cookie + 1;
@@ -841,6 +845,79 @@ impl Lfs {
         self.block_lba(dev, rec, bi)?
             .map(|lba| (lba, rel))
             .ok_or(FsError::NotFound)
+    }
+
+    /// 尾块增量释放（M77-DESKED resize 收缩臂）：块 `bi` 保留 ⇔
+    /// `bi × BLOCK_SIZE < new_size`（含 new_size 末字节的块完整保留——
+    /// 部分尾块的字节内容不动，可见面由 size 域裁剪）。direct 域越界
+    /// 清零回收；indirect 域槽位扫描回收 + 空表（无保留槽）本体释放
+    /// 并归零（与 truncate 收口同谱）。调用方须已持 io 锁。
+    fn free_tail_blocks(
+        &self,
+        dev: &Arc<dyn BlockDevice>,
+        rec: &mut InodeRec,
+        new_size: u64,
+    ) -> Result<(), FsError> {
+        for (bi, d) in rec.direct.iter_mut().enumerate() {
+            if *d != 0 && (bi as u64) * BLOCK_SIZE as u64 >= new_size {
+                self.free_data_block(dev, u64::from(*d))?;
+                *d = 0;
+            }
+        }
+        if rec.indirect != 0 {
+            let mut ib = [0u8; BLOCK_SIZE];
+            dev.read_block(u64::from(rec.indirect), &mut ib)
+                .map_err(io_err)?;
+            let mut any_kept = false;
+            for s in 0..INDIRECT_SLOTS {
+                let lba = le_u32(&ib, s * 4);
+                if lba != 0 {
+                    let bi = DIRECT_BLOCKS as u64 + s as u64;
+                    if bi * BLOCK_SIZE as u64 >= new_size {
+                        self.free_data_block(dev, u64::from(lba))?;
+                        put_u32(&mut ib, s * 4, 0);
+                    } else {
+                        any_kept = true;
+                    }
+                }
+            }
+            if any_kept {
+                dev.write_block(u64::from(rec.indirect), &ib)
+                    .map_err(io_err)?;
+            } else {
+                // 空表：本体回收 + indirect 归零（截零谱同口）。
+                self.free_data_block(dev, u64::from(rec.indirect))?;
+                rec.indirect = 0;
+            }
+        }
+        Ok(())
+    }
+
+    /// 尺寸增量调整（M77-DESKED 增量写收缩臂——pub 面：编辑器增量保
+    /// 存的尾段收缩原语）：`new_size < size` → 仅释放尾块（前段数据
+    /// 原样保留——与 [`FileSystem::truncate`] 全链释放语义分立）；
+    /// `new_size ≥ size` → 仅落 size（扩域零填充由块分配清零天然成
+    /// 立，write_at pwrite 语义同源）。仅常规文件；with_dirty 同窗。
+    pub fn resize(&self, vnode: VnodeId, new_size: u64) -> Result<(), FsError> {
+        let ino = Self::ino_of(vnode)?;
+        let _g = self.io.lock();
+        let mut rec = self.read_inode(&self.dev, ino)?;
+        if rec.kind == KIND_FREE {
+            return Err(FsError::NotFound);
+        }
+        if rec.kind != KIND_FILE {
+            return Err(FsError::IsDirectory);
+        }
+        if new_size > FILE_MAX_BLOCKS * BLOCK_SIZE as u64 {
+            return Err(FsError::NoSpace);
+        }
+        self.with_dirty(|| {
+            if new_size < rec.size {
+                self.free_tail_blocks(&self.dev, &mut rec, new_size)?;
+            }
+            rec.size = new_size;
+            self.write_inode(&self.dev, ino, &rec)
+        })
     }
 }
 
@@ -987,10 +1064,19 @@ impl FileSystem for Lfs {
         let mut pos = offset;
         let mut block = [0u8; BLOCK_SIZE];
         while pos < end {
-            let (lba, rel) = self.locate(&self.dev, &rec, pos)?;
-            self.dev.read_block(lba, &mut block).map_err(io_err)?;
+            let bi = pos / BLOCK_SIZE as u64;
+            let rel = (pos % BLOCK_SIZE as u64) as usize;
             let take = (end - pos).min((BLOCK_SIZE - rel) as u64) as usize;
-            buf[done..done + take].copy_from_slice(&block[rel..rel + take]);
+            // 空洞块（LBA 0 / 链缺位）零填充读（M77 稀疏语义收口：pwrite
+            // 越界写 / resize 扩域产生的空洞域与 POSIX 同谱读零；原 v0
+            // NotFound 防御谱退役——IO 错误仍经 `?` 传播，链缺位不再上
+            // 报为读错误）。
+            if let Some(lba) = self.block_lba(&self.dev, &rec, bi)? {
+                self.dev.read_block(lba, &mut block).map_err(io_err)?;
+                buf[done..done + take].copy_from_slice(&block[rel..rel + take]);
+            } else {
+                buf[done..done + take].fill(0);
+            }
             done += take;
             pos += take as u64;
         }
@@ -1017,15 +1103,23 @@ impl FileSystem for Lfs {
             return Err(FsError::NoSpace);
         }
         // M18-②：脏旗包装（数据链分配与 inode 落账同窗）。
+        // M77-DESKED：块粒度批量（增量写承载）——每块一次读改写，
+        // 与逐字节旧谱同块同字节结果逐位等价，I/O 放大 2N → 2⌈span/4K⌉
+        //（旧谱逐字节 4 KiB RMW 读写 × N——含全量保存 2304 B × 2 块操作
+        // 的写放大谱，本批收敛）。跨块界 span 由循环分片承载。
         self.with_dirty(|| {
-            for (pos, byte) in (offset..).zip(data.iter()) {
+            let mut done = 0usize;
+            while done < data.len() {
+                let pos = offset + done as u64;
                 let bi = pos / BLOCK_SIZE as u64;
                 let rel = (pos % BLOCK_SIZE as u64) as usize;
+                let take = (data.len() - done).min(BLOCK_SIZE - rel);
                 let lba = self.ensure_block_lba(&self.dev, ino, &mut rec, bi)?;
                 let mut b = [0u8; BLOCK_SIZE];
                 self.dev.read_block(lba, &mut b).map_err(io_err)?;
-                b[rel] = *byte;
+                b[rel..rel + take].copy_from_slice(&data[done..done + take]);
                 self.dev.write_block(lba, &b).map_err(io_err)?;
+                done += take;
             }
             if new_end > rec.size {
                 rec.size = new_end;
@@ -1121,6 +1215,41 @@ impl FileSystem for Lfs {
             rec.direct = [0u32; DIRECT_BLOCKS];
             rec.indirect = 0;
             self.write_inode(&self.dev, ino, &rec)
+        })
+    }
+
+    /// 同目录改名（M77-FILEMAN）：`dir` 内 `old` → `new`——不换父，子
+    /// inode 与数据链原样保留（墓碑旧记录 + 复用 ino 追加新记录，同窗
+    /// with_dirty）。幂等：`old == new` 零写成功；`new` 已存在 →
+    /// [`FsError::AlreadyExists`]；`old` 缺失 → [`FsError::NotFound`]。
+    /// 崩溃窗口（v0 诚实记档）：墓碑后追加前断电 = 项暂失，下次挂载
+    /// fsck-lite 孤儿回收释放该 inode——POSIX rename 无日志同谱不承诺
+    /// 崩溃原子性；脏旗域保证介质可一致修复。
+    fn rename(&self, dir: VnodeId, old: &str, new: &str) -> Result<(), FsError> {
+        validate_component(old)?;
+        validate_component(new)?;
+        if old == new {
+            return Ok(()); // 幂等零写（无变更语义）
+        }
+        let din = Self::ino_of(dir)?;
+        let _g = self.io.lock();
+        self.with_dirty(|| {
+            let recs = self.scan_dir(&self.dev, din)?;
+            // 目标名占用闸（拒绝路径零副作用——先全查后写）。
+            if recs.iter().any(|r| r.name == new) {
+                return Err(FsError::AlreadyExists);
+            }
+            let child = recs
+                .iter()
+                .find(|r| r.name == old)
+                .map(|r| r.ino)
+                .ok_or(FsError::NotFound)?;
+            // 墓碑旧名 + 复用 ino 追加新名（cookie 由 append_dir_rec 铸
+            // 新值——readdir_from 稳定 cookie 语义维持：旧 cookie 退役、
+            // 新 cookie 单调）。
+            self.tombstone_dir_rec(&self.dev, din, old)?;
+            self.append_dir_rec(&self.dev, din, child, new)?;
+            Ok(())
         })
     }
 
@@ -1425,6 +1554,153 @@ mod tests {
             Lfs::format_or_open(MemBlock::arced(8)),
             Err(FsError::NoSpace)
         ));
+    }
+
+    // ---- M77-FILEMAN/DESKED：rename 同父改名 + resize 尾段收缩 +
+    //      write_at 块粒度批量化等价 ----
+
+    #[test]
+    fn rename_same_dir_keeps_ino_and_data() {
+        let d = dev();
+        let fs = Lfs::format_or_open(d.clone()).expect("mount");
+        let root = fs.root_vnode();
+        let f = fs.create(root, "old.txt", NodeKind::File).expect("touch");
+        fs.write_at(f, 0, b"RENAME-PAYLOAD").expect("write");
+        let ino_before = fs.lookup(root, "old.txt").expect("ino").0;
+        // 同父改名：名字迁移 + inode 复用 + 数据原样。
+        fs.rename(root, "old.txt", "new.txt").expect("rename");
+        assert_eq!(fs.lookup(root, "old.txt"), Err(FsError::NotFound));
+        let n = fs.lookup(root, "new.txt").expect("new name");
+        assert_eq!(n.0, ino_before, "inode reused, not re-created");
+        let mut buf = [0u8; 32];
+        assert_eq!(fs.read_at(n, 0, &mut buf), Ok(14));
+        assert_eq!(&buf[..14], b"RENAME-PAYLOAD");
+        // 幂等：old == new 零写成功（重复同名提交不报错不改盘）。
+        fs.rename(root, "new.txt", "new.txt").expect("idempotent");
+        // 目录改名同谱（子树内 lookup 深度走查不破坏）。
+        let sub = fs.create(root, "subold", NodeKind::Dir).expect("mkdir");
+        fs.create(sub, "inner", NodeKind::File).expect("touch");
+        fs.rename(root, "subold", "subnew").expect("rename dir");
+        let s2 = fs.lookup(root, "subnew").expect("subnew");
+        assert_eq!(
+            fs.lookup(s2, "inner").expect("inner survives"),
+            fs.lookup(sub, "inner").expect("same ino")
+        );
+    }
+
+    #[test]
+    fn rename_rejects_missing_target_and_bad_names() {
+        let fs = Lfs::format_or_open(dev()).expect("mount");
+        let root = fs.root_vnode();
+        fs.create(root, "a", NodeKind::File).expect("a");
+        fs.create(root, "b", NodeKind::File).expect("b");
+        // 目标名已占用 → AlreadyExists（零副作用：a/b 双存续）。
+        assert_eq!(fs.rename(root, "a", "b"), Err(FsError::AlreadyExists));
+        assert!(fs.lookup(root, "a").is_ok() && fs.lookup(root, "b").is_ok());
+        // 源缺失 → NotFound。
+        assert_eq!(fs.rename(root, "nope", "c"), Err(FsError::NotFound));
+        // 非法名（空 / 斜杠 / 点段）→ InvalidPath。
+        assert_eq!(fs.rename(root, "a", ""), Err(FsError::InvalidPath));
+        assert_eq!(fs.rename(root, "a", "x/y"), Err(FsError::InvalidPath));
+        assert_eq!(fs.rename(root, "a", "."), Err(FsError::InvalidPath));
+        assert_eq!(fs.rename(root, "..", "c"), Err(FsError::InvalidPath));
+    }
+
+    #[test]
+    fn rename_survives_remount() {
+        let d = dev();
+        {
+            let fs = Lfs::format_or_open(d.clone()).expect("mount #1");
+            let root = fs.root_vnode();
+            let f = fs.create(root, "boot", NodeKind::File).expect("touch");
+            fs.write_at(f, 0, b"M77-REN").expect("write");
+            fs.rename(root, "boot", "boot.v2").expect("rename");
+        }
+        let fs2 = Lfs::format_or_open(d).expect("mount #2");
+        let root = fs2.root_vnode();
+        assert_eq!(fs2.lookup(root, "boot"), Err(FsError::NotFound));
+        let f2 = fs2.lookup(root, "boot.v2").expect("renamed survived");
+        let mut buf = [0u8; 16];
+        assert_eq!(fs2.read_at(f2, 0, &mut buf), Ok(7));
+        assert_eq!(&buf[..7], b"M77-REN");
+    }
+
+    #[test]
+    fn resize_shrinks_tail_only_and_keeps_prefix() {
+        let fs = Lfs::format_or_open(dev()).expect("mount");
+        let root = fs.root_vnode();
+        let f = fs.create(root, "r", NodeKind::File).expect("touch");
+        // 首写 2 块（8 KiB 图样）。
+        let mut data = [0u8; BLOCK_SIZE * 2];
+        for (i, b) in data.iter_mut().enumerate() {
+            *b = (i % 251) as u8;
+        }
+        assert_eq!(fs.write_at(f, 0, &data), Ok(BLOCK_SIZE * 2));
+        // 收缩到块 1 的中段（4096 + 100）：块 2 释放，前段逐位存续。
+        fs.resize(f, (BLOCK_SIZE + 100) as u64).expect("resize");
+        assert_eq!(
+            fs.metadata(f).expect("meta").size,
+            (BLOCK_SIZE + 100) as u64
+        );
+        let mut back = [0u8; BLOCK_SIZE + 100];
+        assert_eq!(fs.read_at(f, 0, &mut back), Ok(BLOCK_SIZE + 100));
+        assert_eq!(&back[..], &data[..BLOCK_SIZE + 100]);
+        // EOF 语义随新尺寸（读越界 = 0）。
+        let mut one = [0u8; 1];
+        assert_eq!(fs.read_at(f, (BLOCK_SIZE + 100) as u64, &mut one), Ok(0));
+        // pwrite 越新 EOF 再扩（零填充 + 块重分配）——语义回环。
+        assert_eq!(fs.write_at(f, (BLOCK_SIZE + 200) as u64, b"Z"), Ok(1));
+        let mut z = [0u8; 1];
+        assert_eq!(fs.read_at(f, (BLOCK_SIZE + 200) as u64, &mut z), Ok(1));
+        assert_eq!(z[0], b'Z');
+        // 收缩到 0（与 truncate 终态同谱：读 0 / size 0）。
+        fs.resize(f, 0).expect("resize zero");
+        assert_eq!(fs.metadata(f).expect("meta").size, 0);
+        assert_eq!(fs.read_at(f, 0, &mut one), Ok(0));
+        // 扩域零填充（new_size > size——不写块只落 size）。
+        fs.resize(f, 10).expect("grow");
+        assert_eq!(fs.metadata(f).expect("meta").size, 10);
+        let mut ten = [0u8; 10];
+        assert_eq!(fs.read_at(f, 0, &mut ten), Ok(10));
+        assert_eq!(&ten[..], &[0u8; 10]);
+        // 防御面：目录 resize 拒收 / 越界 vnode NotFound / 容量上界拒收。
+        let dir = fs.create(root, "d", NodeKind::Dir).expect("mkdir");
+        assert_eq!(fs.resize(dir, 0), Err(FsError::IsDirectory));
+        assert_eq!(
+            fs.resize(crate::vfs::VnodeId(999), 0),
+            Err(FsError::NotFound)
+        );
+        let cap = super::FILE_MAX_BLOCKS * BLOCK_SIZE as u64 + 1;
+        assert_eq!(fs.resize(f, cap), Err(FsError::NoSpace));
+    }
+
+    #[test]
+    fn write_at_block_batch_equivalence_and_spans() {
+        let fs = Lfs::format_or_open(dev()).expect("mount");
+        let root = fs.root_vnode();
+        let f = fs.create(root, "w", NodeKind::File).expect("touch");
+        // 跨块界 span（块 0 尾 8 B + 块 1 全块 + 块 2 首 8 B）：一次
+        // write_at 4104 B——块粒度批量三段分片承载。
+        let off = (BLOCK_SIZE - 8) as u64;
+        let mut data = alloc::vec![0u8; BLOCK_SIZE + 16];
+        for (i, b) in data.iter_mut().enumerate() {
+            *b = ((i * 7 + 3) % 256) as u8;
+        }
+        assert_eq!(fs.write_at(f, off, &data), Ok(data.len()));
+        let mut back = alloc::vec![0u8; data.len()];
+        assert_eq!(fs.read_at(f, off, &mut back), Ok(data.len()));
+        assert_eq!(&back[..], &data[..]);
+        // 指定中段覆盖（部分块 RMW：块内其余字节不受扰——patch 落位
+        // 5..7，其余域保持分配零填充）。
+        let patch = b"XY";
+        assert_eq!(fs.write_at(f, 5, patch), Ok(2));
+        let mut chk = [0u8; 16];
+        assert_eq!(fs.read_at(f, 0, &mut chk), Ok(16));
+        assert_eq!(&chk[..5], &[0u8; 5]);
+        assert_eq!(&chk[5..7], b"XY");
+        assert_eq!(&chk[7..], &[0u8; 9]);
+        // 空 data 快径（0 写零副作用）。
+        assert_eq!(fs.write_at(f, 0, &[]), Ok(0));
     }
 
     // ---- M18-② fsck-lite：脏旗 + 故障注入 + 手工腐坏修复族 ----
