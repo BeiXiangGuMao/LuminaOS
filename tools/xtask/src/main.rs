@@ -1287,7 +1287,7 @@ fn smoke_inner_ex(iso_boot: Option<&str>, fw: Option<&BootDomain>) -> bool {
     // 3) 串口日志断言：启动标记 + 十五项自检 + 用户态标记 + TLV 双向
     //    （M31-W1 起：Weave 自举装载证据行在环——机器可验）
     let selftest_marker = format!("LUMINA-SELFTEST-PASS {SELFTEST_EXPECTED}");
-    let required: [&[u8]; 551] = [
+    let required: [&[u8]; 561] = [
         b"LUMINA-BOOT-OK",
         selftest_marker.as_bytes(),
         b"LUMINA-TLV-OK",
@@ -2019,7 +2019,7 @@ fn smoke_inner_ex(iso_boot: Option<&str>, fw: Option<&BootDomain>) -> bool {
         b"LUMINA-T227-OK",
         // M76 六合一批三笔（笔155 DEPTH t228 五件 + 笔156 DESKFS t229
         // 五件 + 笔157 DESKED t230 五件——十五标记双面入列：S8 required
-        // 526→541；M77 +10 → 551）
+        // 526→541；M77 +10 → 551；M78 +10 → 561）
         b"LUMINA-T228-HIST",
         b"LUMINA-T228-COMP",
         b"LUMINA-T228-SPEC",
@@ -2047,6 +2047,18 @@ fn smoke_inner_ex(iso_boot: Option<&str>, fw: Option<&BootDomain>) -> bool {
         b"LUMINA-T232-PERSIST",
         b"LUMINA-T232-NEG",
         b"LUMINA-T232-OK",
+        // M78 双车道批两笔（笔160 DESKEDV2 t233 五件 + 笔161 FILEMANV2
+        // t234 五件——十标记双面入列：S8 required 551→561）
+        b"LUMINA-T233-FIND",
+        b"LUMINA-T233-CLIP",
+        b"LUMINA-T233-PERSIST",
+        b"LUMINA-T233-NEG",
+        b"LUMINA-T233-OK",
+        b"LUMINA-T234-OPS",
+        b"LUMINA-T234-GUI",
+        b"LUMINA-T234-PERSIST",
+        b"LUMINA-T234-NEG",
+        b"LUMINA-T234-OK",
     ];
     let mut ok = tlv_ok;
     for marker in required {
@@ -2279,7 +2291,7 @@ fn longrun_tlv_check(all: &[u8]) -> (bool, bool) {
 fn longrun_boot_fails(serial: &[u8], tlv_ok: bool, resp_checked: bool) -> Vec<String> {
     let mut fails = Vec::new();
     let selftest_marker = format!("LUMINA-SELFTEST-PASS {SELFTEST_EXPECTED}");
-    let markers: [&[u8]; 559] = [
+    let markers: [&[u8]; 569] = [
         b"LUMINA-BOOT-OK",
         selftest_marker.as_bytes(),
         b"LUMINA-TLV-OK",
@@ -2936,7 +2948,7 @@ fn longrun_boot_fails(serial: &[u8], tlv_ok: bool, resp_checked: bool) -> Vec<St
         b"LUMINA-T227-OK",
         // M76 六合一批三笔（笔155 DEPTH t228 五件 + 笔156 DESKFS t229
         // 五件 + 笔157 DESKED t230 五件——十五标记双面入列：longrun
-        // 534→549；M77 +10 → 559）
+        // 534→549；M77 +10 → 559；M78 +10 → 569）
         b"LUMINA-T228-HIST",
         b"LUMINA-T228-COMP",
         b"LUMINA-T228-SPEC",
@@ -2964,6 +2976,18 @@ fn longrun_boot_fails(serial: &[u8], tlv_ok: bool, resp_checked: bool) -> Vec<St
         b"LUMINA-T232-PERSIST",
         b"LUMINA-T232-NEG",
         b"LUMINA-T232-OK",
+        // M78 双车道批两笔（笔160 DESKEDV2 t233 五件 + 笔161 FILEMANV2
+        // t234 五件——十标记双面入列：S8 required 551→561）
+        b"LUMINA-T233-FIND",
+        b"LUMINA-T233-CLIP",
+        b"LUMINA-T233-PERSIST",
+        b"LUMINA-T233-NEG",
+        b"LUMINA-T233-OK",
+        b"LUMINA-T234-OPS",
+        b"LUMINA-T234-GUI",
+        b"LUMINA-T234-PERSIST",
+        b"LUMINA-T234-NEG",
+        b"LUMINA-T234-OK",
     ];
     for marker in markers {
         if find(serial, marker).is_none() {
