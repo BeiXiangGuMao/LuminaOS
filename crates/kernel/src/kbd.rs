@@ -106,6 +106,21 @@ const SENT_PGDN: u8 = 0x86;
 const SENT_HOME: u8 = 0x87;
 /// 0x88 = End（行尾）。
 const SENT_END: u8 = 0x88;
+/// M79-DESKED 选区键族（Shift + E0 键族 → 高位哨兵 0x89..0x8E：
+/// Shift 态在 E0 第二字节拍读取〔Shift 按下是独立 scancode，先于
+/// E0 序列到达——拍内已就位〕；与 ASCII 控制面及 0x81..0x88 基族
+/// 零交叠，消费面安全分流谱维持）。
+const SENT_S_UP: u8 = 0x89;
+/// 0x8A = Shift+Down。
+const SENT_S_DOWN: u8 = 0x8A;
+/// 0x8B = Shift+Left。
+const SENT_S_LEFT: u8 = 0x8B;
+/// 0x8C = Shift+Right。
+const SENT_S_RIGHT: u8 = 0x8C;
+/// 0x8D = Shift+Home（选区至行首）。
+const SENT_S_HOME: u8 = 0x8D;
+/// 0x8E = Shift+End（选区至行尾）。
+const SENT_S_END: u8 = 0x8E;
 
 /// 桌面轮档累积器（M77-FILEMAN/DESKED 桌面滚动车道：PS/2 dz / IMEX
 /// nibble dz / USB wheel 三源合流，正 = 向上滚动〔QEMU 谱两源同极性〕；
@@ -206,17 +221,20 @@ fn feed(sc: u8) {
         return;
     }
     if E0_PEND.swap(false, core::sync::atomic::Ordering::Relaxed) {
+        // M79-DESKED：Shift 态判读（独立 scancode 先到——拍内已就位；
+        // Shift+E0 键族 → 选区哨兵族 0x89..0x8E）。
+        let sft = SHIFT.load(core::sync::atomic::Ordering::Relaxed);
         let sent = match sc {
-            0x48 => Some(SENT_UP),
-            0x50 => Some(SENT_DOWN),
-            0x4B => Some(SENT_LEFT),
-            0x4D => Some(SENT_RIGHT),
+            0x48 => Some(if sft { SENT_S_UP } else { SENT_UP }),
+            0x50 => Some(if sft { SENT_S_DOWN } else { SENT_DOWN }),
+            0x4B => Some(if sft { SENT_S_LEFT } else { SENT_LEFT }),
+            0x4D => Some(if sft { SENT_S_RIGHT } else { SENT_RIGHT }),
             // M77-DESKED：编辑器自由滚动键面四族（E0 49/51/47/4F——
             // 释放域 bit7 置位同旧谱丢弃）。
             0x49 => Some(SENT_PGUP),
             0x51 => Some(SENT_PGDN),
-            0x47 => Some(SENT_HOME),
-            0x4F => Some(SENT_END),
+            0x47 => Some(if sft { SENT_S_HOME } else { SENT_HOME }),
+            0x4F => Some(if sft { SENT_S_END } else { SENT_END }),
             _ => None,
         };
         if let Some(b) = sent {
@@ -259,6 +277,12 @@ fn feed(sc: u8) {
             KBD_DROP.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         }
     }
+}
+
+/// Ctrl 修饰态公共读取面（M79-FILEMAN：Files 窗多选 Ctrl+点击谱——
+/// 桌面指针车道与键盘域同源判读）。
+pub fn ctrl_held() -> bool {
+    CTRL.load(core::sync::atomic::Ordering::Relaxed)
 }
 
 /// 非阻塞单键读取（tty 消费侧）。

@@ -45,8 +45,8 @@ PLT-GOT 全链）。存储走 AHCI NCQ、网络走 e1000 真件、输入走 xHCI
 
 | 指标 | 值 | 证据面 |
 |---|---|---|
-| 裸机自检 | **234/234**（QEMU 退出码 33 自动验收） | census 逐件账单 + 串口短行内化 |
-| CI 冒烟标记 | S8 required **561** + longrun **569** 双面板 | xtask 逐标记串口断言 |
+| 裸机自检 | **236/236**（QEMU 退出码 33 自动验收） | census 逐件账单 + 串口短行内化 |
+| CI 冒烟标记 | S8 required **571** + longrun **579** 双面板 | xtask 逐标记串口断言 |
 | 宿主单元测试 | 全 workspace 绿（prism 76 / kernel 108 / …） | `cargo test` S4 门禁 |
 | 系统调用 ABI | v0.27 | bedrock::abi 契约表 |
 | 一轮冒烟 | 约 7 分钟（11 阶段 fail-fast） | `cargo run -p xtask -- smoke` |
@@ -64,7 +64,7 @@ PLT-GOT 全链）。存储走 AHCI NCQ、网络走 e1000 真件、输入走 xHCI
 | USB（xHCI） | ✅ 可用 | 链式 TRB、中断化、三级集线器级联；HID 键盘/鼠标真件车道；**HID report descriptor 真件解析 + usage 键控精判**（X@1/Y@2/Wheel@3 精确偏移——真件 64 B 五钮三轴对账） |
 | 块设备（AHCI） | ✅ 可用 | 读写扇区、multi-PRDT、FLUSH；NCQ/FPDMA 深度队列与错误恢复；**64 扇区齐宽满额批车道**（8 目×4 KiB 单命令 DMA + 盘外 OOB 探针 fail-visible）；双盘并行车道 |
 | 文件系统 | ✅ 可用 | crystal 格式 v1：WAL、快照、校验和 |
-| shell 与用户程序 | ✅ 可用 | ash 交互 shell；busybox 静态运行；musl 动态程序真执行（自研 ld-lumina.so）；**桌面控制台 22 命令面**（文件族 pwd/cd/ls/cat/mkdir/rm/ren/touch/cp/mv + 历史环/Tab 补全）；**文本编辑器 v2**（自由滚动 + 增量写 + **查找**〔Ctrl+F 步进环绕高亮〕+ **行级剪贴板**〔Ctrl+C/X/V 跨会话持久〕）+ **文件管理器 v2**（滚动/重命名/**右键新建**/cp 复制/mv 移动〔同父 rename 快径 + 跨父搬移〕）on LFS1 |
+| shell 与用户程序 | ✅ 可用 | ash 交互 shell；busybox 静态运行；musl 动态程序真执行（自研 ld-lumina.so）；**桌面控制台 22 命令面**（文件族 pwd/cd/ls/cat/mkdir/rm/ren/touch/cp/mv + 历史环/Tab 补全）；**文本编辑器 v3**（自由滚动 + 增量写 + 查找〔Ctrl+F 步进环绕高亮〕+ **查找替换〔Ctrl+R 双字段/Tab 切换/Enter 单发/Ctrl+A 全量——选区作用域〕** + **选区〔Shift 键族扩展/锚保持/Ctrl+A 全选/Esc 三层分层〕** + 行级剪贴板〔Ctrl+C/X/V 跨会话持久〕）+ **文件管理器 v3**（滚动/重命名/右键新建/cp 复制〔**目录树递归 + force/skip/keep 覆盖谱**〕/mv 移动 + **多选〔Ctrl+点击/Ctrl+A 全选/Ctrl+C/V 跨目录漫游粘贴〕**）on LFS1 |
 | 网络 | ✅ 可用 | e1000 真件；TCP 全谱（握手/重传/零窗探测/被动关闭/快速重传/SACK/连接表拥塞面）；内核 TCP 回显服务（大载荷 + RTO 重传臂 + 幽灵 SYN 硬化域四件）；DNS（CNAME/缓存） |
 | GPU 加速车道 | ✅ 可用（实验） | Fill/Blit/Blend 命令面；ICD 清单扫描（真机 ICD 收口挂账） |
 | 物理真机 | 🔜 挂账 | R1-R8 真机窗口域实测已回填（v1.4）；物理机专属窗窗面成像 + 像素级渲染接线已落域（真机窗 bit24=1 六窗齐现即像素面上屏）；物理值随物理窗口批次清账 |
