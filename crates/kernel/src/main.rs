@@ -14597,7 +14597,7 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
         let unknown_n = d.count;
         d.key(b'\n'); // 空行——提示符回显入环但零派发
         let empty_n = d.count;
-        let disp_ok = help_n == 5 // 横幅 2 + echo 1 + help 输出 2（M76-DEPTH：help 无参两行——清单行 + 用法提示行）
+        let disp_ok = help_n == 6 // 横幅 2 + echo 1 + help 输出 3（M81-DEPTH：26 命令名册两行清单 + 用法提示行；M76 两行谱升三行）
             && unknown_n == help_n + 2 // echo + unknown 行
             && empty_n == unknown_n + 1 // 仅 echo 入环
             && d.cmds == 2; // help + zz 两命令（空行零派发）
@@ -19352,6 +19352,177 @@ fn deskfile_scroll(delta: i32) -> bool {
 
 // ---- 控制台文件命令族（DESKCON 持锁域调用——DESKFS 二级锁序贯） ----
 
+/// `disk`——块设备探测态全谱（M81-①：多源探测链用户可见面——挂载源/
+/// 容量/AHCI 域/ramdisk 兑底域四行概览）。
+fn deskcon_op_disk(con: &mut DeskConState) {
+    let src = block::source();
+    let lbas = block::data_lbas();
+    let ahci = if crate::ahci::found_dev().is_some() {
+        "present"
+    } else {
+        "absent"
+    };
+    let mut vb = [0u8; DESKCON_LINE];
+    let mut n = 0usize;
+    vb[n..n + 4].copy_from_slice(b"src ");
+    n += 4;
+    let sn = block::source_name(src).as_bytes();
+    vb[n..n + sn.len()].copy_from_slice(sn);
+    n += sn.len();
+    vb[n..n + 9].copy_from_slice(b" sectors ");
+    n += 9;
+    n += put_dec(&mut vb[n..], lbas);
+    vb[n..n + 7].copy_from_slice(b" ahci ");
+    n += 7;
+    vb[n..n + ahci.len()].copy_from_slice(ahci.as_bytes());
+    n += ahci.len();
+    vb[n..n + 4].copy_from_slice(b" ram");
+    n += 4;
+    n += put_dec(&mut vb[n..], block::RAM_BLOCKS);
+    con.append(&vb[..n]);
+    // 串口证据行（t239 断言面 + e2e 判读锚）。
+    let mut ev = [0u8; 72];
+    ev[..13].copy_from_slice(b"LUMINA-DISK ");
+    let mut e = 13usize;
+    let take = sn.len().min(32);
+    ev[e..e + take].copy_from_slice(&sn[..take]);
+    e += take;
+    ev[e..e + 10].copy_from_slice(b" sectors=");
+    e += 10;
+    e += put_dec(&mut ev[e..], lbas);
+    crate::console::serial_line_write(&ev[..e]);
+}
+
+/// `mkfs`——真盘显式初始化（M81-①：AHCI 盘 format_or_open 全语义 +
+/// MBR 保护闸〔有主盘拒收〕；ramdisk 域切换后重挂载——文件面立即可用）。
+fn deskcon_op_mkfs(con: &mut DeskConState) {
+    match block::mkfs_real_disk() {
+        Ok(msg) => {
+            // 重挂载：旧域摘除（ramdisk/拒绝态）→ AHCI 源 format_or_open。
+            {
+                *DESKFS.lock() = None;
+            }
+            match meridian::vfs::Lfs::format_or_open(block::DataBlock::arced()) {
+                Ok(lfs) => {
+                    let mut st = DeskFsState {
+                        lfs,
+                        cwd: [0; 64],
+                        clen: 1,
+                    };
+                    st.cwd[0] = b'/';
+                    *DESKFS.lock() = Some(st);
+                    con.append(msg.as_bytes());
+                    deskfs_bump();
+                    crate::console::serial_line_write(b"LUMINA-DESKFS-MKFS src=ahci ok=1");
+                }
+                Err(e) => {
+                    con.append(b"mkfs: format-or-open failed");
+                    let _ = e;
+                }
+            }
+        }
+        Err(e) => con.append(e.as_bytes()),
+    }
+}
+
+/// `ping`——网关 ICMP 回声（M81-②：e1k ARP+ICMP 两相轻量车道——
+/// 10.0.2.2 slirp 网关反射对账）。
+fn deskcon_op_ping(con: &mut DeskConState) {
+    let mut vb = [0u8; DESKCON_LINE];
+    let mut n = 0usize;
+    match crate::e1k::icmp_ping() {
+        Ok(gw) => {
+            vb[n..n + 5].copy_from_slice(b"ping ");
+            n += 5;
+            vb[n] = b'1';
+            n += 1;
+            vb[n] = b'0';
+            n += 1;
+            vb[n..n + 8].copy_from_slice(b".0.2.2 ");
+            n += 7;
+            vb[n..n + 3].copy_from_slice(b"ok ");
+            n += 3;
+            vb[n..n + 3].copy_from_slice(b"gw ");
+            n += 3;
+            for (i, oct) in gw.iter().enumerate() {
+                if i > 0 {
+                    vb[n] = b':';
+                    n += 1;
+                }
+                let hi = (*oct >> 4) as usize;
+                let lo = (*oct & 0xF) as usize;
+                vb[n] = b"0123456789abcdef"[hi];
+                vb[n + 1] = b"0123456789abcdef"[lo];
+                n += 2;
+            }
+            crate::console::serial_line_write(b"LUMINA-PING gw=10.0.2.2 ok=1");
+        }
+        Err(_) => {
+            vb[n..n + 4].copy_from_slice(b"ping");
+            n += 4;
+            vb[n..n + 12].copy_from_slice(b" 10.0.2.2 no ");
+            n += 12;
+            vb[n..n + 5].copy_from_slice(b"reply");
+            n += 5;
+            crate::console::serial_line_write(b"LUMINA-PING gw=10.0.2.2 ok=0");
+        }
+    }
+    con.append(&vb[..n]);
+}
+
+/// `ifconfig`——网卡配置面（M81-②：e1k mac/ip/gw/link 四元——
+/// Network 窗同谱数据的控制台消费面）。
+fn deskcon_op_ifconfig(con: &mut DeskConState) {
+    let mut vb = [0u8; DESKCON_LINE];
+    let mut n = 0usize;
+    match (crate::e1k::mac(), crate::e1k::link_bits()) {
+        (Some(m), Some(_)) => {
+            vb[n..n + 5].copy_from_slice(b"e1k0 ");
+            n += 5;
+            vb[n..n + 4].copy_from_slice(b"mac ");
+            n += 4;
+            for (i, oct) in m.iter().enumerate() {
+                if i > 0 {
+                    vb[n] = b':';
+                    n += 1;
+                }
+                let hi = (*oct >> 4) as usize;
+                let lo = (*oct & 0xF) as usize;
+                vb[n] = b"0123456789abcdef"[hi];
+                vb[n + 1] = b"0123456789abcdef"[lo];
+                n += 2;
+            }
+            vb[n..n + 4].copy_from_slice(b" ip ");
+            n += 4;
+            for (i, oct) in crate::e1k::E1K_IP.iter().enumerate() {
+                if i > 0 {
+                    vb[n] = b'.';
+                    n += 1;
+                }
+                n += put_dec(&mut vb[n..], u64::from(*oct));
+            }
+            vb[n..n + 4].copy_from_slice(b" gw ");
+            n += 4;
+            for (i, oct) in crate::e1k::E1K_GW_IP.iter().enumerate() {
+                if i > 0 {
+                    vb[n] = b'.';
+                    n += 1;
+                }
+                n += put_dec(&mut vb[n..], u64::from(*oct));
+            }
+            vb[n..n + 8].copy_from_slice(b" link up");
+            n += 8;
+        }
+        _ => {
+            vb[n..n + 5].copy_from_slice(b"e1k0 ");
+            n += 5;
+            vb[n..n + 9].copy_from_slice(b"link down");
+            n += 9;
+        }
+    }
+    con.append(&vb[..n]);
+}
+
 /// `pwd`——当前工作目录。
 fn deskcon_op_pwd(con: &mut DeskConState) {
     let g = DESKFS.lock();
@@ -20244,7 +20415,7 @@ const DESKCON_HIST: usize = 8;
 
 /// 命令名册 + 参数谱（M76-DEPTH 单一事实源：help 清单 / help <cmd>
 /// 用法行 / Tab 补全候选三面同源）。
-const DESKCON_CMDS: [(&[u8], &[u8]); 22] = [
+const DESKCON_CMDS: [(&[u8], &[u8]); 26] = [
     (b"help", b"help [cmd] -- command list / usage"),
     (b"ver", b"ver -- version"),
     (b"uptime", b"uptime -- seconds since boot"),
@@ -20264,6 +20435,10 @@ const DESKCON_CMDS: [(&[u8], &[u8]); 22] = [
     (b"touch", b"touch <file> -- create empty file"),
     (b"cp", b"cp <src> <dst> [force|skip|keep] -- copy file/tree"),
     (b"mv", b"mv <src> <dst> [force|skip|keep] -- move file"),
+    (b"disk", b"disk -- block devices / mount source"),
+    (b"mkfs", b"mkfs -- format ahci disk as lfs1 (danger)"),
+    (b"ping", b"ping -- icmp echo to 10.0.2.2"),
+    (b"ifconfig", b"ifconfig -- e1k0 mac/ip/gw/link"),
     (b"reboot", b"reboot -- reset machine"),
     (
         b"open",
@@ -20508,9 +20683,9 @@ impl DeskConState {
     /// （open → app 名 / cd·ls·cat·rm·mkdir·edit·ren → CWD 目录项——
     /// M77-FILEMAN ren 入列）。唯一 → 替换末词 + 尾空格；多义 →
     /// 候选行入回滚环；零命中零动作。v0 记档：目录项候选限 CWD 面
-    /// （带 `/` 的路径段不补全）；候选表定容 26（22 命令 + 4 余量；
+    /// （带 `/` 的路径段不补全）；候选表定容 32（26 命令 + 6 余量；
     /// 目录项超容截断记档——M76 定容 18 越界雷随批收口 + M78 册扩
-    /// 22 员随行升谱）。
+    /// 22 员随行升谱 + M81 册扩 26 员随行升谱）。
     fn complete(&mut self) -> bool {
         let (first, ws, wlen) = self.last_word();
         if wlen == 0 {
@@ -20518,8 +20693,8 @@ impl DeskConState {
         }
         let word = &self.ibuf[ws..ws + wlen];
         // 候选源。
-        let mut cands: [[u8; 31]; 26] = [[0; 31]; 26];
-        let mut clens = [0usize; 26];
+        let mut cands: [[u8; 31]; 32] = [[0; 31]; 32];
+        let mut clens = [0usize; 32];
         let mut nc = 0usize;
         if first {
             for (name, _) in DESKCON_CMDS.iter() {
@@ -20692,8 +20867,13 @@ impl DeskConState {
         match name {
             b"help" => {
                 if args.is_empty() {
+                    // M81：26 命令名册两行承载（DESKCON_LINE 96B 界——
+                    // t228 SPEC 断言锚 = 第二行含 mkdir/reboot/edit）。
                     self.append(
-                        b"commands: help ver uptime mem boot net klog clear echo pwd cd ls cat mkdir rm reboot open edit",
+                        b"commands: help ver uptime mem boot net klog clear echo pwd cd ls cat rm ren",
+                    );
+                    self.append(
+                        b"          mkdir touch cp mv disk mkfs ping ifconfig reboot open edit",
                     );
                     self.append(b"help <cmd> for usage, tab completes");
                 } else {
@@ -20802,6 +20982,10 @@ impl DeskConState {
             b"touch" => deskcon_op_touch(self, args),
             b"cp" => deskcon_op_cp(self, args),
             b"mv" => deskcon_op_mv(self, args),
+            b"disk" => deskcon_op_disk(self),
+            b"mkfs" => deskcon_op_mkfs(self),
+            b"ping" => deskcon_op_ping(self),
+            b"ifconfig" => deskcon_op_ifconfig(self),
             b"reboot" => {
                 self.append(b"rebooting...");
                 do_reboot = true;

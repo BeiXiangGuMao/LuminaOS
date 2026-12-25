@@ -1026,6 +1026,78 @@ pub struct ReadBackReport {
     pub tfd_rb: u32,
 }
 
+/// M81-① 单块读写公共面（BlockDevice 适配——`crate::block` 挂载链消费）：
+/// LBA48 READ/WRITE DMA EXT 单扇区车道，[`issue_dma_cmd`] 全自治复用
+/// （防御性停车道 → 命令头/PRDT/CFIS 重写 → FRE|ST 启 → CI 击发 →
+/// 有界轮询 → 收尾停车道）。
+///
+/// 数据面：单帧 DMA 缓冲**惰性借帧 + 帧内缓存复用**（512 B 块 < 4 KiB
+/// 帧，全库单调用域由 [`crate::block`] 通道锁串行化——帧复用零交叠）。
+/// 布点回读：PxCLB 寄存器 + 命令头 slot0 CTBA（bring-up 布点单事实源，
+/// [`rw_lane_roundtrip`] 同谱零重布点）。
+///
+/// 返回 `None` = 域未就绪（未 bring-up / 帧耗尽）；`Some(false)` = 命令
+/// 未完成（TFES / 轮询超时）；`Some(true)` = 单块完成（读向数据已拷出）。
+pub fn rw_block(
+    lba: u64,
+    is_write: bool,
+    buf: &mut [u8; 512],
+    frames: &FrameAllocator,
+) -> Option<bool> {
+    use bedrock::block::BLOCK_SIZE;
+    let dev = STATE_LOCKED.lock().clone()?;
+    let base = dev.bar5;
+    let preg = port_base(dev.port);
+    let clb = u64::from(rd32(base, preg));
+    let ct = frame_rd64(clb, CLB_OFF + 8);
+    // 单帧 DMA 数据缓冲（惰性借帧——首次调用分配，后续复用）。
+    static RW_FRAME: SpinLock<Option<u64>> = SpinLock::new(None);
+    let mut g = RW_FRAME.lock();
+    let frame = match *g {
+        Some(f) => f,
+        None => {
+            let f = frames.alloc()?;
+            *g = Some(f);
+            f
+        }
+    };
+    const _: () = assert!(bedrock::block::BLOCK_SIZE == 512); // 块宽钉值
+    let _ = BLOCK_SIZE;
+    if is_write {
+        for i in 0..128usize {
+            let w =
+                u32::from_le_bytes([buf[i * 4], buf[i * 4 + 1], buf[i * 4 + 2], buf[i * 4 + 3]]);
+            frame_wr32(frame, i * 4, w);
+        }
+    }
+    let cmd = if is_write {
+        ATA_WRITE_DMA_EXT
+    } else {
+        ATA_READ_DMA_EXT
+    };
+    let rep = issue_dma_cmd(
+        base,
+        preg,
+        clb,
+        ct,
+        cmd,
+        lba,
+        1,
+        &[DmaSeg {
+            phys: frame,
+            bytes: 512,
+        }],
+        is_write,
+    );
+    if rep.done && !is_write {
+        for i in 0..128usize {
+            let w = frame_rd32(frame, i * 4);
+            buf[i * 4..i * 4 + 4].copy_from_slice(&w.to_le_bytes());
+        }
+    }
+    Some(rep.done)
+}
+
 pub fn read_back_verify(frames: &FrameAllocator, lba: u64, count: u16) -> Option<ReadBackReport> {
     let dev = STATE_LOCKED.lock().clone()?;
     let bytes = usize::from(count) * 512;
