@@ -285,6 +285,12 @@ pub fn ctrl_held() -> bool {
     CTRL.load(core::sync::atomic::Ordering::Relaxed)
 }
 
+/// Shift 修饰态公共读取面（M80-FILEMAN v4：Files 窗范围选 Shift+点击
+/// 谱——桌面指针车道与键盘选区域〔0x89..0x8E 哨兵族〕同源判读）。
+pub fn shift_held() -> bool {
+    SHIFT.load(core::sync::atomic::Ordering::Relaxed)
+}
+
 /// 非阻塞单键读取（tty 消费侧）。
 pub fn pop() -> Option<u8> {
     KBD_RING.recv()
