@@ -154,13 +154,15 @@ pub fn probe_chain(ata_ok: [bool; 4], ata_magic: [bool; 4], ahci_ready: bool) ->
     SRC_RAM // 兜底——文件面不降级
 }
 
-/// LFS1 超级块 magic 检查（LBA0 前 4 字节 = "LFS1"）。
-fn lfs1_magic_ok(b0: &[u8; BLOCK_SIZE]) -> bool {
+/// LFS1 超级块 magic 检查（LBA0 前 4 字节 = "LFS1"；pub(crate) ——
+/// t239 语义核消费面）。
+pub(crate) fn lfs1_magic_ok(b0: &[u8; BLOCK_SIZE]) -> bool {
     &b0[0..4] == b"LFS1"
 }
 
-/// MBR 签名检查（LBA0 偏移 510 = 0x55 / 511 = 0xAA——有主文件系统）。
-fn mbr_signed(b0: &[u8; BLOCK_SIZE]) -> bool {
+/// MBR 签名检查（LBA0 偏移 510 = 0x55 / 511 = 0xAA——有主文件系统；
+/// pub(crate)——t239 语义核消费面）。
+pub(crate) fn mbr_signed(b0: &[u8; BLOCK_SIZE]) -> bool {
     b0[510] == 0x55 && b0[511] == 0xAA
 }
 
@@ -179,14 +181,11 @@ pub fn init(log: &mut DualLog) -> bool {
             if i > 0 && ata_ok[0] {
                 break;
             }
-            match disk.identify() {
-                Ok(words) => {
-                    sectors[i] = u64::from(words[60]) | (u64::from(words[61]) << 16);
-                    if sectors[i] > 0 {
-                        ata_ok[i] = true;
-                    }
+            if let Ok(words) = disk.identify() {
+                sectors[i] = u64::from(words[60]) | (u64::from(words[61]) << 16);
+                if sectors[i] > 0 {
+                    ata_ok[i] = true;
                 }
-                Err(_) => {}
             }
         }
     }
@@ -200,7 +199,9 @@ pub fn init(log: &mut DualLog) -> bool {
         if let Some(frames) = crate::vmm::global_frames() {
             if let Some(dev) = crate::ahci::bring_up(frames) {
                 let mut b0 = [0u8; BLOCK_SIZE];
-                if crate::ahci::rw_block(0, false, &mut b0, frames) && lfs1_magic_ok(&b0) {
+                if crate::ahci::rw_block(0, false, &mut b0, frames) == Some(true)
+                    && lfs1_magic_ok(&b0)
+                {
                     ahci_ready = true;
                     ahci_sectors = u64::from(dev.sectors);
                 } else {
@@ -300,7 +301,7 @@ pub fn mkfs_real_disk() -> Result<&'static str, &'static str> {
     };
     // MBR 保护闸（有主文件系统拒收——实机数据保护）。
     let mut b0 = [0u8; BLOCK_SIZE];
-    if !crate::ahci::rw_block(0, false, &mut b0, frames) {
+    if crate::ahci::rw_block(0, false, &mut b0, frames) != Some(true) {
         return Err("mkfs: read LBA0 failed");
     }
     if lfs1_magic_ok(&b0) {
@@ -376,7 +377,7 @@ impl BlockDevice for DataBlock {
                 let Some(frames) = crate::vmm::global_frames() else {
                     return Err(BlockError::NoDevice);
                 };
-                if crate::ahci::rw_block(index, false, dst, frames) {
+                if crate::ahci::rw_block(index, false, dst, frames) == Some(true) {
                     Ok(())
                 } else {
                     Err(BlockError::Io)
@@ -398,7 +399,7 @@ impl BlockDevice for DataBlock {
                 };
                 // 读写共用帧缓冲——src 只读借用经拷贝进可变中间域。
                 let mut buf = *src;
-                if crate::ahci::rw_block(index, true, &mut buf, frames) {
+                if crate::ahci::rw_block(index, true, &mut buf, frames) == Some(true) {
                     Ok(())
                 } else {
                     Err(BlockError::Io)

@@ -1051,7 +1051,7 @@ pub fn rw_block(
     let clb = u64::from(rd32(base, preg));
     let ct = frame_rd64(clb, CLB_OFF + 8);
     // 单帧 DMA 数据缓冲（惰性借帧——首次调用分配，后续复用）。
-    static RW_FRAME: SpinLock<Option<u64>> = SpinLock::new(None);
+    static RW_FRAME: ostd::sync::SpinLock<Option<u64>> = ostd::sync::SpinLock::new(None);
     let mut g = RW_FRAME.lock();
     let frame = match *g {
         Some(f) => f,

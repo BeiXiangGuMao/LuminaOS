@@ -1622,6 +1622,118 @@ pub fn stage_fill_rect(x: i32, y: i32, w: i32, h: i32, color: u32) -> u64 {
     n
 }
 
+/// stage 矩形填充——**行级批量执行核（M81-GPUDESK）**：prism::gfx
+/// `Cmd::Fill` 同构加速谱——逐像素地址翻译退役（旧谱每像素一次
+/// `stage_addr` 页查 + 原子读；本核每行按页界分段、段内首像素单次翻
+/// 译后连续写）。**逐位结果与 [`stage_fill_rect`] 恒等**（同色同域
+/// ——t243 对账锚）。返回填充像素数（含页界分段全域）。
+pub fn stage_fill_rect_batch(x: i32, y: i32, w: i32, h: i32, color: u32) -> u64 {
+    let pages = STAGE_PAGES.load(Ordering::Acquire);
+    if pages == 0 || x < 0 || y < 0 || w <= 0 || h <= 0 {
+        return 0;
+    }
+    let stride = stage_stride_now() as i64;
+    let max_off = (pages as i64) * 4096;
+    let mut n = 0u64;
+    for dy in 0..h {
+        let yy = y + dy;
+        let row_off = yy as i64 * stride + x as i64 * 4;
+        if row_off < 0 || row_off >= max_off {
+            continue; // 行越域（屏外）静默裁剪——px_write 同语义
+        }
+        let mut px0 = 0i64; // 段内相对起点
+        let px_end = w as i64;
+        while px0 < px_end {
+            let off0 = row_off + px0 * 4;
+            if off0 >= max_off {
+                break;
+            }
+            // 页内剩余像素界（段不跨页——页界分段不变式）。
+            let page_px = (4096 - (off0 & 0xFFF)) / 4;
+            let seg = page_px.min(px_end - px0);
+            if seg <= 0 {
+                break;
+            }
+            let Some(addr) = stage_addr(pages, off0 as u64) else {
+                break; // 空洞帧防御（px_write None 滤同谱）
+            };
+            let ptr = addr as *mut u32;
+            for i in 0..seg {
+                // SAFETY: 前置条件 —— 段基址自 stage_addr 界内翻译 + 段
+                //          不跨页（页界分段）+ 像素 4B 对齐；越域路径
+                //          不可达（前置 None/break）。
+                unsafe { core::ptr::write_volatile(ptr.add(i as usize), color) };
+            }
+            n += seg as u64;
+            px0 += seg;
+        }
+    }
+    n
+}
+
+/// stage 矩形混合填充——**行级批量执行核（M81-GPUDESK）**：prism::gfx
+/// `Cmd::Blend` 同构加速谱——段内单次翻译后连续读改写（混合数学与
+/// [`stage_px_blend`] 逐位恒等——alpha 0..255 线性插值 + 四舍五入；
+/// alpha ≥ 255 覆写 / 0 零写）。返回混合像素数。
+pub fn stage_blend_span_batch(x: i32, y: i32, w: i32, h: i32, rgb: u32, alpha: u32) -> u64 {
+    if alpha >= 255 {
+        return stage_fill_rect_batch(x, y, w, h, rgb);
+    }
+    if alpha == 0 {
+        return 0;
+    }
+    let pages = STAGE_PAGES.load(Ordering::Acquire);
+    if pages == 0 || x < 0 || y < 0 || w <= 0 || h <= 0 {
+        return 0;
+    }
+    let stride = stage_stride_now() as i64;
+    let max_off = (pages as i64) * 4096;
+    let a = alpha.min(255);
+    let ch = |c: u32, nv: u32| -> u32 {
+        let v = (c * (255 - a) + nv * a + 127) / 255;
+        v.min(255)
+    };
+    let blend_px = |cur: u32| -> u32 {
+        (ch((cur >> 16) & 0xFF, (rgb >> 16) & 0xFF) << 16)
+            | (ch((cur >> 8) & 0xFF, (rgb >> 8) & 0xFF) << 8)
+            | ch(cur & 0xFF, rgb & 0xFF)
+    };
+    let mut n = 0u64;
+    for dy in 0..h {
+        let yy = y + dy;
+        let row_off = yy as i64 * stride + x as i64 * 4;
+        if row_off < 0 || row_off >= max_off {
+            continue;
+        }
+        let mut px0 = 0i64;
+        let px_end = w as i64;
+        while px0 < px_end {
+            let off0 = row_off + px0 * 4;
+            if off0 >= max_off {
+                break;
+            }
+            let page_px = (4096 - (off0 & 0xFFF)) / 4;
+            let seg = page_px.min(px_end - px0);
+            if seg <= 0 {
+                break;
+            }
+            let Some(addr) = stage_addr(pages, off0 as u64) else {
+                break;
+            };
+            let ptr = addr as *mut u32;
+            for i in 0..seg {
+                // SAFETY: 同 stage_fill_rect_batch 段不变式；读改写各
+                //          volatile 防合并（stage 并发写者域纪律）。
+                let cur = unsafe { core::ptr::read_volatile(ptr.add(i as usize)) };
+                unsafe { core::ptr::write_volatile(ptr.add(i as usize), blend_px(cur)) };
+            }
+            n += seg as u64;
+            px0 += seg;
+        }
+    }
+    n
+}
+
 /// stage 像素混合写（M72 流曜材质域）：读-改-写三步——现值经
 /// [`stage_px_read`] 直取，与 `rgb` 按 alpha（0..255，0 = 全透零写 /
 /// 255 = 不透明覆写）线性插值后写回。三级玻璃材质（背景 10% / 表面

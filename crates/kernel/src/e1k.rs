@@ -1380,17 +1380,10 @@ fn rx_wait(
     None
 }
 
-/// M81-NET 轻量 ICMP ping 公共面（shell `ping` 命令消费——pulse_roundtrip
-/// 的 ARP+ICMP 两相子集，t171 三相谱零扰）：ARP 网关 MAC 实录 → echo
-/// request 击发 → 反射回读（id/seq/载荷/校验和四闸）。返回网关 MAC
-/// （Err = 链路未起 / ARP 无应答 / ICMP 无反射）。
-pub fn icmp_ping() -> Result<[u8; 6], E1kError> {
-    let Some(mac) = mac() else {
-        return Err(E1kError::NotUp);
-    };
-    let arp = arp_roundtrip()?;
-    let gw_mac = arp.sha;
-    let mut f = [0u8; E1K_BUF_SIZE];
+/// ICMP echo request 报文构造面（24 B：type=8/code=0 + cksum + id/seq
+/// 与 16 B 载荷——t240 CORE 语义核消费面与 [`icmp_ping`] 单一事实源）。
+/// 返回 (报文, cksum)——cksum 域已回写报文 [2..4]。
+pub fn icmp_echo_build() -> ([u8; 8 + 16], u16) {
     let mut icmp = [0u8; 8 + 16];
     icmp[0] = 8; // echo request
     icmp[1] = 0;
@@ -1402,6 +1395,21 @@ pub fn icmp_ping() -> Result<[u8; 6], E1kError> {
     }
     let ck = crate::vnet::cksum16(&icmp);
     icmp[2..4].copy_from_slice(&ck.to_be_bytes());
+    (icmp, ck)
+}
+
+/// M81-NET 轻量 ICMP ping 公共面（shell `ping` 命令消费——pulse_roundtrip
+/// 的 ARP+ICMP 两相子集，t171 三相谱零扰）：ARP 网关 MAC 实录 → echo
+/// request 击发 → 反射回读（id/seq/载荷/校验和四闸）。返回网关 MAC
+/// （Err = 链路未起 / ARP 无应答 / ICMP 无反射）。
+pub fn icmp_ping() -> Result<[u8; 6], E1kError> {
+    let Some(mac) = mac() else {
+        return Err(E1kError::NotUp);
+    };
+    let arp = arp_roundtrip()?;
+    let gw_mac = arp.sha;
+    let mut f = [0u8; E1K_BUF_SIZE];
+    let (icmp, _ck) = icmp_echo_build();
     let n =
         eth_ip_frame(&gw_mac, &mac, E1K_IP, E1K_GW_IP, 1, &icmp, &mut f).ok_or(E1kError::BadLen)?;
     tx_frame(&f[..n])?;
