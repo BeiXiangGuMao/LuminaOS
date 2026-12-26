@@ -43,7 +43,14 @@ SECTIONS {
      * 恒等槽缺失 not-present #PF（round-243 实锤：FILES Vec 缓冲
      * 0x4004b8 ∈ PT[0] 洞）。0x600000 起为 PD[3] 2 MiB 大页恒等区，
      * 借根窗口可见性恒成立。 */
-    .kernel_heap 0x600000 (NOLOAD) : ALIGN(4096) {
+    /* M81 模块-堆交叠雷收口：堆基 0x600000 → 0xA00000（16→12 MiB——
+       仍止于 .bss 基 0x1600000 前）。根因：QEMU multiboot 把 initrd 模
+       块排布在最后文件段之后（.data 尾 ~0x3a4000 起向上生长），而
+       .kernel_heap 为 NOLOAD 段——QEMU 不知情，模块尾段越 0x600000 即
+       被堆开机清用覆写（M80 基线余量仅 0x2898 B；M81 代码 +15 KB 即
+       破界——t161 musl 解释器尾段零化 → ring3 NULL 解引确定性死点实
+       录）。挪基后模块余量 ~4 MiB。 */
+    .kernel_heap 0xA00000 (NOLOAD) : ALIGN(4096) {
         *(.kernel_heap)
     }
 
