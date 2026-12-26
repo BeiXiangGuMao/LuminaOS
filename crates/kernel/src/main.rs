@@ -27479,10 +27479,32 @@ fn desktop_fastboot_deferred_step(log: &mut DualLog, step: &mut u8) {
             }
         }
         7 => {
+            // **M81-NET：e1k 网络车道桌面域武装**（fastboot 补位——M74
+            // USB-PTR-ARM 同谱根修：旧谱 e1k::bring_up 唯一调用面 =
+            // 自检域 t165 族，fastboot 桌面路径（实机 ISO 缺省入口）零
+            // 武装 = ping/ifconfig 命令域在实机桌面永不工作〔mac() 门
+            // 面 NotUp → "no reply"〕。自检域已武装（mac() 在册）即幂
+            // 等；零 e1000 拓扑 soft 退让零扰（brought=0 如实显形——
+            // 桌面驻留保持）。
+            if e1k::mac().is_none() {
+                let brought = vmm::global_frames().and_then(e1k::bring_up);
+                let _ = writeln!(
+                    log,
+                    "LUMINA-E1K-ARM brought={} (fastboot 延后域——e1k 网络车道桌面武装：ping/ifconfig 命令面 + Network 窗数据面实机即用域)",
+                    brought.is_some() as u8
+                );
+            } else {
+                let _ = writeln!(
+                    log,
+                    "LUMINA-E1K-ARM skip=1 (自检域 t165 族已武装——幂等跳过零重复 bring-up)"
+                );
+            }
+        }
+        8 => {
             desktop_face_refresh_status();
             let _ = writeln!(
                 log,
-                "LUMINA-FASTBOOT-SERVICES-UP ms={} (延后服务谱收口——wayland/aux/wheel/usb-ptr 全谱入场)",
+                "LUMINA-FASTBOOT-SERVICES-UP ms={} (延后服务谱收口——wayland/aux/wheel/usb-ptr/e1k 全谱入场)",
                 ostd::time::now_ms()
             );
         }

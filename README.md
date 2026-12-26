@@ -45,8 +45,8 @@ PLT-GOT 全链）。存储走 AHCI NCQ、网络走 e1000 真件、输入走 xHCI
 
 | 指标 | 值 | 证据面 |
 |---|---|---|
-| 裸机自检 | **238/238**（QEMU 退出码 33 自动验收） | census 逐件账单 + 串口短行内化 |
-| CI 冒烟标记 | S8 required **581** + longrun **589** 双面板 | xtask 逐标记串口断言 |
+| 裸机自检 | **244/244**（QEMU 退出码 33 自动验收） | census 逐件账单 + 串口短行内化 |
+| CI 冒烟标记 | S8 required **613** + longrun **621** 双面板 | xtask 逐标记串口断言 |
 | 宿主单元测试 | 全 workspace 绿（prism 76 / kernel 108 / …） | `cargo test` S4 门禁 |
 | 系统调用 ABI | v0.27 | bedrock::abi 契约表 |
 | 一轮冒烟 | 约 7 分钟（11 阶段 fail-fast） | `cargo run -p xtask -- smoke` |
@@ -64,9 +64,9 @@ PLT-GOT 全链）。存储走 AHCI NCQ、网络走 e1000 真件、输入走 xHCI
 | USB（xHCI） | ✅ 可用 | 链式 TRB、中断化、三级集线器级联；HID 键盘/鼠标真件车道；**HID report descriptor 真件解析 + usage 键控精判**（X@1/Y@2/Wheel@3 精确偏移——真件 64 B 五钮三轴对账） |
 | 块设备（AHCI） | ✅ 可用 | 读写扇区、multi-PRDT、FLUSH；NCQ/FPDMA 深度队列与错误恢复；**64 扇区齐宽满额批车道**（8 目×4 KiB 单命令 DMA + 盘外 OOB 探针 fail-visible）；双盘并行车道 |
 | 文件系统 | ✅ 可用 | crystal 格式 v1：WAL、快照、校验和 |
-| shell 与用户程序 | ✅ 可用 | ash 交互 shell；busybox 静态运行；musl 动态程序真执行（自研 ld-lumina.so）；**桌面控制台 22 命令面**（文件族 pwd/cd/ls/cat/mkdir/rm/ren/touch/cp/mv + 历史环/Tab 补全）；**文本编辑器 v4**（自由滚动 + 增量写 + 查找〔Ctrl+F 步进环绕高亮〕+ 查找替换〔Ctrl+R 双字段/Tab 切换/Enter 单发/Ctrl+A 全量——选区作用域〕 + 选区〔Shift 键族扩展/锚保持/Ctrl+A 全选/Esc 三层分层〕 + 行级剪贴板〔无选区谱〕 + **字符级剪贴板〔选区 Ctrl+C/X/V——跨行序列化/切接/多行原子插入〕** + **撤销栈〔Ctrl+Z 16 拍回滚——堆域快照环〕** + **行号栏〔右对齐两列 + 滚动同步〕**）+ **文件管理器 v4**（滚动/重命名/右键新建/cp 复制〔目录树递归 + force/skip/keep 覆盖谱〕/mv 移动〔**force/skip/keep 覆盖谱**〕 + 多选〔Ctrl+点击/Ctrl+A 全选/Ctrl+C/V 跨目录漫游粘贴〕 + **范围选〔Shift+点击锚区间〕** + **拖放〔行拖至目录/上溯行——阈值激活 + 拒收谱缺省〕**）on LFS1 |
-| 网络 | ✅ 可用 | e1000 真件；TCP 全谱（握手/重传/零窗探测/被动关闭/快速重传/SACK/连接表拥塞面）；内核 TCP 回显服务（大载荷 + RTO 重传臂 + 幽灵 SYN 硬化域四件）；DNS（CNAME/缓存） |
-| GPU 加速车道 | ✅ 可用（实验） | Fill/Blit/Blend 命令面；ICD 清单扫描（真机 ICD 收口挂账） |
+| shell 与用户程序 | ✅ 可用 | ash 交互 shell；busybox 静态运行；musl 动态程序真执行（自研 ld-lumina.so）；**桌面控制台 26 命令面**（文件族 pwd/cd/ls/cat/mkdir/rm/ren/touch/cp/mv + 历史环/Tab 补全 + **disk/mkfs 挂载链** + **ping/ifconfig 网络面**）；**文本编辑器 v5**（自由滚动 + 增量写 + 查找〔Ctrl+F 步进环绕高亮〕 + 查找替换〔Ctrl+R 双字段/Tab 切换/Enter 单发/Ctrl+A 全量——选区作用域〕 + 选区〔Shift 键族扩展/锚保持/Ctrl+A 全选/Esc 三层分层〕 + 行级剪贴板〔无选区谱〕 + 字符级剪贴板〔选区 Ctrl+C/X/V——跨行序列化/切接/多行原子插入〕 + 撤销栈〔Ctrl+Z 16 拍回滚——堆域快照环〕 + **重做〔Ctrl+Y 前滚——undo/redo 互逆对拍 + 分支退役〕** + 行号栏〔右对齐两列 + 滚动同步〕 + **行跳转〔Ctrl+G 行域——1 基行号/钳末行/视口跟随〕**）+ **文件管理器 v5**（滚动/重命名/右键新建/cp 复制〔目录树递归 + force/skip/keep 覆盖谱〕/mv 移动〔force/skip/keep 覆盖谱〕 + 多选〔Ctrl+点击/Ctrl+A 全选/Ctrl+C/V 跨目录漫游粘贴〕 + 范围选〔Shift+点击锚区间〕 + 拖放〔行拖至目录/上溯行 + **目录源递归搬移** + **Ask 覆盖确认通道〔overwrite y/n〕**〕）on LFS1〔**多源探测链——实机硬盘/AHCI/IDE/ramdisk 兜底**〕 |
+| 网络 | ✅ 可用 | e1000 真件（**fastboot 桌面域武装——ping/ifconfig 实机即用**）；TCP 全谱（握手/重传/零窗探测/被动关闭/快速重传/SACK/连接表拥塞面）；内核 TCP 回显服务（大载荷 + RTO 重传臂 + 幽灵 SYN 硬化域四件）；DNS（CNAME/缓存）；**ping ICMP 回声命令面 + ifconfig 四元** |
+| GPU 加速车道 | ✅ 可用（实验） | Fill/Blit/Blend 命令面；**桌面渲染接线〔Fill/Blend 批量执行核——与逐像素谱逐位恒等 + GPUDESK 周期证据行〕**；ICD 清单扫描（真机 ICD 收口挂账） |
 | 物理真机 | 🔜 挂账 | R1-R8 真机窗口域实测已回填（v1.4）；物理机专属窗窗面成像 + 像素级渲染接线已落域（真机窗 bit24=1 六窗齐现即像素面上屏）；物理值随物理窗口批次清账 |
 
 ## 快速开始
@@ -192,12 +192,15 @@ e2e 实测 PASS**（开窗/关闭/拖拽 +120px 落位/恢复全链像素断言�
 **流曜 Fluid Glass 桌面**（LUM-ART-003 落地首割 + M73 二割）：四停渐变
 壁纸（深夜幕→曜紫→靛蓝→深海）+ 三条极光带 + Panel 48px（品牌/工作区
 2×3 点阵/状态/时钟）+ Dock 72px 悬浮圆角玻璃舱（r-2xl + glyph 48 档图
-标四枚〔terminal = `>_` 提示符纯形〕+ 悬停 1.05× 提亮 + 活性点）+
+标四枚〔terminal = `>_` 提示符纯形〕+ **macOS 式邻近放大〔悬停 1.05 峰值/邻槽半峰
+1.025/|d|≥2 归一——单调衰减序〕** + 活性点）+
 Hero 玻璃卡（wordmark + 渐变下划线 + **投影景深双层** + **信息块整块
 居中**）+ 工作区活动点 BEAT 呼吸 + 标签/次级文本对比度提亮。暗色白纱
 玻璃三档（Panel 13% / Dock 15% / 卡 19%——指南表 2-3）+ 高光描边；绘
 制原语四件随批（stage_px_blend / stage_round_span /
-stage_fill_round_blend / stage_round_stroke）。桌面 face（M70 美化改版
+stage_fill_round_blend / stage_round_stroke）。**窗口升入动画**（y_off 24→0 SNAPPY 弹簧步进——iOS 式入场动效）
++ **桌面渲染 GPU 命令管线接线**（Fill/Blend 行级批量执行核——GPUDESK
+周期证据行）。桌面 face（M70 美化改版
 → M72 流曜重塑 → M73 窗口化）入场即真画面，BEAT 行 `ticks` 每拍递增
 = GUI 活体自证。像素级验证域：`-vga vmware` 流曜全采样精确（含 M73
 投影带/活性点暗态升谱）+ OVMF UEFI 回退谱 + 横幅车道 + 温复位二次引
