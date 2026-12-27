@@ -266,6 +266,12 @@ pub const DEV_DESC_LEN: u16 = 18;
 /// 配置描述符族定长（config 9 + iface 9 + hid 9 + ep 7 = 34 B——
 /// QEMU usb-hid 描述符谱，链式 TD 跨 TRB 域宽锚）。
 pub const CFG_DESC_LEN: u16 = 34;
+/// **M82-HWFIX 硬件批 b**：HID 配置族读长（96 B——复合器件双接口 +
+/// 类描述符 + 端点全谱承载；m6.5 消费面〔kbd 域 CFG_DESC_LEN 34 谱不
+/// 变〕）。
+pub const HID_CFG_READ_LEN: u16 = 96;
+/// HID 报告描述符读长（64 B 防御界——鼠标描述符典型 ≤ 60 B）。
+pub const HID_REPORT_DESC_LEN: u16 = 64;
 
 // ---------------------------------------------------------------------------
 // USB 集线器域事实源（M59-USBHUB 笔112——QEMU hw/usb/dev-hub.c 源码实录）
@@ -750,6 +756,9 @@ pub struct XhciDev {
     pub mouse_slot_state: u32,
     /// mouse EP1 IN 上下文状态回读（Running = 1——取证面）。
     pub mouse_ep1_state: u32,
+    /// **M82-HWFIX 硬件批 b**：mouse 报告解码布局（boot 谱 = (8,8,8) 同
+    /// 谱；报告谱 = 报告描述符解析产出）。
+    pub mouse_layout: HidMouseLayout,
     /// **直连绝对指针器件（usb-tablet）Device Slot ID**（M74-USBPTR
     /// ——根口第三器件 Enable Slot 兑现域；0 = tablet 缺席 soft 域）。
     pub tablet_slot: u32,
@@ -1116,6 +1125,11 @@ pub fn bring_up(frames: &FrameAllocator) -> Option<XhciDev> {
         mouse_octx: 0,
         mouse_slot_state: 0,
         mouse_ep1_state: 0,
+        mouse_layout: HidMouseLayout {
+            btn_bits: 8,
+            x_bits: 8,
+            y_bits: 8,
+        },
         tablet_slot: 0,
         tablet_port: 0,
         tablet_ep0: RingState::new(0),
@@ -1963,10 +1977,209 @@ pub fn hub_poll_sts(dev: &mut XhciDev) -> Option<[u8; HUB_STS_LEN]> {
     None // 预算耗尽（无悬挂变更——NAK 域）
 }
 
+// ---- M82-HWFIX 硬件批 b：HID 通用描述符链走查 + 报告描述符解析 ----
+//
+// 固定偏移雷收口（m6.5 原谱：bInterfaceProtocol @16 + EP @31..33 假设
+// 「配置 9 B + 接口 9 B + HID 类描述符 9 B + 端点 7 B」单接口紧排——
+// 复合器件〔无线 dongle：kbd + mouse 双接口〕/报告谱器件〔无 boot 协
+// 议〕/厂商扩展描述符均越界错读）。本批三件套：
+//   - [`hid_find_iface`]：bLength/bDescriptorType 步进链走查——全部
+//     HID 接口收集 + 各自跨度内中断 IN 端点配对；boot mouse（0x02）
+//     优先，无则报告谱接口（0x00——tablet/报告鼠标分流承载）。
+//   - [`hid_parse_report_desc`]：HID 报告描述符最小解析（Usage Page/
+//     Usage/Report Size/Report Count/Input 五族短项——Button 位域 +
+//     Generic Desktop X/Y 位宽提取）。
+//   - [`hid_decode_mouse`]：通用报告解码（btn 位域 + X/Y 8/16 位补码
+//     ——8 位谱与 boot 报告字节同一〔QEMU 域字节谱零扰〕）。
+
+/// HID 接口绑定谱（通用链走查产出——m6.5 固定偏移域全数收口）。
+#[derive(Clone, Copy, Debug)]
+pub struct HidIface {
+    /// bInterfaceNumber（报告描述符请求 wIndex 域）。
+    pub num: u8,
+    /// bInterfaceProtocol（0x00 = 无 boot 协议〔报告谱——tablet/报告
+    /// 鼠标由报告描述符判读分流〕；0x01 = kbd；0x02 = boot mouse）。
+    pub proto: u8,
+    /// EP wMaxPacketSize。
+    pub maxpkt: u32,
+    /// EP bInterval。
+    pub interval: u32,
+}
+
+/// 配置描述符链通用走查（纯函数）：步进 bLength（畸形长度防御终止）；
+/// 接口（type 0x04）类 0x03 收集 + 跨度内端点（type 0x05）中断 IN 配
+/// 对（bmAttributes 0x03 + 方向位 0x80）。绑定谱优先级：boot mouse
+/// （0x02）＞ 报告谱（0x00）＞ None（无 HID 接口/无端点）。
+pub fn hid_find_iface(cfg: &[u8]) -> Option<HidIface> {
+    let mut best: Option<HidIface> = None;
+    let mut i = 0usize;
+    let mut iface: Option<(u8, u8)> = None; // (num, proto) —— 当前接口跨度
+    while i + 2 <= cfg.len() {
+        let bl = cfg[i] as usize;
+        let ty = cfg[i + 1];
+        if bl < 2 || i + bl > cfg.len() {
+            break; // 畸形长度——防御性终止
+        }
+        match ty {
+            0x04 => {
+                // 接口描述符：bInterfaceNumber @2 / class @5 / proto @7。
+                if bl >= 8 {
+                    let num = cfg[i + 2];
+                    let class = cfg[i + 5];
+                    let proto = cfg[i + 7];
+                    iface = if class == 0x03 {
+                        Some((num, proto))
+                    } else {
+                        None
+                    };
+                }
+            }
+            0x05 => {
+                // 端点描述符：addr @2 / attr @3 / wMaxPacketSize @4..6 /
+                // bInterval @6。
+                let Some((num, proto)) = iface else {
+                    i += bl;
+                    continue; // 非 HID 接口跨度——端点零消费
+                };
+                if bl >= 7 {
+                    let addr = cfg[i + 2];
+                    let attr = cfg[i + 3] & 0x03;
+                    if attr == 0x03 && addr & 0x80 != 0 {
+                        let maxpkt = u32::from(cfg[i + 4]) | u32::from(cfg[i + 5]) << 8;
+                        let interval = u32::from(cfg[i + 6]);
+                        let cand = HidIface {
+                            num,
+                            proto,
+                            maxpkt,
+                            interval,
+                        };
+                        // 绑定优先级：boot mouse（0x02）＞ 报告谱
+                        // （0x00）；同谱保持首个（复合 dongle 域顺序
+                        // 稳定性承载）。
+                        best = match best {
+                            None => Some(cand),
+                            Some(b) if b.proto == 0x02 => Some(b),
+                            Some(_) if cand.proto == 0x02 => Some(cand),
+                            Some(b) => Some(b),
+                        };
+                    }
+                }
+            }
+            _ => {}
+        }
+        i += bl;
+    }
+    // 报告谱接口仅当无 boot mouse 时承载（tablet/报告鼠标分流）。
+    match best {
+        Some(b) if b.proto == 0x02 || b.proto == 0x00 => Some(b),
+        _ => None,
+    }
+}
+
+/// HID 报告描述符最小解析谱（纯函数）：短项（1 B 头 + 0..4 B 数据）
+/// 步进——Usage Page（global）/Usage（local）/Report Size/Report Count
+/// /Input 五族；Button 页（0x09）Input 拍 btn = size × count；Generic
+/// Desktop 页（0x01）Usage X（0x30）/Y（0x31）Input 拍位宽提取。
+#[derive(Clone, Copy, Debug)]
+pub struct HidMouseLayout {
+    /// 按钮位域宽（位）。
+    pub btn_bits: u32,
+    /// X 轴位宽（8 = 相对 8 位补码 boot 同谱 / 16 = 16 位谱）。
+    pub x_bits: u32,
+    /// Y 轴位宽。
+    pub y_bits: u32,
+}
+
+/// 报告描述符解析（返回 None = 畸形/无鼠标三件域）。
+pub fn hid_parse_report_desc(d: &[u8]) -> Option<HidMouseLayout> {
+    let mut page = 0u32;
+    let mut usages = [0u32; 8]; // 局部 Usage 队列（X/Y 同域 Input 承载）
+    let mut uqn = 0usize;
+    let mut rsize = 0u32;
+    let mut rcount = 1u32;
+    let mut btn = 0u32;
+    let mut xb = 0u32;
+    let mut yb = 0u32;
+    let mut i = 0usize;
+    while i < d.len() {
+        let b0 = d[i];
+        let size = (b0 & 0x03) as usize;
+        let ty = (b0 >> 2) & 0x03;
+        let tag = (b0 >> 4) & 0x0F;
+        if size == 3 || i + 1 + size > d.len() {
+            return None; // 长项/越界——v0 不承载
+        }
+        let mut v: u32 = 0;
+        for (k, b) in d[i + 1..i + 1 + size].iter().enumerate() {
+            v |= u32::from(*b) << (8 * k);
+        }
+        match (ty, tag) {
+            (1, 0x0) => page = v, // Usage Page（global）
+            (2, 0x0) => {
+                // Usage（local）：入队（容量 8 溢出丢弃——防御域）。
+                if uqn < usages.len() {
+                    usages[uqn] = v;
+                    uqn += 1;
+                }
+            }
+            (1, 0x7) => rsize = v,  // Report Size
+            (1, 0x9) => rcount = v, // Report Count（tag 0x9——HID 项编码域：0x95）
+            (0, 0x8) => {
+                // Input（main）：当前字段收口（局部 Usage 队列消费——
+                // X/Y 同域 Input 多 Usage 承载）。
+                if page == 0x09 {
+                    btn = (rsize.saturating_mul(rcount)).min(8);
+                } else if page == 0x01 {
+                    for &u in usages.iter().take(uqn) {
+                        if u == 0x30 {
+                            xb = rsize;
+                        } else if u == 0x31 {
+                            yb = rsize;
+                        }
+                    }
+                }
+                uqn = 0; // 队列清（字段边界）
+            }
+            _ => {}
+        }
+        i += 1 + size;
+    }
+    if btn > 0 && xb > 0 && yb > 0 {
+        Some(HidMouseLayout {
+            btn_bits: btn,
+            x_bits: xb,
+            y_bits: yb,
+        })
+    } else {
+        None
+    }
+}
+
+/// 通用鼠标报告解码（纯函数）：btn 位域 + X/Y 补码（8 位 = 字节补码
+/// boot 同谱 / 16 位 = 小端 u16 补码）；产出 (btn, dx, dy)。
+pub fn hid_decode_mouse(rep: &[u8; 8], l: &HidMouseLayout) -> (u8, i32, i32) {
+    let btn_mask = if l.btn_bits >= 8 {
+        0xFF
+    } else {
+        (1u8 << l.btn_bits) - 1
+    };
+    let btn = rep[0] & btn_mask;
+    let (dx, dy) = if l.x_bits == 16 && l.y_bits == 16 {
+        let x = i16::from_le_bytes([rep[1], rep[2]]);
+        let y = i16::from_le_bytes([rep[3], rep[4]]);
+        (i32::from(x), i32::from(y))
+    } else {
+        (i32::from(rep[1] as i8), i32::from(rep[2] as i8))
+    };
+    (btn, dx, dy)
+}
+
 /// 直连指针器件（usb-mouse）枚举臂（M62-MOUSEEP1 笔137——根口二次走查
 /// 与三段命令链）：PORTSC 走查跳过主器件口 → Enable Slot → Address
 /// Device（RouteString 0——直连根口域）→ 器件描述符类判读（非 hub）→
-/// Configure Endpoint（EP1 IN maxpkt 4 / interval 10）。
+/// Configure Endpoint（EP1 IN maxpkt 4 / interval 10）。**M82-HWFIX 硬
+/// 件批 b**：m6.5/m7 域消费通用链走查与报告描述符解析（hid_find_
+/// iface / hid_parse_report_desc / hid_decode_mouse 三件套）。
 ///
 /// 返回：`true` = 兑现或器件缺席（soft 域——mouse_slot = 0 零扰）；
 /// `false` = 在位枚举失（fail-visible——bring-up None 同谱纪律）。
@@ -2106,15 +2319,17 @@ fn mouse_attach(dev: &mut XhciDev, frames: &FrameAllocator) -> bool {
     if dd[0] != 0x12 || dd[4] == USB_CLASS_HUB {
         return false; // bLength/类码失配——fail-visible
     }
-    // (m6.5) 配置描述符族读 + 接口协议判读（M74-USBPTR 类型驱动绑定域）：
-    //        bInterfaceProtocol @16——0x02 = boot mouse（mouse 绑定原谱）/
-    //        0x00 = 绝对指针 tablet 谱（**同槽移交 tablet 绑定**——实机单
-    //        tablet 器件域：mouse 走查口先遇 tablet 即移交，不误绑 maxpkt）。
-    //        读失/域外谱 = 回退原谱（类型未知按 mouse 硬参数——M73 前行
-    //        为面继承，QEMU 域字节谱不变〔协议 0x02 + maxpkt 4 + iv 10〕）。
-    let mut proto: u8 = 0xFF;
-    let mut ep_maxpkt: u32 = MOUSE_REPORT_LEN as u32;
-    let mut ep_interval: u32 = 10;
+    // (m6.5) 配置描述符族读 + **M82-HWFIX 硬件批 b 通用链走查**（固定
+    //        偏移雷收口：复合器件〔无线 dongle kbd+mouse 双接口〕/报告谱
+    //        器件/厂商扩展描述符全承载——hid_find_iface 步进走查单源）：
+    //        boot mouse（0x02）优先 / 报告谱（0x00）由报告描述符判读分
+    //        流〔16 位 X/Y = tablet 绝对谱——同槽移交 tablet 绑定；否则
+    //        相对报告鼠标——mouse 绑定 + 布局解码〕。读失/域外谱 = 回退
+    //        原谱（类型未知按 mouse 硬参数——M73 前行为面继承，QEMU 域
+    //        字节谱不变〔协议 0x02 + maxpkt 4 + iv 10〕）。
+    let (mut proto, mut ep_maxpkt, mut ep_interval): (u8, u32, u32) =
+        (0xFF, MOUSE_REPORT_LEN as u32, 10);
+    let mut hid_num: u8 = 0; // 报告描述符请求 wIndex 域（接口号）
     if let Some(ca) = frames.alloc() {
         let mut m_ep0c = dev.mouse_ep0;
         let (_pa2, _sa2, cfg_ok) = ctl_data_status(
@@ -2125,21 +2340,59 @@ fn mouse_attach(dev: &mut XhciDev, frames: &FrameAllocator) -> bool {
             GET_DESCRIPTOR_REQ,
             0x0200,
             0,
-            CFG_DESC_LEN,
-            &[(ca, u32::from(CFG_DESC_LEN))],
+            HID_CFG_READ_LEN,
+            &[(ca, u32::from(HID_CFG_READ_LEN))],
         );
         dev.mouse_ep0 = m_ep0c;
         if cfg_ok {
-            if let Some(cd) = desc_read(ca, CFG_DESC_LEN as usize) {
-                let p = cd[16]; // bInterfaceProtocol（iface 域第 8 字节）
-                let mp = u32::from(cd[31]) | u32::from(cd[32]) << 8; // EP wMaxPacketSize
-                let iv = u32::from(cd[33]); // EP bInterval
-                if (p == 0x02 || p == 0x00) && (1..=64).contains(&mp) && (1..=255).contains(&iv) {
-                    proto = p;
-                    ep_maxpkt = mp;
-                    ep_interval = iv;
+            if let Some(cd) = desc_read(ca, HID_CFG_READ_LEN as usize) {
+                if let Some(hi) = hid_find_iface(&cd[..HID_CFG_READ_LEN as usize]) {
+                    if (1..=64).contains(&hi.maxpkt) && (1..=255).contains(&hi.interval) {
+                        proto = hi.proto;
+                        ep_maxpkt = hi.maxpkt;
+                        ep_interval = hi.interval;
+                        hid_num = hi.num;
+                    }
                 }
             }
+        }
+    }
+    // (m7-分支A) tablet/report 鼠标分流（M82-HWFIX 硬件批 b）：协议
+    //           0x00（无 boot 协议）器件——报告描述符（GET_DESCRIPTOR
+    //           0x2200 wIndex=接口号）解析判读：X/Y 16 位 = 绝对指针
+    //           tablet 谱〔同槽移交 tablet 绑定——原谱维持〕；8 位相对
+    //           = 报告谱鼠标〔mouse 绑定 + 布局解码承载——原固定偏移
+    //           域误绑 tablet 的实机雷收口〕；读失 = tablet 原谱（QEMU
+    //           usb-tablet 域字节谱零扰）。
+    if proto == 0x00 {
+        let mut layout: Option<HidMouseLayout> = None;
+        if let Some(ra) = frames.alloc() {
+            let mut m_ep0r = dev.mouse_ep0;
+            let (_pa3, _sa3, rd_ok) = ctl_data_status(
+                dev,
+                mslot,
+                &mut m_ep0r,
+                0x81, // bmRequestType：设备到宿主 + 类 + 接口域（HID 报告描述符）
+                GET_DESCRIPTOR_REQ,
+                0x2200, // 报告描述符类型 + 接口 0 偏移（wValue 高字节 = 0x22）
+                u16::from(hid_num),
+                HID_REPORT_DESC_LEN,
+                &[(ra, u32::from(HID_REPORT_DESC_LEN))],
+            );
+            dev.mouse_ep0 = m_ep0r;
+            if rd_ok {
+                if let Some(rd) = desc_read(ra, HID_REPORT_DESC_LEN as usize) {
+                    layout = hid_parse_report_desc(&rd[..HID_REPORT_DESC_LEN as usize]);
+                }
+            }
+        }
+        match layout {
+            Some(l) if l.x_bits != 16 || l.y_bits != 16 => {
+                // 报告谱相对鼠标：mouse 绑定 + 布局（m7-分支B 承载）。
+                dev.mouse_layout = l;
+                proto = 0x02; // 分流标记（分支 B 绑定谱复用——mut 绑定域）
+            }
+            _ => {} // 16 位绝对谱（或读失缺省）——tablet 移交域维持
         }
     }
     // (m7-分支A) tablet 谱同槽移交：绝对指针器件（protocol 0x00）绑定为
@@ -2255,8 +2508,15 @@ pub fn mouse_poll_report(dev: &mut XhciDev) -> Option<[u8; MOUSE_REPORT_LEN]> {
                     // SAFETY: 数据帧域内 1 B volatile 读。
                     *b = unsafe { read_volatile((dev.mouse_ep1_data + i as u64) as *const u8) };
                 }
+                // **M82-HWFIX 硬件批 b**：布局解码（boot 谱 = (8,8,8)
+                // 与原字节流同一〔QEMU 域零扰〕；报告谱 = 按钮位域 +
+                // 8/16 位补码轴——boot 形态再编码统一出域）。
+                let l = dev.mouse_layout;
+                let (btn, dx, dy) = hid_decode_mouse(&rep, &l);
                 let mut out = [0u8; MOUSE_REPORT_LEN];
-                out.copy_from_slice(&rep[..MOUSE_REPORT_LEN]);
+                out[0] = btn;
+                out[1] = dx.clamp(-128, 127) as i8 as u8;
+                out[2] = dy.clamp(-128, 127) as i8 as u8;
                 return Some(out);
             }
             // 其他事件（EP0/端口变/kbd 槽）吞入继续

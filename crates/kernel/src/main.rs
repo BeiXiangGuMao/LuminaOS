@@ -113,7 +113,7 @@ const HEAP_SIZE: usize = 12 * 1024 * 1024;
 ///   八命令 + 回滚环覆写〕+ 笔154 FACEPERF t227 行段规划与等价性
 ///   〔段边界/位图 + 逐像素参考谱全区间对账 + 退化域〕，SELFTEST
 ///   225→227/227）。
-const SELFTEST_TOTAL: usize = 250;
+const SELFTEST_TOTAL: usize = 251;
 
 /// M60-SLIRPEXT 外部真会话承接引导旗标（multiboot1 cmdline 含
 /// "netecho" 置位——批跑收口域分流闸）。
@@ -19320,6 +19320,129 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
     //      复）+ ACPI S5 关机谱（FADT 发现 + \_S5 解析 + shutdown 命令）。
     let t250 = t250_run(&mut log);
     report(&mut log, t250, "hwfix-memshut");
+
+    /// t251 xHCI HID 通用链走查 + 报告描述符解析（M82-HWFIX 硬件批 b）：
+    /// WALK/LAYOUT/DECODE/NEG 四段判据——承用户令「不是很标准的 hid 鼠
+    /// 标启动后系统不识别」（复合 dongle/报告谱器件承载）。
+    fn t251_run(log: &mut DualLog) -> bool {
+        let mut ok = true;
+        // ---- WALK 段：描述符链走查金值（标准 34 B 谱 / 复合 dongle 双
+        //      接口 / 报告谱接口——固定偏移雷收口判据）----
+        //      标准链：cfg(9) + iface(HID boot mouse proto 2) + hid(9) +
+        //      ep(7: maxpkt 4 / iv 10) = 34 B（QEMU usb-mouse 域同谱）。
+        let std_chain: [u8; 34] = [
+            0x09, 0x02, 0x22, 0x00, 0x01, 0x01, 0x00, 0xA0, 0xFA, // cfg
+            0x09, 0x04, 0x00, 0x00, 0x01, 0x03, 0x01, 0x02, 0x00, // iface: num 0 proto 2
+            0x09, 0x21, 0x10, 0x01, 0x00, 0x01, 0x22, 0x19, 0x00, // hid class
+            0x07, 0x05, 0x81, 0x03, 0x04, 0x00, 0x0A, // ep: IN int maxpkt 4 iv 10
+        ];
+        let w_std = crate::xhci::hid_find_iface(&std_chain);
+        // 复合 dongle：kbd 接口（proto 1）先行 + mouse 接口（num 1
+        // proto 2）后继——固定偏移域只读首接口（kbd）的原雷谱。
+        let mut cmp_chain = [0u8; 55];
+        cmp_chain[..9].copy_from_slice(&std_chain[..9]);
+        cmp_chain[2] = 55; // wTotalLength
+        cmp_chain[4] = 2; // bNumInterfaces
+        cmp_chain[9..18].copy_from_slice(&[
+            0x09, 0x04, 0x00, 0x00, 0x01, 0x03, 0x01, 0x01, 0x00, // iface 0: kbd proto 1
+        ]);
+        cmp_chain[18..25].copy_from_slice(&[0x07, 0x05, 0x81, 0x03, 0x08, 0x00, 0x0A]);
+        cmp_chain[25..34].copy_from_slice(&[
+            0x09, 0x04, 0x01, 0x00, 0x01, 0x03, 0x01, 0x02, 0x00, // iface 1: mouse proto 2
+        ]);
+        cmp_chain[34..43].copy_from_slice(&[0x09, 0x21, 0x10, 0x01, 0x00, 0x01, 0x22, 0x19, 0x00]);
+        cmp_chain[43..50].copy_from_slice(&[0x07, 0x05, 0x82, 0x03, 0x08, 0x00, 0x08]);
+        let w_cmp = crate::xhci::hid_find_iface(&cmp_chain);
+        // 报告谱接口（proto 0——报告描述符判读分流承载）。
+        let mut rpt_chain = std_chain;
+        rpt_chain[16] = 0x00; // proto 0
+        let w_rpt = crate::xhci::hid_find_iface(&rpt_chain);
+        let walk_ok = w_std.is_some_and(|h| h.proto == 0x02 && h.maxpkt == 4 && h.interval == 10)
+            && w_cmp.is_some_and(|h| h.proto == 0x02 && h.num == 1 && h.maxpkt == 8)
+            && w_rpt.is_some_and(|h| h.proto == 0x00);
+        ok &= walk_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T251-WALK std={} cmp={} rpt={}（链走查三谱：标准 boot mouse / 复合 dongle 双接口 mouse 拾取 / 报告谱接口——固定偏移雷收口）",
+            walk_ok as u8,
+            w_cmp.is_some_and(|h| h.proto == 0x02 && h.num == 1) as u8,
+            w_rpt.is_some_and(|h| h.proto == 0x00) as u8
+        );
+        // ---- LAYOUT 段：报告描述符解析金值（boot 8 位谱 / 16 位谱——
+        //      X/Y 同域 Input 多 Usage 队列承载）----
+        let boot_desc: [u8; 44] = [
+            0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0x09, 0x01, 0xA1, 0x00, 0x05, 0x09, 0x19, 0x01,
+            0x29, 0x03, 0x15, 0x00, 0x25, 0x01, 0x95, 0x03, 0x75, 0x01, 0x81, 0x02, 0x05, 0x01,
+            0x09, 0x30, 0x09, 0x31, 0x15, 0x81, 0x25, 0x7F, 0x95, 0x02, 0x75, 0x08, 0x81, 0x06,
+            0xC0, 0xC0,
+        ];
+        let mut bd = [0u8; 44];
+        bd.copy_from_slice(&boot_desc);
+        let l_boot = crate::xhci::hid_parse_report_desc(&bd);
+        // 16 位谱：ReportSize 0x10。
+        let mut wd = bd;
+        wd[39] = 0x10; // ReportSize(16)——X/Y 域位宽（idx 38 = 0x75 项头）
+        let l_wide = crate::xhci::hid_parse_report_desc(&wd);
+        let layout_ok = l_boot.is_some_and(|l| l.btn_bits == 3 && l.x_bits == 8 && l.y_bits == 8)
+            && l_wide.is_some_and(|l| l.x_bits == 16 && l.y_bits == 16);
+        ok &= layout_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T251-LAYOUT boot={} wide={}（报告描述符解析：按钮位域 3 + X/Y 8 位同域 Input 队列 / 16 位谱——tablet 判读面）",
+            l_boot.is_some_and(|l| l.x_bits == 8) as u8,
+            l_wide.is_some_and(|l| l.x_bits == 16) as u8
+        );
+        // ---- DECODE 段：通用报告解码金值（boot 8 位字节同谱 + 16 位
+        //      小端补码）----
+        let l8 = crate::xhci::HidMouseLayout {
+            btn_bits: 8,
+            x_bits: 8,
+            y_bits: 8,
+        };
+        let d8 = crate::xhci::hid_decode_mouse(&[0x01, 0x0A, 0xFE, 0, 0, 0, 0, 0], &l8);
+        let l16 = crate::xhci::HidMouseLayout {
+            btn_bits: 8,
+            x_bits: 16,
+            y_bits: 16,
+        };
+        let d16 = crate::xhci::hid_decode_mouse(&[0x02, 0x05, 0x00, 0xFF, 0xFF, 0, 0, 0], &l16);
+        let decode_ok = d8 == (1, 10, -2) && d16 == (2, 5, -1);
+        ok &= decode_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T251-DECODE boot8={} wide16={}（通用解码：boot 8 位补码字节同谱 + 16 位小端补码）",
+            d8 == (1, 10, -2),
+            d16 == (2, 5, -1)
+        );
+        // ---- NEG 段：界域负例（畸形链长 / 空链 / 垃圾报告描述符 → None）----
+        let bad_chain: [u8; 34] = {
+            let mut c = std_chain;
+            c[9] = 0; // bLength 0——畸形步进防御终止
+            c
+        };
+        let n1 = crate::xhci::hid_find_iface(&bad_chain);
+        let n2 = crate::xhci::hid_find_iface(&[]);
+        let n3 = crate::xhci::hid_parse_report_desc(&[0xFF, 0xEE, 0x81, 0x00, 0xC0]);
+        let neg_ok = n1.is_none() && n2.is_none() && n3.is_none();
+        ok &= neg_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T251-NEG malformed={} empty={} garbage={}（链走查/解析界域三目 None——fail-visible）",
+            n1.is_none(), n2.is_none(), n3.is_none()
+        );
+        if ok {
+            let _ = writeln!(log, "LUMINA-T251-OK");
+        }
+        ok
+    }
+
+    // t251) M82-HWFIX 硬件批 b（承用户令「不是很标准的 hid 鼠标启动后
+    //      系统不识别」）：m6.5 固定偏移雷收口（bLength 步进链走查——
+    //      复合 dongle 双接口 mouse 拾取 + 报告谱接口分流）+ HID 报告
+    //      描述符解析（X/Y 位宽判读——16 位 tablet / 8 位报告鼠标）+
+    //      通用解码（boot 字节同谱 + 16 位补码）。
+    let t251 = t251_run(&mut log);
+    report(&mut log, t251, "xhci-hid-generic");
 
     // t95) ash 启动链标本流程活体（M40-ASH2 备置 → **M41-笔① 转正**）
     //      ——栈 grow 缺陷族 × syscall entry 致命域修复落域（vmm.rs
