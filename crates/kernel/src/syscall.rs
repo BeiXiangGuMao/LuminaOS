@@ -490,6 +490,13 @@ extern "C" fn lumina_syscall_dispatch(frame: &mut SyscallFrame) -> u64 {
             // 毫秒钟（条目 ts_ms 同源）
             crate::klog::sys_klog_clock()
         }
+        Syscall::SocketInet { op, a1, a2, a3 } => {
+            task::count_syscall(2);
+            // M82-NETD 笔2 INET 套接字域：多路复用五原语（SOCKET/
+            // CONNECT/SEND/RECV/CLOSE——kernel::e1k INET 主动会话表
+            // 承接；SEND/RECV 缓冲指针 = a2 慢路径白名单拷贝域）
+            crate::e1k::sys_inet_socket(op, a1, a2, a3)
+        }
         Syscall::TtyGetCh => {
             task::count_syscall(2);
             // M23-② TTY 取字面：内核侧泵键盘环 → 行规程后非阻塞取字节

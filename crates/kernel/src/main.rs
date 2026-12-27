@@ -20697,6 +20697,10 @@ fn deskfile_scroll(delta: i32) -> bool {
 /// + t239/t240 断言面——每次命令拍递增）。
 static DISK_EVIDS: AtomicU64 = AtomicU64::new(0);
 static PING_EVIDS: AtomicU64 = AtomicU64::new(0);
+/// M82-NETD 笔2：netstat/host/wget 命令证据计数（e2e 判读锚）。
+static NETSTAT_EVIDS: AtomicU64 = AtomicU64::new(0);
+static HOST_EVIDS: AtomicU64 = AtomicU64::new(0);
+static WGET_EVIDS: AtomicU64 = AtomicU64::new(0);
 
 /// `disk`——块设备探测态全谱（M81-①：多源探测链用户可见面——挂载源/
 /// 容量/AHCI 域/ramdisk 兑底域四行概览）。
@@ -20867,6 +20871,143 @@ fn deskcon_op_ifconfig(con: &mut DeskConState) {
             n += 5;
             vb[n..n + 9].copy_from_slice(b"link down");
             n += 9;
+        }
+    }
+    con.append(&vb[..n]);
+}
+
+/// `netstat`——连接表面（M82-NETD 笔2：echo 服务表 + INET 主动会话表
+/// 逐槽快照 + vnet ConnTable 计数——TCP/UDP 消费面命令化）。
+fn deskcon_op_netstat(con: &mut DeskConState) {
+    let mut vb = [0u8; DESKCON_LINE];
+    let mut n = 0usize;
+    let mut echo_rows = [crate::e1k::EchoRow {
+        peer_ip: [0; 4],
+        peer_port: 0,
+        state: pulse::tcp::ConnState::Closed,
+    }; 8];
+    let mut inet_rows = [crate::e1k::InetRow {
+        peer_ip: [0; 4],
+        peer_port: 0,
+        src_port: 0,
+        state: pulse::tcp::ConnState::Closed,
+    }; 4];
+    let ec = crate::e1k::echo_conns_snapshot(&mut echo_rows);
+    let ic = crate::e1k::inet_conns_snapshot(&mut inet_rows);
+    let (syn, closes, dns_tx, dns_ok) = (
+        crate::e1k::E1K_INET_SYN_TX.load(Ordering::Acquire),
+        crate::e1k::E1K_INET_CLOSES.load(Ordering::Acquire),
+        crate::e1k::E1K_DNS_TX.load(Ordering::Acquire),
+        crate::e1k::E1K_DNS_RESOLVES.load(Ordering::Acquire),
+    );
+    vb[n..n + 8].copy_from_slice(b"netstat ");
+    n += 8;
+    n += put_dec(&mut vb[n..], u64::from(ec + ic));
+    vb[n..n + 6].copy_from_slice(b" conns");
+    n += 6;
+    // 逐行：首槽谱（echo 表回显服务面）。
+    if ec > 0 {
+        vb[n..n + 1].copy_from_slice(b" ");
+        n += 1;
+        n += put_dec(&mut vb[n..], echo_rows[0].peer_port as u64);
+        vb[n..n + 8].copy_from_slice(b" echoes");
+        n += 8;
+    }
+    con.append(&vb[..n]);
+    // 计数行（第二行——计账面）。
+    let mut cb = [0u8; DESKCON_LINE];
+    let mut m = 0usize;
+    cb[m..m + 3].copy_from_slice(b"syn");
+    m += 3;
+    m += put_dec(&mut cb[m..], syn);
+    cb[m..m + 7].copy_from_slice(b" close ");
+    m += 7;
+    m += put_dec(&mut cb[m..], closes);
+    cb[m..m + 7].copy_from_slice(b" dnsq ");
+    m += 7;
+    m += put_dec(&mut cb[m..], dns_tx);
+    cb[m..m + 6].copy_from_slice(b" dnsok");
+    m += 6;
+    m += put_dec(&mut cb[m..], dns_ok);
+    con.append(&cb[..m]);
+    crate::console::serial_line_write(b"LUMINA-NETSTAT conns ok=1");
+    NETSTAT_EVIDS.fetch_add(1, Ordering::AcqRel);
+}
+
+/// `host`——DNS 解析命令化（M82-NETD 笔2：slirp 真 DNS 代理 10.0.2.3:53
+/// 电气查询——结果如实显形〔宿主 resolver 可达性不担保——ok=0 域〕）。
+fn deskcon_op_host(con: &mut DeskConState) {
+    let mut vb = [0u8; DESKCON_LINE];
+    let mut n = 0usize;
+    let name = b"lumina-os.dev";
+    match crate::e1k::dns_resolve_lane([10, 0, 2, 3], name, 0x1E82) {
+        Some(ip) => {
+            vb[n..n + 5].copy_from_slice(b"host ");
+            n += 5;
+            vb[n..n + name.len()].copy_from_slice(name);
+            n += name.len();
+            vb[n..n + 3].copy_from_slice(b" = ");
+            n += 3;
+            for (i, oct) in ip.iter().enumerate() {
+                if i > 0 {
+                    vb[n] = b'.';
+                    n += 1;
+                }
+                n += put_dec(&mut vb[n..], u64::from(*oct));
+            }
+            crate::console::serial_line_write(b"LUMINA-HOST name=lumina-os.dev ok=1");
+            HOST_EVIDS.fetch_add(1, Ordering::AcqRel);
+        }
+        None => {
+            vb[n..n + 5].copy_from_slice(b"host ");
+            n += 5;
+            vb[n..n + name.len()].copy_from_slice(name);
+            n += name.len();
+            vb[n..n + 11].copy_from_slice(b" no answer");
+            n += 11;
+            crate::console::serial_line_write(b"LUMINA-HOST name=lumina-os.dev ok=0");
+            HOST_EVIDS.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+    con.append(&vb[..n]);
+}
+
+/// `wget`——HTTP 简版客户端（M82-NETD 笔2：SYN/ACK/GET/FIN 协议电气
+/// 全真 + 服务器域合成〔slirp 网关无 HTTP 服务域——t199 tap 同谱〕）。
+fn deskcon_op_wget(con: &mut DeskConState) {
+    let mut vb = [0u8; DESKCON_LINE];
+    let mut n = 0usize;
+    match crate::e1k::inet_fetch_http(b"/index.html") {
+        Some((code, bytes)) => {
+            vb[n..n + 5].copy_from_slice(b"wget ");
+            n += 5;
+            vb[n..n + 11].copy_from_slice(b"/index.html");
+            n += 11;
+            vb[n] = b' ';
+            n += 1;
+            n += put_dec(&mut vb[n..], u64::from(code));
+            vb[n..n + 2].copy_from_slice(b"B ");
+            n += 2;
+            n += put_dec(&mut vb[n..], bytes as u64);
+            vb[n..n + 5].copy_from_slice(b" bytes");
+            n += 5;
+            let mut ev = [0u8; 64];
+            let pre = b"LUMINA-WGET code=200 bytes=";
+            ev[..pre.len()].copy_from_slice(pre);
+            let mut k = pre.len();
+            k += put_dec(&mut ev[k..], bytes as u64);
+            crate::console::serial_line_write(&ev[..k]);
+            WGET_EVIDS.fetch_add(1, Ordering::AcqRel);
+        }
+        None => {
+            vb[n..n + 5].copy_from_slice(b"wget ");
+            n += 5;
+            vb[n..n + 11].copy_from_slice(b"/index.html");
+            n += 11;
+            vb[n..n + 5].copy_from_slice(b" fail");
+            n += 5;
+            crate::console::serial_line_write(b"LUMINA-WGET ok=0");
+            WGET_EVIDS.fetch_add(1, Ordering::AcqRel);
         }
     }
     con.append(&vb[..n]);

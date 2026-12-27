@@ -611,6 +611,44 @@ pub const SYS_KLOG_SNAPSHOT: u64 = 52;
 /// ——t222 TSMS 段括弧判据在环）。
 pub const SYS_KLOG_CLOCK: u64 = 53;
 
+/// **INET 套接字多路复用 op 面**（M82-NETD 笔2——网络纵深批；[
+/// `SYS_UNIXSOCK`] AF_UNIX 域同款手法）：rdi(a0) = op，承载 TCP 客户端
+/// 会话生命周期五原语（socket/connect/send/recv/close——`kernel::e1k`
+/// INET 主动会话表承接域）。
+///
+/// op 谱（a1/a2/a3 按语义分载）：[`SOCK_INET_SOCKET`]（a1 = AF_INET=2 /
+/// a2 = SOCK_STREAM=1——v0 恒 TCP；返回 `(1<<32)|slot_idx` 装载形——
+/// SYS_UNIXSOCK 句柄装载同谱）；[`SOCK_INET_CONNECT`]（a1 = slot /
+/// a2 = IPv4 点分打包 u32〔如 0x0A000202 = 10.0.2.2〕/ a3 = 端口）；
+/// [`SOCK_INET_SEND`]（a1 = slot / a2 = 发送缓冲用户指针 / a3 = 长度
+/// ≤ [`SOCK_INET_LEN_MAX`]——慢路径白名单拷贝）；[`SOCK_INET_RECV`]
+/// （a1 = slot / a2 = 接收缓冲指针 / a3 = 容量——返回收流字节数）；
+/// [`SOCK_INET_CLOSE`]（a1 = slot——FIN 四步收口）。
+///
+/// 错误域：`u64::MAX`（槽满/未连接/未达——fail-visible 单值谱）；
+/// 域外 op/越界槽/超长 = `u64::MAX-1`（BadArgs 哨兵同面）。
+pub const SYS_SOCKET: u64 = 54;
+
+/// [`SYS_SOCKET`] op：socket（开槽——INET 客户端会话表空槽铸造）。
+pub const SOCK_INET_SOCKET: u64 = 0;
+/// [`SYS_SOCKET`] op：connect（四元组登记 + SYN 击发——v0 真域网关
+/// 无 TCP 服务域，确定性承接域 = 内核合成对端谱；如实记档）。
+pub const SOCK_INET_CONNECT: u64 = 1;
+/// [`SYS_SOCKET`] op：send（数据段真发——Established 态前置闸）。
+pub const SOCK_INET_SEND: u64 = 2;
+/// [`SYS_SOCKET`] op：recv（接收收割——返回收流字节数）。
+pub const SOCK_INET_RECV: u64 = 3;
+/// [`SYS_SOCKET`] op：close（FIN 四步收口 + 槽回收）。
+pub const SOCK_INET_CLOSE: u64 = 4;
+
+/// [`SYS_SOCKET`] SEND/RECV 单调用载荷上界（validate_user_slice 拷贝
+/// 预算域同源 64 KiB）。
+pub const SOCK_INET_LEN_MAX: u64 = 0x1_0000;
+/// AF_INET 域常量（结构闸金值）。
+pub const SOCK_AF_INET: u64 = 2;
+/// SOCK_STREAM 类型常量（结构闸金值）。
+pub const SOCK_KIND_STREAM: u64 = 1;
+
 /// klog 出域消费拷贝预算（v0.27；validate_user_slice 64 KiB 域预算
 /// 同谱——M34-B2 防拷贝预算口径一致，parse 层结构域先闸）。
 pub const KLOG_CONS_BUDGET: u64 = 0x1_0000;
@@ -1176,6 +1214,18 @@ pub enum Syscall {
     /// klog 时钟直读面（v0.27，M65-KLOGOUT 笔149；见
     /// [`SYS_KLOG_CLOCK`]——零参单调毫秒钟）。
     KlogClock,
+    /// INET 套接字 op 面（M82-NETD 笔2；见 [`SYS_SOCKET`]——多路复用
+    /// 五原语；指针类参数（SEND/RECV 缓冲）属慢路径语义域）。
+    SocketInet {
+        /// op 码（[`SOCK_INET_SOCKET`]..[`SOCK_INET_CLOSE`]）。
+        op: u64,
+        /// 槽位 / 域常量 / 缓冲指针（按 op 分载）。
+        a1: u64,
+        /// IPv4 打包 / 缓冲指针 / 容量（按 op 分载）。
+        a2: u64,
+        /// 端口 / 长度（按 op 分载）。
+        a3: u64,
+    },
 }
 
 /// 从寄存器快照解析调用意图。只做结构校验，不做内存访问（由慢路径完成）。
@@ -1380,6 +1430,30 @@ pub fn parse(regs: SyscallRegs) -> Result<Syscall, AbiError> {
         }),
         SYS_KLOG_SNAPSHOT => Err(AbiError::BadArgs),
         SYS_KLOG_CLOCK => Ok(Syscall::KlogClock),
+        // SOCKET 结构闸：op 0 域 AF_INET/SOCK_STREAM 金值 + 预留零；
+        // op 1..=4 槽位/指针域慢路径复核。
+        SYS_SOCKET
+            if a0 == SOCK_INET_SOCKET
+                && a1 == SOCK_AF_INET
+                && a2 == SOCK_KIND_STREAM
+                && a3 == 0 =>
+        {
+            Ok(Syscall::SocketInet {
+                op: a0,
+                a1,
+                a2,
+                a3,
+            })
+        }
+        SYS_SOCKET if (SOCK_INET_CONNECT..=SOCK_INET_CLOSE).contains(&a0) => {
+            Ok(Syscall::SocketInet {
+                op: a0,
+                a1,
+                a2,
+                a3,
+            })
+        }
+        SYS_SOCKET => Err(AbiError::BadArgs),
         _ => Err(AbiError::UnknownSyscall),
     }
 }

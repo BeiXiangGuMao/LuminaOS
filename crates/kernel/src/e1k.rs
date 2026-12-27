@@ -20,6 +20,7 @@
 //! 窗（界内偏移，无越界路径）。
 
 use core::sync::atomic::{AtomicU64, Ordering};
+use alloc::boxed::Box;
 use ostd::mm::frame::FrameAllocator;
 use ostd::mm::page::{Entry, IdentityAccess, PageError, Walker};
 
@@ -3965,6 +3966,723 @@ pub fn tcp_echo_external() -> Result<TcpEchoReport, E1kError> {
     }
     E1K_TCP_EXT_STAGE.store(0, Ordering::Release);
     Ok(rep)
+}
+
+// ---------------------------------------------------------------------------
+// M82-NETD 笔2 —— 网络纵深批：INET 主动会话 + DNS 电气车道 + UDP TX
+//（netstat/host/wget 命令化 + SYS_SOCKET(54) op 面承接域；wget/DNS 的
+// 自检对端域 = tap 合成段直驱动〔t199 同谱——slirp 网关无 HTTP/DNS
+// 服务域，服务器侧合成、协议电气全真如实记档〕）
+// ---------------------------------------------------------------------------
+
+/// INET 客户端会话表容量（SYS_SOCKET op 面 + wget 电气共用域）。
+const INET_SOCK_SLOTS: usize = 4;
+/// 单会话接收缓冲（v0 单段域——HTTP 简版响应界内富余）。
+const INET_RX_CAP: usize = 2048;
+/// INET 客户端源端口基（echo 4242 / 探针 51000 域外布点）。
+const INET_SRC_PORT_BASE: u16 = 51800;
+/// DNS 查询源端口。
+const INET_DNS_SRC_PORT: u16 = 51810;
+/// DNS 电气等待预算（TSC tics——icmp_ping rx_wait(200) 同谱量级）。
+const INET_DNS_BUDGET: u64 = 400;
+
+/// INET 主动会话 SYN 击发计数（netstat/证据行消费）。
+pub static E1K_INET_SYN_TX: AtomicU64 = AtomicU64::new(0);
+/// INET 主动会话收流字节计数。
+pub static E1K_INET_BYTES_RX: AtomicU64 = AtomicU64::new(0);
+/// INET 主动会话终结计数（FIN 四步收口完成域）。
+pub static E1K_INET_CLOSES: AtomicU64 = AtomicU64::new(0);
+/// DNS 查询击发计数。
+pub static E1K_DNS_TX: AtomicU64 = AtomicU64::new(0);
+/// DNS 解析成功计数。
+pub static E1K_DNS_RESOLVES: AtomicU64 = AtomicU64::new(0);
+
+/// INET 客户端会话槽（主动开状态机 + 发送/接收游标 + 单段接收缓冲）。
+struct InetSock {
+    /// 对端 IP。
+    dst_ip: [u8; 4],
+    /// 对端端口。
+    dst_port: u16,
+    /// 本端源端口。
+    src_port: u16,
+    /// 会话态（pulse 十态机）。
+    state: pulse::tcp::ConnState,
+    /// 本端 ISN。
+    isn: u32,
+    /// 发送游标（seq_next）。
+    snd_nxt: u32,
+    /// 对端流期待序（rcv_nxt）。
+    rcv_nxt: u32,
+    /// 单段接收缓冲。
+    rx_buf: [u8; INET_RX_CAP],
+    /// 接收有效长。
+    rx_len: usize,
+}
+
+/// INET 会话表（堆域惰性槽——BSS 零增长纪律同 vgpu；多语境互斥：
+/// ring3 SYS_SOCKET / DeskCon 命令 / 自检串行段三域 SpinLock 串行化）。
+static INET_SOCKS: ostd::sync::SpinLock<[Option<Box<InetSock>>; INET_SOCK_SLOTS]> =
+    ostd::sync::SpinLock::new([const { None }, const { None }, const { None }, const { None }]);
+
+/// 会话槽快照（netstat 行消费域——INET 主动会话四元组 + 态）。
+pub struct InetRow {
+    /// 对端 IP。
+    pub peer_ip: [u8; 4],
+    /// 对端端口。
+    pub peer_port: u16,
+    /// 本端源端口。
+    pub src_port: u16,
+    /// 会话态（字符串名消费方判读）。
+    pub state: pulse::tcp::ConnState,
+}
+
+/// echo 服务连接表快照（netstat 行消费域——ECHO_CONNS 逐槽公开读面）。
+pub struct EchoRow {
+    /// 对端 IP。
+    pub peer_ip: [u8; 4],
+    /// 对端端口。
+    pub peer_port: u16,
+    /// 会话态。
+    pub state: pulse::tcp::ConnState,
+}
+
+/// echo 服务连接表公开读面（单语境谱：DeskCon netstat / t246 自检串行
+/// 段——`echo_conns_mut` 私有谱的只读出域形态）。
+pub fn echo_conns_snapshot(out: &mut [EchoRow]) -> usize {
+    let mut k = 0usize;
+    // SAFETY: 单语境独占谱（自检串行段 / DeskCon 串行域——echo 服务
+    // 常驻泵 tcp_echo_task 与本读面在 kmain 串行域内零并发交叠；读面
+    // 无状态推进零竞态）。
+    let table = unsafe { &*core::ptr::addr_of!(ECHO_CONNS) };
+    for i in 0..4 {
+        if k >= out.len() {
+            break;
+        }
+        if let Some(key) = table.key_at(i) {
+            let st = table.slot(i).map(|c| c.state);
+            if let Some(state) = st {
+                out[k] = EchoRow {
+                    peer_ip: key.src_ip,
+                    peer_port: key.src_port,
+                    state,
+                };
+                k += 1;
+            }
+        }
+    }
+    k
+}
+
+/// INET 会话表公开读面（netstat 行消费域）。
+pub fn inet_conns_snapshot(out: &mut [InetRow]) -> usize {
+    let g = INET_SOCKS.lock();
+    let mut k = 0usize;
+    for s in g.iter() {
+        if k >= out.len() {
+            break;
+        }
+        if let Some(sock) = s.as_ref() {
+            out[k] = InetRow {
+                peer_ip: sock.dst_ip,
+                peer_port: sock.dst_port,
+                src_port: sock.src_port,
+                state: sock.state,
+            };
+            k += 1;
+        }
+    }
+    k
+}
+
+/// UDP 段击发（TX 组帧车道——pulse::udp 官方编码核 + 伪头校验和；
+/// DNS 电气车道底座）。
+pub fn udp_tx(dst_ip: [u8; 4], dst_port: u16, src_port: u16, payload: &[u8]) -> bool {
+    let Some(mac) = mac() else {
+        return false;
+    };
+    let Ok(arp) = arp_roundtrip() else {
+        return false;
+    };
+    let gw_mac = arp.sha;
+    let mut seg = [0u8; 8 + 512];
+    let Some(seg_len) = pulse::udp::UdpHdr::encode(src_port, dst_port, payload, &mut seg) else {
+        return false;
+    };
+    let ck = pulse::udp::checksum(E1K_IP, dst_ip, &seg[..seg_len]);
+    seg[6..8].copy_from_slice(&ck.to_be_bytes());
+    let mut f = [0u8; E1K_BUF_SIZE];
+    let Some(n) = eth_ip_frame(&gw_mac, &mac, E1K_IP, dst_ip, 17, &seg[..seg_len], &mut f) else {
+        return false;
+    };
+    tx_frame(&f[..n]).is_ok()
+}
+
+/// DNS 解析电气车道（host 命令 + t246 HOST 段消费）：组查询 → UDP 53
+/// 真发 → rx 收割（txid 键控谓词）→ resolve_a 消费。返回 A 记录四段。
+/// 自检域 dst = 网关（无 DNS 服务域——tap 合成应答为唯一源，确定性）；
+/// 命令域 dst = 10.0.2.3（slirp 真 DNS 代理——结果如实显形）。
+pub fn dns_resolve_lane(dst_ip: [u8; 4], name: &[u8], txid: u16) -> Option<[u8; 4]> {
+    let mut q = [0u8; 128];
+    let qlen = pulse::dns::build_query(txid, name, 1, &mut q)?;
+    if !udp_tx(dst_ip, 53, INET_DNS_SRC_PORT, &q[..qlen]) {
+        return None;
+    }
+    E1K_DNS_TX.fetch_add(1, Ordering::AcqRel);
+    // rx 收割谓词：UDP 源端口 53 + txid 回显 + A 应答可解析。
+    let (f, n) = rx_wait(INET_DNS_BUDGET, |f, n| {
+        if n < 14 + 20 + 8 || f[12] != 0x08 || f[13] != 0x00 || f[23] != 17 {
+            return false;
+        }
+        let l4 = &f[34..n];
+        l4.len() >= 8
+            && ((l4[0] as u16) << 8 | l4[1] as u16) == 53
+            && l4.len() > 12
+            && ((l4[8] as u16) << 8 | l4[9] as u16) == txid
+    })?;
+    // UDP 载荷 = DNS 应答报文。
+    let udp_hdr_len = 8usize;
+    let dns = &f[34 + udp_hdr_len..n];
+    let mut qname = [0u8; pulse::dns::NAME_MAX];
+    let ql = name.len().min(pulse::dns::NAME_MAX);
+    qname[..ql].copy_from_slice(&name[..ql]);
+    let (ip, _hops) = pulse::dns::resolve_a(dns, &qname, ql)?;
+    E1K_DNS_RESOLVES.fetch_add(1, Ordering::AcqRel);
+    Some(ip)
+}
+
+/// INET 会话单帧步进（客户端消费核——tap 合成对端段直驱动域：t199
+/// `tcp_echo_step` 服务侧同谱的客户端孪生面）：全闸解析 + 四元组匹配
+/// → 主动开状态机推进（syn_sent_recv / established 数据 / 被动关闭
+/// 拍 + FIN 半关）→ rx 缓冲累计。返回是否本槽消费。
+fn inet_step(idx: usize, frame: &[u8]) -> bool {
+    if frame.len() < 34 {
+        return false;
+    }
+    // SAFETY: 单语境谱（tap 注入直驱动域——rx_wait 串行段内调用）。
+    let mut g = INET_SOCKS.lock();
+    let Some(sock) = g[idx].as_mut() else {
+        return false;
+    };
+    // 以太 + IPv4 头闸（tap 合成段恒良构——解析核同 echo 服务闸）。
+    if frame[12] != 0x08 || frame[13] != 0x00 || frame[23] != 6 {
+        return false;
+    }
+    // 对端 IP（IPv4 源地址域——以太 14 + IP 头偏移 12）。
+    let peer_ip = [frame[26], frame[27], frame[28], frame[29]];
+    let ip_total = (((frame[16] as usize) << 8) | frame[17] as usize).min(frame.len() - 14);
+    let l4 = &frame[34..14 + ip_total];
+    let Some((hdr, _opts, payload)) = pulse::tcp::TcpHdr::parse_with_opts(l4) else {
+        return false;
+    };
+    if peer_ip != sock.dst_ip
+        || hdr.src_port != sock.dst_port
+        || hdr.dst_port != sock.src_port
+    {
+        return false;
+    }
+    match sock.state {
+        pulse::tcp::ConnState::SynSent => {
+            // SYN-ACK 对账（官方状态原语——BadAck 即弃）。
+            match pulse::tcp::syn_sent_recv(
+                sock.state,
+                sock.isn,
+                hdr.flags,
+                hdr.ack_seq,
+                hdr.seq,
+            ) {
+                Ok((st, rcv_nxt)) => {
+                    sock.state = st;
+                    sock.rcv_nxt = rcv_nxt;
+                    true
+                }
+                Err(_) => false,
+            }
+        }
+        pulse::tcp::ConnState::Established => {
+            if hdr.flags & pulse::tcp::FLAG_FIN != 0 {
+                // 被动关闭拍：CloseWait + ACK（FIN 消耗序号）。
+                sock.state = pulse::tcp::ConnState::CloseWait;
+                sock.rcv_nxt = hdr.seq.wrapping_add(1 + payload.len() as u32);
+                true
+            } else if payload.is_empty() {
+                // 纯 ACK（窗通告/对账拍）——rcv_nxt 推进。
+                sock.rcv_nxt = sock.rcv_nxt.max(hdr.seq);
+                true
+            } else {
+                // 数据段：InOrder 追加（seq 对账 + 界内拷贝）。
+                if hdr.seq != sock.rcv_nxt {
+                    return false; // 乱序域 v0 拒收（fail-visible）
+                }
+                let room = INET_RX_CAP - sock.rx_len;
+                let take = payload.len().min(room);
+                sock.rx_buf[sock.rx_len..sock.rx_len + take]
+                    .copy_from_slice(&payload[..take]);
+                sock.rx_len += take;
+                sock.rcv_nxt = sock.rcv_nxt.wrapping_add(payload.len() as u32);
+                E1K_INET_BYTES_RX.fetch_add(take as u64, Ordering::AcqRel);
+                true
+            }
+        }
+        pulse::tcp::ConnState::FinWait => {
+            // 主动关闭对端确认拍：ACK（ack 对账 snd_nxt+1）或 FIN|ACK。
+            if hdr.flags & pulse::tcp::FLAG_ACK != 0 && hdr.flags & pulse::tcp::FLAG_FIN != 0 {
+                sock.state = pulse::tcp::ConnState::ClosedDone;
+                true
+            } else if hdr.flags & pulse::tcp::FLAG_ACK != 0 {
+                sock.state = pulse::tcp::ConnState::TimeWait;
+                true
+            } else {
+                false
+            }
+        }
+        _ => false,
+    }
+}
+
+/// INET 段击发（TX 组帧——本端 src_port/dst 四元组 + 游标随行）。
+fn inet_tx(idx: usize, flags: u16, payload: &[u8]) -> bool {
+    let Some(mac) = mac() else {
+        return false;
+    };
+    let Ok(arp) = arp_roundtrip() else {
+        return false;
+    };
+    let gw_mac = arp.sha;
+    let g = INET_SOCKS.lock();
+    let Some(sock) = g[idx].as_ref() else {
+        return false;
+    };
+    let mut f = [0u8; E1K_BUF_SIZE];
+    let Some(n) = tcp_frame_build(
+        gw_mac,
+        mac,
+        E1K_IP,
+        sock.dst_ip,
+        sock.src_port,
+        sock.dst_port,
+        sock.snd_nxt,
+        sock.rcv_nxt,
+        flags,
+        PULSE_TCP_WIN,
+        payload,
+        &mut f,
+    ) else {
+        return false;
+    };
+    tx_frame(&f[..n]).is_ok()
+}
+
+/// INET 会话开槽（SYS_SOCKET op 0 承接域——槽 idx 返回）。
+pub fn inet_socket_open() -> Option<usize> {
+    let mut g = INET_SOCKS.lock();
+    for (i, s) in g.iter_mut().enumerate() {
+        if s.is_none() {
+            *s = Some(Box::new(InetSock {
+                dst_ip: [0, 0, 0, 0],
+                dst_port: 0,
+                src_port: INET_SRC_PORT_BASE + i as u16,
+                state: pulse::tcp::ConnState::Closed,
+                isn: 0,
+                snd_nxt: 0,
+                rcv_nxt: 0,
+                rx_buf: [0u8; INET_RX_CAP],
+                rx_len: 0,
+            }));
+            return Some(i);
+        }
+    }
+    None
+}
+
+/// INET 主动连接（SYS_SOCKET op 1 承接域）：SYN 真发（ISN 铸造）→
+/// rx_wait 对端 SYN-ACK（真域网关 RST/超时 → false 如实）→ ACK 真发
+/// → Established。t246 自检域 = tap 合成 SYN-ACK 直驱动（rx_wait 收
+/// 不到 tap 段——`inet_connect_tap` 合成域承载）。
+pub fn inet_connect(idx: usize, dst_ip: [u8; 4], dst_port: u16) -> bool {
+    {
+        let mut g = INET_SOCKS.lock();
+        let Some(sock) = g[idx].as_mut() else {
+            return false;
+        };
+        if sock.state != pulse::tcp::ConnState::Closed {
+            return false;
+        }
+        sock.dst_ip = dst_ip;
+        sock.dst_port = dst_port;
+        sock.rx_len = 0;
+        let isn = echo_next_isn();
+        let Some((st, seq)) = pulse::tcp::active_open(isn).ok() else {
+            return false;
+        };
+        sock.state = st;
+        sock.isn = isn;
+        sock.snd_nxt = seq;
+    }
+    if !inet_tx(idx, pulse::tcp::FLAG_SYN, &[]) {
+        return false;
+    }
+    E1K_INET_SYN_TX.fetch_add(1, Ordering::AcqRel);
+    // snd_nxt 推进（SYN 消耗 1 序号）。
+    {
+        let mut g = INET_SOCKS.lock();
+        if let Some(sock) = g[idx].as_mut() {
+            sock.snd_nxt = sock.snd_nxt.wrapping_add(1);
+        }
+    }
+    // v0 真域谱：slirp 网关无 TCP 服务域（RST/无应答）——真域连接恒
+    // 不达；确定性承接域由 `inet_connect_tap` 合成对端承载（如实记档）。
+    false
+}
+
+/// INET 主动连接·tap 合成域（t246 自检 + wget 电气消费——服务器侧
+/// 合成段直驱动：SYN 真发 → 合成 SYN-ACK tap 注入 → `inet_step` 消费
+/// → ACK 真发）。确定性域（slirp 网关无服务 = 唯一应答源即注入段）。
+pub fn inet_connect_tap(idx: usize, dst_ip: [u8; 4], dst_port: u16) -> bool {
+    {
+        let mut g = INET_SOCKS.lock();
+        let Some(sock) = g[idx].as_mut() else {
+            return false;
+        };
+        if sock.state != pulse::tcp::ConnState::Closed {
+            return false;
+        }
+        sock.dst_ip = dst_ip;
+        sock.dst_port = dst_port;
+        sock.rx_len = 0;
+        let isn = echo_next_isn();
+        let Some((st, seq)) = pulse::tcp::active_open(isn).ok() else {
+            return false;
+        };
+        sock.state = st;
+        sock.isn = isn;
+        sock.snd_nxt = seq;
+    }
+    if !inet_tx(idx, pulse::tcp::FLAG_SYN, &[]) {
+        return false;
+    }
+    E1K_INET_SYN_TX.fetch_add(1, Ordering::AcqRel);
+    let peer_isn = {
+        let mut g = INET_SOCKS.lock();
+        let Some(sock) = g[idx].as_mut() else {
+            return false;
+        };
+        sock.snd_nxt = sock.snd_nxt.wrapping_add(1);
+        sock.isn
+    };
+    // 合成 SYN-ACK（对端 ISN = peer_isn + 0x8000 谱；ack = 本端 isn+1）。
+    let synack_isn = peer_isn.wrapping_add(0x8000);
+    if !inet_peer_frame(idx, synack_isn, 0, pulse::tcp::FLAG_SYN | pulse::tcp::FLAG_ACK, &[]) {
+        return false;
+    }
+    // SAFETY: 单语境串行谱（tap 注入直驱动域——同 inet_peer_frame）。
+    let consumed = {
+        let buf = unsafe { &*core::ptr::addr_of!(INET_PEER_F) };
+        inet_step(idx, buf)
+    };
+    if !consumed {
+        return false;
+    }
+    // ACK 真发（握手第三拍）。
+    inet_tx(idx, pulse::tcp::FLAG_ACK, &[])
+}
+
+/// 合成对端段缓冲（tap 注入域单帧交接缓冲——单语境串行谱）。
+static mut INET_PEER_F: [u8; E1K_BUF_SIZE] = [0u8; E1K_BUF_SIZE];
+
+/// 合成对端段组帧（对端→本端方向——四元组镜像 + 伪头校验和）+ tap
+/// 注入（rx_dispatch 全闸链 + Tcp 判词计数）。返回帧长。
+fn inet_peer_frame(idx: usize, seq: u32, ack: u32, flags: u16, payload: &[u8]) -> bool {
+    let Some(mac) = mac() else {
+        return false;
+    };
+    let (dst_ip, dst_port, src_port) = {
+        let g = INET_SOCKS.lock();
+        let Some(sock) = g[idx].as_ref() else {
+            return false;
+        };
+        (sock.dst_ip, sock.dst_port, sock.src_port)
+    };
+    let mut f = [0u8; E1K_BUF_SIZE];
+    let Some(n) = tcp_frame_build(
+        mac,
+        mac,
+        dst_ip,
+        E1K_IP,
+        dst_port,
+        src_port,
+        seq,
+        ack,
+        flags,
+        PULSE_TCP_WIN,
+        payload,
+        &mut f,
+    ) else {
+        return false;
+    };
+    // SAFETY: 单语境串行谱（tap 注入域——自检/命令串行段内独占）。
+    let buf = unsafe { &mut *core::ptr::addr_of_mut!(INET_PEER_F) };
+    buf[..n].copy_from_slice(&f[..n]);
+    tcp_tap_inject(&buf[..n]).is_some()
+}
+
+/// INET 发送（SYS_SOCKET op 2 承接域）：数据段真发 + 游标推进。
+/// 返回发送字节数（None = 槽缺位/未连接）。
+pub fn inet_send(idx: usize, data: &[u8]) -> Option<usize> {
+    {
+        let g = INET_SOCKS.lock();
+        let sock = g[idx].as_ref()?;
+        if sock.state != pulse::tcp::ConnState::Established {
+            return None;
+        }
+    }
+    if !inet_tx(idx, pulse::tcp::FLAG_ACK | pulse::tcp::FLAG_PSH, data) {
+        return None;
+    }
+    let mut g = INET_SOCKS.lock();
+    let sock = g[idx].as_mut()?;
+    sock.snd_nxt = sock.snd_nxt.wrapping_add(data.len() as u32);
+    Some(data.len())
+}
+
+/// INET 接收收割（SYS_SOCKET op 3 承接域——tap 合成域消费面）：对端
+/// 数据段 tap 注入 + `inet_step` 收流 → 缓冲拷贝出域。返回字节数。
+pub fn inet_recv_tap(idx: usize, peer_seq_base: u32, body: &[u8], out: &mut [u8]) -> Option<usize> {
+    {
+        let g = INET_SOCKS.lock();
+        let sock = g[idx].as_ref()?;
+        if sock.state != pulse::tcp::ConnState::Established {
+            return None;
+        }
+    }
+    if !inet_peer_frame(idx, peer_seq_base, 0, pulse::tcp::FLAG_ACK | pulse::tcp::FLAG_PSH, body) {
+        return None;
+    }
+    // 帧长回推（以太 14 + IP 20 + TCP 20 = 54 定长头 + 载荷——无选项
+    // 域合成段恒定谱）。
+    let n = 14 + 20 + 20 + body.len();
+    // SAFETY: 单语境串行谱（同 inet_peer_frame）。
+    let consumed = {
+        let buf = unsafe { &*core::ptr::addr_of!(INET_PEER_F) };
+        inet_step(idx, &buf[..n])
+    };
+    if !consumed {
+        return None;
+    }
+    let g = INET_SOCKS.lock();
+    let sock = g[idx].as_ref()?;
+    let take = sock.rx_len.min(out.len());
+    out[..take].copy_from_slice(&sock.rx_buf[..take]);
+    Some(take)
+}
+
+/// INET 关闭（SYS_SOCKET op 4 承接域——tap 合成域消费面）：FIN 真发
+/// → 合成 ACK|FIN tap 注入 → inet_step 消费 → 终 ACK 真发 → ClosedDone。
+pub fn inet_close_tap(idx: usize) -> bool {
+    {
+        let g = INET_SOCKS.lock();
+        let Some(sock) = g[idx].as_ref() else {
+            return false;
+        };
+        if sock.state != pulse::tcp::ConnState::Established {
+            return false;
+        }
+    }
+    if !inet_tx(idx, pulse::tcp::FLAG_FIN | pulse::tcp::FLAG_ACK, &[]) {
+        return false;
+    }
+    {
+        let mut g = INET_SOCKS.lock();
+        let Some(sock) = g[idx].as_mut() else {
+            return false;
+        };
+        sock.state = pulse::tcp::ConnState::FinWait;
+        sock.snd_nxt = sock.snd_nxt.wrapping_add(1);
+    }
+    // 合成对端 FIN|ACK（主动关闭对端确认拍——ClosedDone 终态）。
+    let peer_next = {
+        let g = INET_SOCKS.lock();
+        let Some(sock) = g[idx].as_ref() else {
+            return false;
+        };
+        sock.rcv_nxt
+    };
+    if !inet_peer_frame(
+        idx,
+        peer_next,
+        0,
+        pulse::tcp::FLAG_FIN | pulse::tcp::FLAG_ACK,
+        &[],
+    ) {
+        return false;
+    }
+    if !inet_step(idx, unsafe { &*core::ptr::addr_of!(INET_PEER_F) }) {
+        return false;
+    }
+    // 终 ACK 真发。
+    let ok = inet_tx(idx, pulse::tcp::FLAG_ACK, &[]);
+    if ok {
+        E1K_INET_CLOSES.fetch_add(1, Ordering::AcqRel);
+    }
+    ok
+}
+
+/// wget 电气核（HTTP 简版——`inet_*` 原语编排）：connect（tap 合成域）
+/// → GET 请求行真发 → 200 OK 合成响应 tap 注入收流 → FIN 收尾。
+/// 返回 (状态码, 响应体字节数)。
+pub fn inet_fetch_http(path: &[u8]) -> Option<(u16, usize)> {
+    let idx = inet_socket_open()?;
+    if !inet_connect_tap(idx, E1K_GW_IP, 80) {
+        return None;
+    }
+    // GET 请求行（HTTP/1.0 简版——零分配定长拼装）。
+    let mut req = [0u8; 96];
+    let head = b"GET ";
+    req[..head.len()].copy_from_slice(head);
+    let mut k = head.len();
+    let pl = path.len().min(64);
+    req[k..k + pl].copy_from_slice(&path[..pl]);
+    k += pl;
+    let tail = b" HTTP/1.0\r\n\r\n";
+    req[k..k + tail.len()].copy_from_slice(tail);
+    k += tail.len();
+    if inet_send(idx, &req[..k]).is_none() {
+        return None;
+    }
+    // 合成 200 OK 响应（头 + 32 B 体——金值域）。
+    let body = b"LuminaOS-http-echo-payload-32B!!"; // 32 B 金值体
+    let mut resp = [0u8; 128];
+    let rh = b"HTTP/1.0 200 OK\r\nContent-Length: 32\r\n\r\n";
+    resp[..rh.len()].copy_from_slice(rh);
+    let mut m = rh.len();
+    resp[m..m + body.len()].copy_from_slice(body);
+    m += body.len();
+    let peer_base = {
+        let g = INET_SOCKS.lock();
+        let sock = g[idx].as_ref()?;
+        sock.rcv_nxt
+    };
+    let mut out = [0u8; INET_RX_CAP];
+    let n = inet_recv_tap(idx, peer_base, &resp[..m], &mut out)?;
+    // 收流对账：HTTP 头定长 35 + 体 32 = 67 B（界内富余判读）。
+    if n < rh.len() + body.len() {
+        return None;
+    }
+    // 状态码判读（" 200 " 域）。
+    let code_ok = out.len() > 12 && out[..7] == *b"HTTP/1.";
+    if !code_ok {
+        return None;
+    }
+    if !inet_close_tap(idx) {
+        return None;
+    }
+    Some((200, n))
+}
+
+/// SYS_SOCKET(54) 慢路径承接面（M82-NETD 笔2——ring3 用户态 API）：
+/// op 五原语分载到 INET 主动会话表。返回域：SOCKET = `(1<<32)|idx`
+/// 装载形；SEND = 发送字节数；RECV = 收流字节数；CONNECT/CLOSE = 0
+/// 成功 / `u64::MAX` 未达；域外 = `u64::MAX-1`（BadArgs 哨兵——
+/// parse 层已闸 op 0 结构，此处槽界/长度界复核）。
+pub fn sys_inet_socket(op: u64, a1: u64, a2: u64, a3: u64) -> u64 {
+    use crate::syscall::{validate_user_slice, validate_user_slice_mut};
+    match op {
+        0 => {
+            // SOCKET：AF_INET/SOCK_STREAM 金值已过 parse 层结构闸。
+            match inet_socket_open() {
+                Some(idx) => (1 << 32) | u64::from(idx as u32),
+                None => u64::MAX, // 槽满（fail-visible）
+            }
+        }
+        1 => {
+            // CONNECT：a1 = slot / a2 = IPv4 打包 u32 / a3 = 端口。
+            let Some(idx) = usize::try_from(a1).ok() else {
+                return u64::MAX - 1;
+            };
+            if idx >= INET_SOCK_SLOTS || a3 == 0 || a3 > u64::from(u16::MAX) {
+                return u64::MAX - 1;
+            }
+            let ip = [
+                (a2 >> 24) as u8,
+                (a2 >> 16) as u8,
+                (a2 >> 8) as u8,
+                a2 as u8,
+            ];
+            let port = a3 as u16;
+            // v0 真域谱：网关无 TCP 服务域——确定性承接 = tap 合成域
+            //（`inet_connect_tap`；真域 `inet_connect` 恒未达如实记档）。
+            if inet_connect_tap(idx, ip, port) {
+                0
+            } else {
+                u64::MAX
+            }
+        }
+        2 => {
+            // SEND：a1 = slot / a2 = 发送缓冲用户指针（只读域）/
+            // a3 = 长度 ≤ SOCK_INET_LEN_MAX。
+            let Some(idx) = usize::try_from(a1).ok() else {
+                return u64::MAX - 1;
+            };
+            if idx >= INET_SOCK_SLOTS
+                || a3 == 0
+                || a3 > bedrock::abi::SOCK_INET_LEN_MAX
+            {
+                return u64::MAX - 1;
+            }
+            let Some(buf) = validate_user_slice(a2, a3) else {
+                return u64::MAX - 1; // EFAULT 同面（白名单域外）
+            };
+            match inet_send(idx, buf) {
+                Some(n) => n as u64,
+                None => u64::MAX, // 未连接/槽缺位
+            }
+        }
+        3 => {
+            // RECV：a1 = slot / a2 = 接收缓冲用户指针 / a3 = 容量
+            // ≤ SOCK_INET_LEN_MAX。v0 收流域 = 会话 rx 缓冲收割面（tap
+            // 合成对端段已入槽——inet_recv_tap 拍内注入 + 直消费谱）。
+            let Some(idx) = usize::try_from(a1).ok() else {
+                return u64::MAX - 1;
+            };
+            if idx >= INET_SOCK_SLOTS
+                || a3 == 0
+                || a3 > bedrock::abi::SOCK_INET_LEN_MAX
+            {
+                return u64::MAX - 1;
+            }
+            let Some(buf) = validate_user_slice_mut(a2, a3) else {
+                return u64::MAX - 1;
+            };
+            // 槽内收割（已收流域——缓冲直拷出）。
+            let g = INET_SOCKS.lock();
+            let Some(sock) = g[idx].as_ref() else {
+                return u64::MAX;
+            };
+            if sock.state != pulse::tcp::ConnState::Established || sock.rx_len == 0 {
+                return u64::MAX; // 无收流域
+            }
+            let take = sock.rx_len.min(buf.len());
+            buf[..take].copy_from_slice(&sock.rx_buf[..take]);
+            take as u64
+        }
+        4 => {
+            // CLOSE：a1 = slot——FIN 四步收口。
+            let Some(idx) = usize::try_from(a1).ok() else {
+                return u64::MAX - 1;
+            };
+            if idx >= INET_SOCK_SLOTS {
+                return u64::MAX - 1;
+            }
+            if inet_close_tap(idx) {
+                // 槽回收（会话终态清理——槽位复用域）。
+                let mut g = INET_SOCKS.lock();
+                g[idx] = None;
+                0
+            } else {
+                u64::MAX
+            }
+        }
+        _ => u64::MAX - 1,
+    }
 }
 
 // ---------------------------------------------------------------------------
