@@ -434,6 +434,26 @@ fn submit(s: &mut VgpuState, cmd_body: &[u8], resp_len: u32) -> Option<u32> {
     s.submits += 1;
     // 命令体落物理缓冲 + 响应区清零。
     poke(s.cmd_buf, 0, cmd_body);
+    // 排障实录（M82 揭雷域）：命令体逐字节 hex 显形——设备读值错位
+    // 对账（trace 设备读 ss 与内核写入谱逐位对齐定谳）。
+    {
+        let n = cmd_body.len().min(56);
+        // 容量界：前缀 9 + n×3 ≤ 9 + 168 = 177 → 192 定容（M78 长度雷
+        // 防御域——上界先算后写纪律）。
+        let mut m = [0u8; 192];
+        let pre = b"vgpu cmd:";
+        m[..pre.len()].copy_from_slice(pre);
+        let mut k = pre.len();
+        for b in &cmd_body[..n] {
+            m[k] = b' ';
+            k += 1;
+            let (hi, lo) = (b >> 4, b & 0xF);
+            m[k] = if hi < 10 { b'0' + hi } else { b'a' + hi - 10 };
+            m[k + 1] = if lo < 10 { b'0' + lo } else { b'a' + lo - 10 };
+            k += 2;
+        }
+        crate::console::serial_log_bytes(&m[..k]);
+    }
     // SAFETY: 响应帧单帧独占（write_zero 契约：恒等映射 + 8 B 倍长）。
     ostd::hw::phys::write_zero(s.resp_buf, 4096);
     // desc 链：0 = cmd（设备读 + NEXT 指向 1），1 = resp（设备写，链尾）。
@@ -558,11 +578,17 @@ fn resource_attach_backing(
 }
 
 /// SET_SCANOUT：scanout 0 绑定资源全矩形。
+/// 域序（M82 揭雷定谳——spec 1.2 / QEMU 10 头文件真值）：
+/// `{hdr, r: rect, scanout_id, resource_id}`——**rect 在前**、id 双字在后；
+/// 首割按老草案域序 `{hdr, scanout_id, resource_id, r}` 打包 → 设备把
+/// r.width 读作 scanout_id（trace 实录 `id 1920, res 0x438` = 1920/1080
+/// ← 我们的 r.width/r.height）、resource_id 读作 r.y（=1）→
+/// `ERR_INVALID_SCANOUT_ID (0x1202)` 全谱实录。
 fn set_scanout(s: &mut VgpuState, resource_id: u32, w: u32, h: u32) -> Option<u32> {
     let mut req = hdr(CMD_SET_SCANOUT);
-    req[24..28].copy_from_slice(&0u32.to_le_bytes()); // scanout_id = 0
-    req[28..32].copy_from_slice(&resource_id.to_le_bytes());
-    req[32..48].copy_from_slice(&box_bytes(0, 0, w, h));
+    req[24..40].copy_from_slice(&box_bytes(0, 0, w, h)); // r（rect 先行）
+    req[40..44].copy_from_slice(&0u32.to_le_bytes()); // scanout_id = 0
+    req[44..48].copy_from_slice(&resource_id.to_le_bytes());
     submit(s, &req[..48], HDR_BYTES as u32).filter(|t| *t == RESP_OK_NODATA)
 }
 
@@ -844,6 +870,13 @@ pub fn bring_up(frames: &FrameAllocator) -> Option<VgpuDev> {
         let (w, h) = get_display_info(s)?;
         s.scanout_w = w;
         s.scanout_h = h;
+        // scanout 几何原子缓存发布（dirty_union 屏域裁剪消费域——
+        // 先于 set_scanout 成功面发布：失败路径 SCANOUT_WH 保持 0 =
+        // 脏聚合零入域，失败重入谱同栆零污染）。
+        SCANOUT_WH.store(
+            (u64::from(w) << 32) | u64::from(h),
+            core::sync::atomic::Ordering::Relaxed,
+        );
         let rid = s.resource_id;
         let fb_len = u32::try_from(u64::from(w) * u64::from(h) * 4).unwrap_or(u32::MAX);
         resource_create_2d(s, rid, w, h)?;
@@ -869,13 +902,35 @@ pub fn bring_up(frames: &FrameAllocator) -> Option<VgpuDev> {
 /// max_y(15)（32767 像素域——1920×1080 界内富余）。
 static DIRTY: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
-/// dirty 聚合（deskgfx_fill/blend 拍内——union 矩形扩展；负/零尺寸零动作）。
+/// scanout 几何原子缓存（`w<<32 | h`——bring_up 尾单次写入；dirty_union
+/// 零锁读消费域）。
+static SCANOUT_WH: core::sync::atomic::AtomicU64 =
+    core::sync::atomic::AtomicU64::new(0);
+
+/// dirty 聚合（deskgfx_fill/blend 拍内——union 矩形扩展；负/零尺寸
+/// 零动作；**屏域裁剪**〔M82 揭雷根修：t244 polish-ios 屏域外
+/// fill(4000,4000,8,8) clip 计账臂裸聚合入域 → t245 2D 段包围盒
+/// 4008×4008 越界 → transfer rect 0x1205 ERR_INVALID_PARAMETER 实录
+/// ——屏外矩形整块丢弃、跨界矩形 clamp 到 scanout 界〕；未武装域
+/// SCANOUT_WH=0 零聚合（flush 侧恒空转——聚合面等价省略）。
 pub fn dirty_union(x: i32, y: i32, w: i32, h: i32) {
     if w <= 0 || h <= 0 {
         return;
     }
-    let (x0, y0) = (x.max(0) as u64, y.max(0) as u64);
-    let (x1, y1) = ((x + w).max(0) as u64, (y + h).max(0) as u64);
+    let wh = SCANOUT_WH.load(core::sync::atomic::Ordering::Relaxed);
+    if wh == 0 {
+        return; // 未武装域零聚合（软核退让谱——flush 恒空转）
+    }
+    let sw = (wh >> 32) as i32;
+    let sh = (wh & 0xFFFF_FFFF) as i32;
+    let x0 = x.max(0);
+    let y0 = y.max(0);
+    if x0 >= sw || y0 >= sh {
+        return; // 屏域外整块丢弃（clip 域不同步镜像）
+    }
+    let x1 = (x + w).clamp(0, sw);
+    let y1 = (y + h).clamp(0, sh);
+    let (x0, y0, x1, y1) = (x0 as u64, y0 as u64, x1 as u64, y1 as u64);
     loop {
         let cur = DIRTY.load(core::sync::atomic::Ordering::Relaxed);
         let next = if cur >> 60 == 0 {
@@ -917,8 +972,21 @@ pub fn flush_dirty() -> bool {
     let y = ((cur >> 15) & 0x7FFF) as u32;
     let x1 = ((cur >> 30) & 0x7FFF) as u32;
     let y1 = ((cur >> 45) & 0x7FFF) as u32;
-    let w = x1.saturating_sub(x);
-    let h = y1.saturating_sub(y);
+    // 防御纵深（M82 揭雷城防谱）：解出矩形 clamp 到 scanout 界——
+    // 聚合侧裁剪失漏时此处兕底，确保 transfer/flush rect 恒界内。
+    let wh = SCANOUT_WH.load(core::sync::atomic::Ordering::Relaxed);
+    if wh == 0 {
+        return false; // 未武装域（DIRTY 残余兑底谱）
+    }
+    let sw = (wh >> 32) as u32;
+    let sh = (wh & 0xFFFF_FFFF) as u32;
+    let x = x.min(sw);
+    let y = y.min(sh);
+    let w = x1.saturating_sub(x).min(sw.saturating_sub(x));
+    let h = y1.saturating_sub(y).min(sh.saturating_sub(y));
+    if w == 0 || h == 0 {
+        return false; // clamp 后空矩形（屏外残余谱）
+    }
     let mut g = VGPU.lock();
     let Some(s) = g.as_mut() else {
         return false;
