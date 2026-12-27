@@ -208,11 +208,7 @@ fn walk_caps(dev: u8, bars: &[u32; 6]) -> Option<Caps> {
             _ => {}
         }
     }
-    if common.is_none() {
-        // 排障实录：common cap 缺失（静默 None 域收口——M82 揭雷排障
-        // 显形：hops + 四窗命中谱 + vendor cap 全清单 id/ty/bar）。
-        crate::console::serial_log_bytes(b"vgpu: caps no-common (walk fail)");
-    }
+    common?; // common cap 缺失（fail-closed 静默退让谱）
     Some(Caps {
         common: common?,
         notify,
@@ -434,26 +430,6 @@ fn submit(s: &mut VgpuState, cmd_body: &[u8], resp_len: u32) -> Option<u32> {
     s.submits += 1;
     // 命令体落物理缓冲 + 响应区清零。
     poke(s.cmd_buf, 0, cmd_body);
-    // 排障实录（M82 揭雷域）：命令体逐字节 hex 显形——设备读值错位
-    // 对账（trace 设备读 ss 与内核写入谱逐位对齐定谳）。
-    {
-        let n = cmd_body.len().min(56);
-        // 容量界：前缀 9 + n×3 ≤ 9 + 168 = 177 → 192 定容（M78 长度雷
-        // 防御域——上界先算后写纪律）。
-        let mut m = [0u8; 192];
-        let pre = b"vgpu cmd:";
-        m[..pre.len()].copy_from_slice(pre);
-        let mut k = pre.len();
-        for b in &cmd_body[..n] {
-            m[k] = b' ';
-            k += 1;
-            let (hi, lo) = (b >> 4, b & 0xF);
-            m[k] = if hi < 10 { b'0' + hi } else { b'a' + hi - 10 };
-            m[k + 1] = if lo < 10 { b'0' + lo } else { b'a' + lo - 10 };
-            k += 2;
-        }
-        crate::console::serial_log_bytes(&m[..k]);
-    }
     // SAFETY: 响应帧单帧独占（write_zero 契约：恒等映射 + 8 B 倍长）。
     ostd::hw::phys::write_zero(s.resp_buf, 4096);
     // desc 链：0 = cmd（设备读 + NEXT 指向 1），1 = resp（设备写，链尾）。
@@ -476,25 +452,6 @@ fn submit(s: &mut VgpuState, cmd_body: &[u8], resp_len: u32) -> Option<u32> {
                     s.ok_count += 1;
                 } else {
                     s.err_count += 1;
-                    // 排障实录：响应 type 原始 hex 显形（M82 揭雷域）。
-                    // 排障 dump：响应头前 16 B 原始字节（hex 串 60 B 定容：
-                    // 前缀 10 + 16×3(两 hex+空) + 余量——M78 长度雷防御域）。
-                    let mut m = [0u8; 64];
-                    let pre = b"vgpu dump:";
-                    m[..pre.len()].copy_from_slice(pre);
-                    let mut k = pre.len();
-                    let mut raw = [0u8; 16];
-                    peek(s.resp_buf, 0, 16, &mut raw);
-                    for b in raw.iter() {
-                        m[k] = b' ';
-                        k += 1;
-                        let hi = b >> 4;
-                        let lo = b & 0xF;
-                        m[k] = if hi < 10 { b'0' + hi } else { b'a' + hi - 10 };
-                        m[k + 1] = if lo < 10 { b'0' + lo } else { b'a' + lo - 10 };
-                        k += 2;
-                    }
-                    crate::console::serial_log_bytes(&m[..k]);
                 }
                 return Some(ty);
             }
@@ -646,47 +603,18 @@ pub struct VgpuDev {
 }
 
 /// 探测 virtio-gpu（bus 0 全扫）：vendor 0x1AF4 + device 0x1050。
-/// miss 域诊断实录：vendor 命中槽位的 device id 逐槽串口显形（M82
-/// 揭雷排障域——首割 device id 形态定谳后收编退役候选）。
 fn probe() -> Option<(u8, [u32; 6])> {
     for dev in 0..32u8 {
         let id = pci_read_dword(0, dev, 0, 0x00);
         if id & 0xFFFF == 0xFFFF {
             continue; // 空槽
         }
-        if id & 0xFFFF == u32::from(VIRTIO_VENDOR) {
-            // 诊断实录：所有 virtio 槽位 device id 显形（排障域）。
-            let mut msg = [0u8; 40];
-            let pre = b"vgpu: scan dev=";
-            msg[..pre.len()].copy_from_slice(pre);
-            let mut k = pre.len();
-            msg[k] = b'0' + dev / 10;
-            msg[k + 1] = b'0' + dev % 10;
-            k += 2;
-            let d = b" id=0x";
-            msg[k..k + d.len()].copy_from_slice(d);
-            k += d.len();
-            for b in (id >> 16).to_le_bytes() {
-                msg[k] = if b >> 4 < 10 {
-                    b'0' + (b >> 4)
-                } else {
-                    b'a' + (b >> 4) - 10
-                };
-                msg[k + 1] = if b & 0xF < 10 {
-                    b'0' + (b & 0xF)
-                } else {
-                    b'a' + (b & 0xF) - 10
-                };
-                k += 2;
+        if id & 0xFFFF == u32::from(VIRTIO_VENDOR) && id >> 16 == u32::from(VIRTIO_DEV_GPU_MODERN) {
+            let mut bars = [0u32; 6];
+            for (i, b) in bars.iter_mut().enumerate() {
+                *b = pci_read_dword(0, dev, 0, (0x10 + 4 * i) as u8);
             }
-            crate::console::serial_log_bytes(&msg[..k]);
-            if id >> 16 == u32::from(VIRTIO_DEV_GPU_MODERN) {
-                let mut bars = [0u32; 6];
-                for (i, b) in bars.iter_mut().enumerate() {
-                    *b = pci_read_dword(0, dev, 0, (0x10 + 4 * i) as u8);
-                }
-                return Some((dev, bars));
-            }
+            return Some((dev, bars));
         }
     }
     None
@@ -713,9 +641,7 @@ pub fn bring_up(frames: &FrameAllocator) -> Option<VgpuDev> {
     }
     let (dev, bars) = probe()?;
     let caps = walk_caps(dev, &bars)?;
-    crate::console::serial_log_bytes(b"vgpu: ms1 caps-ok");
     let (common_base, common_off, common_len) = caps.common;
-    crate::console::serial_log_bytes(b"vgpu: ms0 probe-ok");
     // cap 窗合并映射（M82 揭雷：modern virtio 四 cap 同落一个 64-bit BAR
     // 的不同偏移——分段二次映射同物理页触发 Walker PageError〔已映射
     // 页重 map 拒收〕。合并谱：span 取各 cap 界上确界一次成窗）。
@@ -726,7 +652,6 @@ pub fn bring_up(frames: &FrameAllocator) -> Option<VgpuDev> {
     let span_end = (common_off + common_len).max(64).max(n_off + 8);
     let cc_span = (span_end + 4095) & !4095;
     map_window(frames, common_base, cc_span as u64).ok()?;
-    crate::console::serial_log_bytes(b"vgpu: ms2 ccmap-ok");
     let cc_win = common_base + common_off as u64;
     // notify 段独立 BAR 域（罕见拓扑——QEMU 四 cap 同 BAR 恒走合并谱）。
     let notify_base = if n_bar == common_base {
@@ -736,7 +661,6 @@ pub fn bring_up(frames: &FrameAllocator) -> Option<VgpuDev> {
         n_bar + n_off as u64
     };
     // PCI 命令字：MEMORY SPACE + BUS MASTER（DMA 前提——vnet C2 揭雷同谱）。
-    crate::console::serial_log_bytes(b"vgpu: ms3 notify-ok");
     let cmd = pci_read_dword(0, dev, 0, 0x04);
     pci_write_dword(0, dev, 0, 0x04, cmd | 0x0006);
     // ---- 状态机（vnet bring_up 同谱——每步读回验证 fail-closed） ----
@@ -794,37 +718,7 @@ pub fn bring_up(frames: &FrameAllocator) -> Option<VgpuDev> {
         // 命令/响应缓冲（各 1 帧复用）。
         let cmd_buf = frames.alloc()?;
         let resp_buf = frames.alloc()?;
-        // 排障实录：五帧物理基址（重叠检查域——M82 揭雷）。
-        {
-            let mut m = [0u8; 128]; // 五段 hex(16×5) + 前缀 13 + 分隔 4 = 97 → 128 定容（M78 长度雷防雷实录）
-            let pre = b"vgpu frames d=";
-            m[..pre.len()].copy_from_slice(pre);
-            let mut k = pre.len();
-            k += put_hex64(&mut m[k..], desc);
-            m[k] = b' ';
-            k += 1;
-            m[k] = b'a';
-            k += 1;
-            k += put_hex64(&mut m[k..], avail);
-            m[k] = b' ';
-            k += 1;
-            m[k] = b'u';
-            k += 1;
-            k += put_hex64(&mut m[k..], used);
-            m[k] = b' ';
-            k += 1;
-            m[k] = b'c';
-            k += 1;
-            k += put_hex64(&mut m[k..], cmd_buf);
-            m[k] = b' ';
-            k += 1;
-            m[k] = b'r';
-            k += 1;
-            k += put_hex64(&mut m[k..], resp_buf);
-            crate::console::serial_log_bytes(&m[..k]);
-        }
         // DRIVER_OK（队列装配后）。
-        crate::console::serial_log_bytes(b"vgpu: ms4 vq-ok");
         wr8(
             cc_win,
             cc::STATUS,
@@ -863,7 +757,6 @@ pub fn bring_up(frames: &FrameAllocator) -> Option<VgpuDev> {
         crate::console::serial_log_bytes(b"vgpu: fb not mapped");
         return None;
     }
-    crate::console::serial_log_bytes(b"vgpu: ms5 drvok");
     let (w, h, vq_num) = {
         let mut g = VGPU.lock();
         let s = g.as_mut()?;
@@ -904,8 +797,7 @@ static DIRTY: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new
 
 /// scanout 几何原子缓存（`w<<32 | h`——bring_up 尾单次写入；dirty_union
 /// 零锁读消费域）。
-static SCANOUT_WH: core::sync::atomic::AtomicU64 =
-    core::sync::atomic::AtomicU64::new(0);
+static SCANOUT_WH: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
 /// dirty 聚合（deskgfx_fill/blend 拍内——union 矩形扩展；负/零尺寸
 /// 零动作；**屏域裁剪**〔M82 揭雷根修：t244 polish-ios 屏域外
@@ -1010,19 +902,6 @@ pub fn scanout() -> Option<(u32, u32)> {
     let g = VGPU.lock();
     let s = g.as_ref()?;
     Some((s.scanout_w, s.scanout_h))
-}
-
-/// 排障域：u64 → 8 hex 字符（M82-VGPU 揭雷辅助——16 字符防歧义截半）。
-fn put_hex64(out: &mut [u8], v: u64) -> usize {
-    for (i, slot) in out[..16].iter_mut().enumerate() {
-        let nib = ((v >> (60 - i * 4)) & 0xF) as u8;
-        *slot = if nib < 10 {
-            b'0' + nib
-        } else {
-            b'a' + nib - 10
-        };
-    }
-    16
 }
 
 // ---------------------------------------------------------------------------

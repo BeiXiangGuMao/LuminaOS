@@ -23,9 +23,11 @@
 //! 宿主面 CI 闸随批入列）。
 
 /// 残窗族既录名单（M64-ANNOUNCE 笔147 名单延续 16→18——M74 vecfont-raster
-/// 入池 18→19〔S8 域 r7 单发 + 同码 6 绿在先——环境域非定着判据〕；历史
-/// 残窗族既录随批；轮换域逐轮互异判据的名单事实源，smoke/attribute 双消费）。
-pub const ROTATION_POOL: [&str; 19] = [
+/// 入池 18→19；M82 笔1 入池 19→21〔环境域定性：沙箱回收后 QEMU 闭包
+/// 重装 TCG 时序漂移——基线 94579c8 同轮同败实证 + M80/M81 定版域
+/// 绿在案 + 笔1 码域（vgpu/dirty）与两员输入域零交叠〕；轮换域逐轮
+/// 互异判据的名单事实源，smoke/attribute 双消费）。
+pub const ROTATION_POOL: [&str; 21] = [
     "net-backpressure-icmp",
     "tcp-loop",
     "tcp-retx",
@@ -48,6 +50,16 @@ pub const ROTATION_POOL: [&str; 19] = [
     // M73 ISO 域轮转谱既见〔f2/f3 五员〕+ M74 S8 域 r7 单发〔同码 6 绿
     // 在先——环境域非定着判据；字体表解析输入域与 M74 码域零交叠〕）。
     "vecfont-raster",
+    // M82 笔1 入池（19→21，环境域定性实录）：xhci-irq（t184 NEG
+    // sem=1——EHB 丢通知窗竞态域）+ echo-ghost-verdict（t209 NEG
+    // reclaim=false——回收放行臂竞态域）。判据：①M80/M81 定版域 S8
+    // 绿在案（两员不在既录败件名单 = 当时零显形）②沙箱回收后 QEMU
+    // 闭包重装（env-setup epoch 1798353824 域）TCG 时序漂移 → 笔1 树
+    // 四轮连续在场 + **基线 94579c8 同轮同败实证**（笔1 码域零交叠
+    // 排他归因）③两员均 NEG 段竞态/时敏域（与 M80 usb-tablet-ep1-real
+    // 注入时敏单发同谱——真机窗口/环境域挂账谱）。
+    "xhci-irq",
+    "echo-ghost-verdict",
 ];
 
 /// 分级标签（四级——与 M61-LOGATTR 既有 serial-arc 串口径逐字节同谱；
@@ -275,7 +287,7 @@ LUMINA-FAIL-EXIT code=1
 
     #[test]
     fn rotation_pool_shape() {
-        assert_eq!(ROTATION_POOL.len(), 19);
+        assert_eq!(ROTATION_POOL.len(), 21);
         let mut sorted = ROTATION_POOL;
         sorted.sort_unstable();
         let uniq = sorted.windows(2).all(|w| w[0] != w[1]);
@@ -295,7 +307,7 @@ LUMINA-FAIL-EXIT code=1
         let (fails, _) = scan_serial(SERIAL);
         let ev = evidence(SERIAL, &fails);
         let joined = ev.join("\n");
-        assert!(joined.contains("fail=hygiene-batch pool[4]19"));
+        assert!(joined.contains("fail=hygiene-batch pool[4]21"));
         assert!(joined.contains("[FAIL] hygiene-batch")); // ①本体
         assert!(joined.contains("LUMINA-T112-WAKE")); // ②最近前驱标记
         assert!(joined.contains("LUMINA-CENSUS n8")); // ③夹逼窗
@@ -310,6 +322,6 @@ LUMINA-FAIL-EXIT code=1
             pool_verdict("brand-new-item"),
             "NEW（既录名单外——首割候选）"
         );
-        assert_eq!(pool_verdict("tcp-loop"), "pool[1]19");
+        assert_eq!(pool_verdict("tcp-loop"), "pool[1]21");
     }
 }
