@@ -113,7 +113,7 @@ const HEAP_SIZE: usize = 12 * 1024 * 1024;
 ///   八命令 + 回滚环覆写〕+ 笔154 FACEPERF t227 行段规划与等价性
 ///   〔段边界/位图 + 逐像素参考谱全区间对账 + 退化域〕，SELFTEST
 ///   225→227/227）。
-const SELFTEST_TOTAL: usize = 248;
+const SELFTEST_TOTAL: usize = 249;
 
 /// M60-SLIRPEXT 外部真会话承接引导旗标（multiboot1 cmdline 含
 /// "netecho" 置位——批跑收口域分流闸）。
@@ -15581,6 +15581,7 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
             buf: [0; 31],
             len: 6,
             new_file: false,
+            rpane: 0,
         };
         rn.buf[..6].copy_from_slice(b"t232z9");
         let rk1 = deskfile_ren_key(&mut rn, b'X') && rn.len == 7;
@@ -15595,6 +15596,7 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
                 buf: [0; 31],
                 len: 6,
                 new_file: false,
+                rpane: 0,
             });
         }
         deskfile_ren_cancel();
@@ -16007,6 +16009,7 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
             buf: [0u8; 31],
             len: 0,
             new_file: true,
+            rpane: 0,
         };
         for &ch in b"t234g.txt" {
             let _ = deskfile_ren_key(&mut rn, ch);
@@ -16021,6 +16024,7 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
                 buf: rn.buf,
                 len: rn.len,
                 new_file: true,
+                rpane: 0,
             });
         }
         let g_commit = deskfile_ren_commit() && {
@@ -16039,6 +16043,7 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
                 buf: [0; 31],
                 len: 4,
                 new_file: true,
+                rpane: 0,
             });
         }
         deskfile_ren_cancel();
@@ -17260,6 +17265,7 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
                     sx: 100,
                     sy: 100,
                     active: false,
+                    pane: 0, // M82-DESKPANE：拖源窗格（测试/压下候选域 = A）
                 });
             }
             let below = {
@@ -17286,6 +17292,7 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
             sx: 0,
             sy: 0,
             active: true,
+            pane: 0, // M82-DESKPANE：拖源窗格（测试/压下候选域 = A）
         };
         let d_into = {
             let moved = matches!(
@@ -17323,6 +17330,7 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
                 sx: 0,
                 sy: 0,
                 active: true,
+                pane: 0, // M82-DESKPANE：拖源窗格（测试/压下候选域 = A）
             };
             // 制备 sub/cf.txt（经 t238_put——sub 内）。
             let _ = t238_put(b"/t238d/sub/cf.txt", b"sub-cf");
@@ -17335,6 +17343,10 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
                 DropOutcome::Ask
             );
             // 手动置待裁态（drop_at 落点域同谱——t242 同款）。
+            // M82-DESKPANE：Ask 暂存源/目标窗格目录（当前窗格目录——drop_at 同谱）。
+            let (t_sd, t_sl) = deskfile_pane_dir(0).unwrap_or(([0u8; 64], 1));
+            let t_td = t_sd;
+            let t_tl = t_sl;
             DESKFILE_UI.lock().ask = Some(DeskFileAsk {
                 name: {
                     let mut n = [0u8; 31];
@@ -17348,6 +17360,10 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
                     n
                 },
                 tlen: 3,
+                sdir: t_sd,
+                sdirlen: t_sl,
+                tdir: t_td,
+                tdirlen: t_tl,
             });
             let cancelled = deskfile_ask_cancel();
             let g = DESKFS.lock();
@@ -17372,6 +17388,7 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
                 sx: 0,
                 sy: 0,
                 active: true,
+                pane: 0, // M82-DESKPANE：拖源窗格（测试/压下候选域 = A）
             };
             let mut c12 = DeskConState::new();
             deskcon_op_mkdir(&mut c12, b"/t238d/sub2");
@@ -17441,6 +17458,7 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
                 sx: 0,
                 sy: 0,
                 active: true,
+                pane: 0, // M82-DESKPANE：拖源窗格（测试/压下候选域 = A）
             };
             !matches!(deskfile_drop_move(&df, None, false), DropOutcome::Moved) // 根域 .. = 根——同目录落点拒收
         };
@@ -17491,6 +17509,10 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
                 anchor: usize::MAX,
                 drag: None,
                 ask: None,
+                dual: false,
+                pane: 0,
+                voff_b: 0,
+                anchor_b: usize::MAX,
             };
             *DESKED.lock() = DeskEdState::new();
         }
@@ -18002,6 +18024,10 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
                 deskfile_drop_move(&t242_drag(b"s4"), Some(b"d4"), false),
                 DropOutcome::Ask
             );
+            // M82-DESKPANE：Ask 暂存源/目标窗格目录（当前窗格目录——drop_at 同谱）。
+            let (t_sd, t_sl) = deskfile_pane_dir(0).unwrap_or(([0u8; 64], 1));
+            let t_td = t_sd;
+            let t_tl = t_sl;
             DESKFILE_UI.lock().ask = Some(DeskFileAsk {
                 name: {
                     let mut n = [0u8; 31];
@@ -18015,6 +18041,10 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
                     n
                 },
                 tlen: 2,
+                sdir: t_sd,
+                sdirlen: t_sl,
+                tdir: t_td,
+                tdirlen: t_tl,
             });
             let moved = deskfile_ask_commit();
             let g = DESKFS.lock();
@@ -18082,6 +18112,10 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
                 anchor: usize::MAX,
                 drag: None,
                 ask: None,
+                dual: false,
+                pane: 0,
+                voff_b: 0,
+                anchor_b: usize::MAX,
             };
         }
         if ok {
@@ -18100,6 +18134,7 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
             sx: 0,
             sy: 0,
             active: true,
+            pane: 0, // M82-DESKPANE：拖源窗格（测试/压下候选域 = A）
         }
     }
 
@@ -18115,6 +18150,10 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
             DropOutcome::Ask
         );
         // 手动置待裁态（drop_at 落点域同谱）。
+        // M82-DESKPANE：Ask 暂存源/目标窗格目录（当前窗格目录——drop_at 同谱）。
+        let (t_sd, t_sl) = deskfile_pane_dir(0).unwrap_or(([0u8; 64], 1));
+        let t_td = t_sd;
+        let t_tl = t_sl;
         DESKFILE_UI.lock().ask = Some(DeskFileAsk {
             name: {
                 let mut n = [0u8; 31];
@@ -18128,6 +18167,10 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
                 n
             },
             tlen: 2,
+            sdir: t_sd,
+            sdirlen: t_sl,
+            tdir: t_td,
+            tdirlen: t_tl,
         });
         let yes = deskfile_ask_commit() && {
             let g = DESKFS.lock();
@@ -18150,6 +18193,10 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
                 DropOutcome::Ask
             );
             // 手动置待裁态（drop_at 落点域同谱）→ 取消拍。
+            // M82-DESKPANE：Ask 暂存源/目标窗格目录（当前窗格目录——drop_at 同谱）。
+            let (t_sd, t_sl) = deskfile_pane_dir(0).unwrap_or(([0u8; 64], 1));
+            let t_td = t_sd;
+            let t_tl = t_sl;
             DESKFILE_UI.lock().ask = Some(DeskFileAsk {
                 name: {
                     let mut n = [0u8; 31];
@@ -18163,6 +18210,10 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
                     n
                 },
                 tlen: 2,
+                sdir: t_sd,
+                sdirlen: t_sl,
+                tdir: t_td,
+                tdirlen: t_tl,
             });
             let cancelled = deskfile_ask_cancel();
             let g = DESKFS.lock();
@@ -18899,6 +18950,263 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
     //      Ctrl+L）+ 渲染车道四词类全谱零越界。
     let t248 = t248_run(&mut log);
     report(&mut log, t248, "editor-hl");
+
+    /// t249 文件管理器 v6 属性面板/多窗格（M82-DESKPANE 笔5）：
+    /// PANE/PROP/DROPX/NEG 四段判据——承用户令「笔5（文件管理器 v6
+    /// 属性面板/多窗格）」。
+    fn t249_run(log: &mut DualLog) -> bool {
+        let mut ok = true;
+        // 制备清理（幂等）+ 落盘器（t242_put 同谱）。
+        const CLEAN: [&[u8]; 5] = [
+            b"/t249d/x.txt",
+            b"/t249d",
+            b"/t249s/x.txt",
+            b"/t249s",
+            b"/t249r.txt",
+        ];
+        {
+            let mut cu = DeskConState::new();
+            for name in CLEAN {
+                deskcon_op_rm(&mut cu, name);
+            }
+            deskcon_op_mkdir(&mut cu, b"/t249s");
+            deskcon_op_mkdir(&mut cu, b"/t249d");
+        }
+        fn t249_put(path: &[u8], content: &[u8]) -> bool {
+            let mut c1 = DeskConState::new();
+            let loaded = desked_load_path(&mut c1, path);
+            if loaded {
+                let mut ed = DESKED.lock();
+                for &ch in content {
+                    let _ = ed.key(ch);
+                }
+            }
+            desked_save()
+        }
+        t249_put(b"/t249s/x.txt", b"hello-t249");
+        t249_put(b"/t249r.txt", b"root");
+        // A 窗格目录 = /t249s（拖源域谱——pane dir 单一事实源）。
+        {
+            let mut g = DESKFS.lock();
+            if let Some(fs) = g.as_mut() {
+                fs.cwd = [0; 64];
+                fs.cwd[..6].copy_from_slice(b"/t249s");
+                fs.clen = 6;
+            }
+        }
+        *DESKFILE_UI.lock() = DeskFileUi {
+            voff: 0,
+            ren: None,
+            sel: [([0; 31], 0); 24],
+            seln: 0,
+            anchor: usize::MAX,
+            drag: None,
+            ask: None,
+            dual: false,
+            pane: 0,
+            voff_b: 0,
+            anchor_b: usize::MAX,
+        };
+        {
+            let mut g = DESKFS.lock();
+            if let Some(fs) = g.as_mut() {
+                fs.cwd_b = [0; 64];
+                fs.cwd_b[0] = b'/';
+                fs.clen_b = 1;
+            }
+        }
+        // ---- PANE 段：双窗格开关/切换 + B 窗格目录独立 + 视窗独立 ----
+        //      （Tab 开场 = B 活跃 → Tab 切 A → Esc 分层退役）。
+        let tab1 = deskfile_tab_key(); // 单 → 双（pane = B）
+        let (d1, p1) = {
+            let ui = DESKFILE_UI.lock();
+            (ui.dual, ui.pane)
+        };
+        let tab2 = deskfile_tab_key(); // 双内切 A
+        let p2 = { DESKFILE_UI.lock().pane };
+        deskfile_pane_set_dir(
+            1,
+            {
+                let mut d = [0u8; 64];
+                d[..6].copy_from_slice(b"/t249d");
+                d
+            },
+            6,
+        );
+        // B 窗格目录迁移视窗归零 + 锚独立 + cwd 独立判据（A = 根清单
+        // t249d/t249s 域，B = t249d 内 x.txt 域——行表双源互异）。
+        deskfile_pane_set_voff(0, 0);
+        deskfile_pane_set_voff(1, 0);
+        let mut rows_a: [([u8; 31], u8, bool, bool); 13] = [([0; 31], 0, false, false); 13];
+        let mut rows_b: [([u8; 31], u8, bool, bool); 13] = [([0; 31], 0, false, false); 13];
+        let (_, total_a) = deskfile_pane_rows(0, &mut rows_a, 0);
+        let (_, total_b) = deskfile_pane_rows(1, &mut rows_b, 0);
+        let pane_ok = tab1 && tab2 && d1 && p1 == 1 && p2 == 0
+            && total_a == 1 // A = /t249s 单项 x.txt
+            && total_b == 0 // B = /t249d 空（双窗格目录独立判据——互异域）
+            && {
+                // Esc 分层：双窗格退役（选区净空域）。
+                let consumed = deskfile_esc_key();
+                let dual_after = { DESKFILE_UI.lock().dual };
+                consumed && !dual_after
+            };
+        ok &= pane_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T249-PANE dual={} pane={}→{} totals={}/{}（双窗格开关/切换 + B 窗格目录独立行表 + Esc 分层退役）",
+            d1 as u8, p1, p2, total_a, total_b
+        );
+        // ---- PROP 段：属性面板聚合（目录域 + 选区域双面）----
+        let (pb0, pn0) = deskfile_props_line(0);
+        let dir_ok = pn0 >= 14
+            && pb0[..4] == *b"dir "
+            && pb0[..pn0].windows(1).any(|w| w == b"B")
+            && pb0[..pn0].windows(4).any(|w| w == b" 0d ")
+            && pb0[..pn0].windows(4).any(|w| w == b" 1f "); // /t249s 单文件域
+                                                            // 选区面：x.txt 装入选集（A 窗格 cwd = /t249s 域谱）。
+        deskfile_sel_toggle(b"x.txt");
+        let (pb1, pn1) = deskfile_props_line(0);
+        let sel_ok = pb1[..4] == *b"sel " && pb1[..pn1].windows(4).any(|w| w == b" 1f ") && {
+            // 首名项详查：file + 10 B（hello-t249）。
+            let (fname, flen, fdir) = deskfile_props_first(0).unwrap_or(([0u8; 31], 0, [0u8; 64]));
+            flen == 5 && fname[..5] == *b"x.txt" && {
+                let (kind, size) = deskfile_props_stat(&fdir, &fname, flen);
+                kind == b"file" && size == 10
+            }
+        };
+        deskfile_sel_clear();
+        let prop_ok = dir_ok && sel_ok;
+        ok &= prop_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T249-PROP dir={} sel={} selbuf={:?}（属性面板双面：目录聚合 + 选区聚合 + 首名项 kind/size 详查）",
+            dir_ok as u8, sel_ok as u8, core::str::from_utf8(&pb1[..pn1]).unwrap_or("?")
+        );
+        // ---- DROPX 段：跨窗格移动（A 源目录 → B 目标目录真车道）----
+        //      A = /t249s（x.txt 在位）/ B = /（目标行 t249d）。
+        deskfile_tab_key(); // 双窗格
+        deskfile_tab_key(); // pane = A
+        {
+            let mut g = DESKFS.lock();
+            if let Some(fs) = g.as_mut() {
+                fs.cwd_b = [0; 64];
+                fs.cwd_b[0] = b'/';
+                fs.clen_b = 1;
+            }
+        }
+        let dx = DeskFileDrag {
+            name: {
+                let mut n = [0u8; 31];
+                n[..5].copy_from_slice(b"x.txt");
+                n
+            },
+            nlen: 5,
+            sx: 0,
+            sy: 0,
+            active: true,
+            pane: 0,
+        };
+        let (sdir, sdirlen) = deskfile_pane_dir(0).unwrap_or(([0u8; 64], 0));
+        let (tdir, tdirlen) = deskfile_pane_dir(1).unwrap_or(([0u8; 64], 0));
+        let moved = matches!(
+            deskfile_drop_move_dirs(&dx, &sdir, sdirlen, &tdir, tdirlen, Some(b"t249d"), false),
+            DropOutcome::Moved
+        );
+        // 搬移后：A 窗格 x.txt 缺位 / B 侧 /t249d/x.txt 内容读回逐位。
+        let (gone_a, content_ok) = {
+            let mut ga = false;
+            let mut cok = false;
+            {
+                let g = DESKFS.lock();
+                if let Some(fs) = g.as_ref() {
+                    ga = deskfs_walk(fs, b"/t249s/x.txt").is_err();
+                    if let Ok((vn, _, _)) = deskfs_walk(fs, b"/t249d/x.txt") {
+                        let mut buf = [0u8; 10];
+                        if let Ok(n) = fs.lfs.read_at(meridian::vfs::VnodeId(vn), 0, &mut buf) {
+                            cok = n == 10 && buf == *b"hello-t249";
+                        }
+                    }
+                }
+            }
+            (ga, cok)
+        };
+        let dropx_ok = moved && gone_a && content_ok;
+        ok &= dropx_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T249-DROPX moved={} gone={} read={}（跨窗格移动核：A 源目录 → B 目标目录 + 内容逐位读回）",
+            moved as u8, gone_a as u8, content_ok as u8
+        );
+        // ---- NEG 段：界域负例（空目录属性 + 同根 .. 拒收 + voff 钳制）----
+        // 空目录属性：/t249d 搬空后单项目录 → dir 0。
+        deskfile_pane_set_dir(
+            1,
+            {
+                let mut d = [0u8; 64];
+                d[..6].copy_from_slice(b"/t249d");
+                d
+            },
+            6,
+        );
+        let (pn2, pn2len) = deskfile_props_line(1);
+        let empty_ok =
+            pn2[..4] == *b"dir " && pn2len >= 7 && pn2[..pn2len].windows(2).any(|w| w == b" 0");
+        // 同目录落点拒收（t242 根域 .. 同谱——src = dst = 根 + 无名目
+        // 标 → 父目录 = 根 = 源目录 → Refused）。
+        let dn = DeskFileDrag {
+            name: {
+                let mut n = [0u8; 31];
+                n[..9].copy_from_slice(b"t249r.txt");
+                n
+            },
+            nlen: 9,
+            sx: 0,
+            sy: 0,
+            active: true,
+            pane: 1,
+        };
+        let refused = matches!(
+            deskfile_drop_move_dirs(&dn, b"/", 1, b"/", 1, None, false),
+            DropOutcome::Refused(_)
+        );
+        // voff 钳制（活动窗格切 B——B 目录单项域 vmax=0 → scroll 钳 0）。
+        deskfile_tab_key(); // pane A → B（活动窗格承载 scroll）
+        deskfile_pane_set_voff(1, 3);
+        let scrolled = deskfile_scroll(-1);
+        let clamped = { DESKFILE_UI.lock().voff_b == 0 };
+        let neg_ok = empty_ok && refused && clamped && scrolled;
+        ok &= neg_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T249-NEG empty={} same-dir={} clamp={} scrolled={}（空目录属性 + 同根落点拒收 + B 窗格视窗钳制）",
+            empty_ok as u8, refused as u8, clamped as u8, scrolled as u8
+        );
+        if ok {
+            let _ = writeln!(log, "LUMINA-T249-OK");
+        }
+        // 清场（cwd 双归根 + 双窗格退役 + 选区出清）。
+        deskfile_sel_clear();
+        deskfile_esc_key();
+        {
+            let mut g = DESKFS.lock();
+            if let Some(fs) = g.as_mut() {
+                fs.cwd = [0; 64];
+                fs.cwd[0] = b'/';
+                fs.clen = 1;
+                fs.cwd_b = [0; 64];
+                fs.cwd_b[0] = b'/';
+                fs.clen_b = 1;
+            }
+        }
+        ok
+    }
+
+    // t249) M82-DESKPANE 笔5 文件管理器 v6（承用户令「笔5（文件管理
+    //      器 v6 属性面板/多窗格）」）：A/B 双窗格（B = CWD_B 浏览域
+    //      + Tab 开关/切换 + Esc 分层退役）+ 属性面板（右列 168px——
+    //      目录/选区聚合 + 首名项 kind/size 详查）+ 跨窗格拖放移动核。
+    let t249 = t249_run(&mut log);
+    report(&mut log, t249, "fileman-v6");
 
     // t95) ash 启动链标本流程活体（M40-ASH2 备置 → **M41-笔① 转正**）
     //      ——栈 grow 缺陷族 × syscall entry 致命域修复落域（vmm.rs
@@ -20613,6 +20921,10 @@ struct DeskFsState {
     cwd: [u8; 64],
     /// cwd 有效长度。
     clen: usize,
+    /// **M82-DESKPANE 笔5**：B 窗格工作目录（双窗格浏览域——根出
+    /// 厂；A 窗格与控制台 pwd/cd 单一事实源维持）。
+    cwd_b: [u8; 64],
+    clen_b: usize,
 }
 
 /// 桌面文件域单例（None = 未挂载——文件命令面 fail-visible 降级行）。
@@ -20641,6 +20953,9 @@ struct DeskFileRen {
     len: usize,
     /// 新建模式（M78：true = 提交创建空文件 / false = 提交改名）。
     new_file: bool,
+    /// **M82-DESKPANE 笔5**：目标窗格（提交谱目录基——A = 主 CWD /
+    /// B = CWD_B）。
+    rpane: u8,
 }
 
 /// Files 窗拖拽态（M80-FILEMAN v4：行拖源——左键压下行〔非 `..`〕
@@ -20656,6 +20971,9 @@ struct DeskFileDrag {
     sy: i32,
     /// 激活位（≥阈值位移拍置位——拖拽谱生效；未激活 = 点击谱）。
     active: bool,
+    /// **M82-DESKPANE 笔5**：拖源窗格（0 = A / 1 = B——跨窗格拖放
+    /// 源目录解析承载）。
+    pane: u8,
 }
 
 /// Files 窗 UI 会话态。
@@ -20679,6 +20997,16 @@ struct DeskFileUi {
     /// **M81 v5：拖放覆盖确认态**（落点目标名占用 → 底注 y/n 确认
     /// 行；y = force 搬入 / n·Esc = 取消；拖拽/点击/迁移拍清态）。
     ask: Option<DeskFileAsk>,
+    /// **M82-DESKPANE 笔5：双窗格位**（false = 单窗格——v1..v5 谱
+    /// 零扰；true = A/B 双窗格并列——A = 主 CWD〔控制台 pwd/cd 同源
+    /// 全操作域〕、B = CWD_B 浏览窗格）。
+    dual: bool,
+    /// 活动窗格（0 = A / 1 = B——滚轮/ren/多选/属性面板消费面）。
+    pane: u8,
+    /// B 窗格行视窗偏移（目录迁移/双窗格退役归零）。
+    voff_b: usize,
+    /// B 窗格范围选锚（M80 谱同源——usize::MAX = 无锚）。
+    anchor_b: usize,
 }
 
 /// 拖放覆盖确认待裁态（M81-FILEMAN v5）：落点占用拍暂存源名 +
@@ -20690,6 +21018,13 @@ struct DeskFileAsk {
     nlen: usize,
     tname: [u8; 31],
     tlen: usize,
+    /// **M82-DESKPANE 笔5**：源窗格目录（y 拍重建拖源——跨窗格拖放
+    /// 承载；单窗格域 = 主 CWD 同值）。
+    sdir: [u8; 64],
+    sdirlen: usize,
+    /// 目标窗格目录（tname 追加基——tlen == 0 = 目标窗格父目录谱）。
+    tdir: [u8; 64],
+    tdirlen: usize,
 }
 
 /// Files 窗 UI 会话单例。
@@ -20701,6 +21036,10 @@ static DESKFILE_UI: ostd::sync::SpinLock<DeskFileUi> = ostd::sync::SpinLock::new
     anchor: usize::MAX,
     drag: None,
     ask: None,
+    dual: false,
+    pane: 0,
+    voff_b: 0,
+    anchor_b: usize::MAX,
 });
 
 /// Files 窗多选剪贴板（M79-FILEMAN v3：名集 + 源 cwd——Ctrl+C 拍装
@@ -20766,8 +21105,11 @@ fn deskfs_mount(log: &mut DualLog) {
                 lfs,
                 cwd: [0; 64],
                 clen: 1,
+                cwd_b: [0; 64],
+                clen_b: 1,
             };
             st.cwd[0] = b'/';
+            st.cwd_b[0] = b'/';
             *DESKFS.lock() = Some(st);
             let _ = writeln!(
                 log,
@@ -20929,10 +21271,24 @@ fn deskfs_err_line(out: &mut [u8; 48], op: &[u8], e: meridian::vfs::FsError) -> 
 /// 末段必须具名（`.`/`..`/空段拒收）。返回 (父 vnode, 末段, 末段长,
 /// 规范全路径, 长度)。
 #[allow(clippy::type_complexity)]
+/// Split parent result tuple (parent vnode, last name, name length, canonical parent path, length).
+type SplitParent = (u64, [u8; 31], usize, [u8; 64], usize);
+
 fn deskfs_split_parent(
     st: &DeskFsState,
     arg: &[u8],
-) -> Result<(u64, [u8; 31], usize, [u8; 64], usize), meridian::vfs::FsError> {
+) -> Result<SplitParent, meridian::vfs::FsError> {
+    deskfs_split_parent_base(st, &st.cwd, st.clen, arg)
+}
+
+/// **M82-DESKPANE 笔5**：基目录显参版（B 窗格 ren/touch 谱——相对
+/// 裸名父 = 基目录；A 窗格与既有口径零扰）。
+fn deskfs_split_parent_base(
+    st: &DeskFsState,
+    base: &[u8],
+    blen: usize,
+    arg: &[u8],
+) -> Result<SplitParent, meridian::vfs::FsError> {
     // 尾随斜杠修剪 + 末段界定位。
     let mut end = arg.len();
     while end > 0 && arg[end - 1] == b'/' {
@@ -20959,7 +21315,7 @@ fn deskfs_split_parent(
         pcanon[0] = b'/';
         1
     } else {
-        deskfs_normalize(&st.cwd[..st.clen], parent, &mut pcanon)?
+        deskfs_normalize(&base[..blen], parent, &mut pcanon)?
     };
     let mut cur = st.lfs.root_vnode();
     let mut i = 1usize;
@@ -20999,23 +21355,35 @@ fn deskfs_dir_rows_at(rows: &mut [([u8; 31], u8, bool, bool); 13], voff: usize) 
     let Some(st) = g.as_ref() else {
         return (0, 0);
     };
+    deskfs_dir_rows_dir(st, &st.cwd, st.clen, rows, voff)
+}
+
+/// **M82-DESKPANE 笔5：指定目录行表**（核心抽取——A 窗格〔st.cwd〕
+/// 与 B 窗格〔st.cwd_b〕双面同源；`..` 行 = dir 非根域）。
+fn deskfs_dir_rows_dir(
+    st: &DeskFsState,
+    dir: &[u8],
+    dlen: usize,
+    rows: &mut [([u8; 31], u8, bool, bool); 13],
+    voff: usize,
+) -> (usize, usize) {
     let mut vis = 0usize;
-    if st.clen > 1 {
+    if dlen > 1 {
         rows[vis].0[..2].copy_from_slice(b"..");
         rows[vis].1 = 2;
         rows[vis].2 = true;
         rows[vis].3 = true;
         vis += 1;
     }
-    // cwd 逐段走查（cwd 已规范——免词法折叠直接 lookup）。
+    // dir 逐段走查（dir 已规范——免词法折叠直接 lookup）。
     let mut cur = st.lfs.root_vnode();
     let mut i = 1usize;
-    while i < st.clen {
+    while i < dlen {
         let mut j = i;
-        while j < st.clen && st.cwd[j] != b'/' {
+        while j < dlen && dir[j] != b'/' {
             j += 1;
         }
-        if let Ok(name) = core::str::from_utf8(&st.cwd[i..j]) {
+        if let Ok(name) = core::str::from_utf8(&dir[i..j]) {
             if let Ok(v) = st.lfs.lookup(cur, name) {
                 cur = v;
             }
@@ -21049,27 +21417,289 @@ fn deskfs_dir_rows(rows: &mut [([u8; 31], u8, bool, bool); 13]) -> (usize, usize
     deskfs_dir_rows_at(rows, 0)
 }
 
-/// 当前目录项总数（M77 滚动钳制面——滚轮车道消费）。
-fn deskfs_dir_total() -> usize {
+// ---- M82-DESKPANE 笔5：窗格域助手（目录/视窗/锚/键面 + 行表双面） ----
+
+/// 窗格目录读取（0 = A/主 CWD；1 = B/CWD_B；未挂载 = None）。
+fn deskfile_pane_dir(pane: u8) -> Option<([u8; 64], usize)> {
+    let g = DESKFS.lock();
+    let st = g.as_ref()?;
+    if pane == 0 {
+        Some((st.cwd, st.clen))
+    } else {
+        Some((st.cwd_b, st.clen_b))
+    }
+}
+
+/// 窗格目录写入（browse 迁移拍——false = 未挂载/越界窗格号）。
+fn deskfile_pane_set_dir(pane: u8, dir: [u8; 64], len: usize) -> bool {
+    let mut g = DESKFS.lock();
+    let Some(st) = g.as_mut() else {
+        return false;
+    };
+    if pane == 0 {
+        st.cwd = dir;
+        st.clen = len;
+    } else if pane == 1 {
+        st.cwd_b = dir;
+        st.clen_b = len;
+    } else {
+        return false;
+    }
+    true
+}
+
+/// 窗格行表（voff 视窗切片——A/B 双面单事实源；返回 (vis, total)）。
+fn deskfile_pane_rows(
+    pane: u8,
+    rows: &mut [([u8; 31], u8, bool, bool); 13],
+    voff: usize,
+) -> (usize, usize) {
     let g = DESKFS.lock();
     let Some(st) = g.as_ref() else {
-        return 0;
+        return (0, 0);
     };
-    let mut cur = st.lfs.root_vnode();
-    let mut i = 1usize;
-    while i < st.clen {
-        let mut j = i;
-        while j < st.clen && st.cwd[j] != b'/' {
-            j += 1;
+    if pane == 0 {
+        deskfs_dir_rows_dir(st, &st.cwd, st.clen, rows, voff)
+    } else {
+        deskfs_dir_rows_dir(st, &st.cwd_b, st.clen_b, rows, voff)
+    }
+}
+
+/// 窗格行视窗偏移读取。
+fn deskfile_pane_voff(pane: u8) -> usize {
+    let ui = DESKFILE_UI.lock();
+    if pane == 0 {
+        ui.voff
+    } else {
+        ui.voff_b
+    }
+}
+
+/// 窗格行视窗偏移写入。
+fn deskfile_pane_set_voff(pane: u8, v: usize) {
+    let mut ui = DESKFILE_UI.lock();
+    if pane == 0 {
+        ui.voff = v;
+    } else {
+        ui.voff_b = v;
+    }
+}
+
+/// 窗格范围选锚读取。
+fn deskfile_pane_anchor(pane: u8) -> usize {
+    let ui = DESKFILE_UI.lock();
+    if pane == 0 {
+        ui.anchor
+    } else {
+        ui.anchor_b
+    }
+}
+
+/// 窗格范围选锚写入。
+fn deskfile_pane_set_anchor(pane: u8, a: usize) {
+    let mut ui = DESKFILE_UI.lock();
+    if pane == 0 {
+        ui.anchor = a;
+    } else {
+        ui.anchor_b = a;
+    }
+}
+
+/// 活动窗格号（滚轮/ren/多选/属性面板消费面）。
+fn deskfile_active_pane() -> u8 {
+    let ui = DESKFILE_UI.lock();
+    if ui.dual {
+        ui.pane
+    } else {
+        0
+    }
+}
+
+/// 窗格可见行数（单/双窗格同高——13 行界；`..` 行占位随目录深度）。
+fn deskfile_pane_vis(pane: u8) -> usize {
+    let has_up = deskfile_pane_dir(pane).is_some_and(|(_, l)| l > 1);
+    13 - usize::from(has_up)
+}
+
+/// **Tab 键面**（M82-DESKPANE 笔5）：单窗格 → 双窗格开场〔活动 =
+/// B——B 窗格立即承载〕/ 双窗格 → 活动窗格切换〔A↔B——选区跨窗格
+/// 语义退役：切换拍选区出清〕。返回是否变更。
+fn deskfile_tab_key() -> bool {
+    let mut ui = DESKFILE_UI.lock();
+    if !ui.dual {
+        ui.dual = true;
+        ui.pane = 1;
+        ui.voff_b = 0;
+        ui.anchor_b = usize::MAX;
+        ui.seln = 0;
+        ui.sel = [([0; 31], 0); 24];
+    } else {
+        ui.pane ^= 1;
+        ui.seln = 0;
+        ui.sel = [([0; 31], 0); 24];
+    }
+    drop(ui);
+    deskfile_view_bump();
+    true
+}
+
+/// **Esc 分层键面**（M82-DESKPANE 笔5）：选区活跃 → 清选区（M79 谱
+/// 维持）/ 双窗格 → 退役单窗格（活动归 A）/ 常态 → false（零动作——
+/// 原谱由调用方承载）。返回是否消费本拍。
+fn deskfile_esc_key() -> bool {
+    let mut ui = DESKFILE_UI.lock();
+    if ui.seln > 0 {
+        ui.seln = 0;
+        ui.sel = [([0; 31], 0); 24];
+        drop(ui);
+        deskfile_view_bump();
+        return true;
+    }
+    if ui.dual {
+        ui.dual = false;
+        ui.pane = 0;
+        drop(ui);
+        deskfile_view_bump();
+        return true;
+    }
+    false
+}
+
+/// **属性面板行面**（M82-DESKPANE 笔5）：选区活跃 = 选中集聚合（名/
+/// 数量/字节）· 缺省 = 窗格目录聚合（条目/目录数/文件数/字节——
+/// readdir + metadata 全目走查）。返回 (buf, len)。
+fn deskfile_props_line(pane: u8) -> ([u8; 96], usize) {
+    let mut out = [0u8; 96];
+    let mut n;
+    let (dir, dlen) = match deskfile_pane_dir(pane) {
+        Some((d, l)) => (d, l),
+        None => {
+            out[..10].copy_from_slice(b"fs: none  ");
+            return (out, 10);
         }
-        if let Ok(name) = core::str::from_utf8(&st.cwd[i..j]) {
-            if let Ok(v) = st.lfs.lookup(cur, name) {
-                cur = v;
+    };
+    let seln = { DESKFILE_UI.lock().seln };
+    if seln > 0 {
+        // 选中集聚合（窗格目录内 lookup + metadata 尺寸求和）。
+        let ui = DESKFILE_UI.lock();
+        let mut dirs = 0usize;
+        let mut files = 0usize;
+        let mut bytes = 0u64;
+        {
+            let g = DESKFS.lock();
+            if let Some(st) = g.as_ref() {
+                for i in 0..seln {
+                    let l = ui.sel[i].1 as usize;
+                    if l == 0 {
+                        continue;
+                    }
+                    let mut p = [0u8; 96];
+                    let mut pl = dlen.min(95);
+                    p[..pl].copy_from_slice(&dir[..pl]);
+                    if pl > 1 && pl + 1 + l <= p.len() {
+                        p[pl] = b'/';
+                        pl += 1;
+                    }
+                    let take = l.min(p.len() - pl);
+                    p[pl..pl + take].copy_from_slice(&ui.sel[i].0[..take]);
+                    pl += take;
+                    if let Ok((vn, _, _)) = deskfs_walk(st, &p[..pl]) {
+                        if let Ok(m) = st.lfs.metadata(meridian::vfs::VnodeId(vn)) {
+                            if m.kind.is_dir() {
+                                dirs += 1;
+                            } else {
+                                files += 1;
+                                bytes += m.size;
+                            }
+                        }
+                    }
+                }
             }
         }
-        i = j + 1;
+        out[..4].copy_from_slice(b"sel ");
+        n = 4;
+        n += put_dec(&mut out[n..], seln as u64);
+        out[n] = b' ';
+        n += 1;
+        n += put_dec(&mut out[n..], dirs as u64);
+        out[n..n + 2].copy_from_slice(b"d ");
+        n += 2;
+        n += put_dec(&mut out[n..], files as u64);
+        out[n..n + 2].copy_from_slice(b"f ");
+        n += 2;
+        n += put_dec(&mut out[n..], bytes);
+        out[n..n + 2].copy_from_slice(b"B ");
+        n += 2;
+        return (out, n);
     }
-    st.lfs.readdir(cur).map(|e| e.len()).unwrap_or(0)
+    // 目录聚合（条目走查——total/dir/file/bytes）。
+    let mut dirs = 0usize;
+    let mut files = 0usize;
+    let mut bytes = 0u64;
+    {
+        let g = DESKFS.lock();
+        if let Some(st) = g.as_ref() {
+            let mut rows: [([u8; 31], u8, bool, bool); 13] = [([0; 31], 0, false, false); 13];
+            let (_, total) = deskfs_dir_rows_dir(st, &dir[..dlen], dlen, &mut rows, 0);
+            // 全目走查（分页拉取——目录项 ≤ 32 防御界）。
+            let mut page: [([u8; 31], u8, bool, bool); 13] = [([0; 31], 0, false, false); 13];
+            let mut off = 0usize;
+            let mut seen = 0usize;
+            while seen < total && seen < 32 {
+                let (vis, _) = deskfs_dir_rows_dir(st, &dir[..dlen], dlen, &mut page, off);
+                if vis == 0 {
+                    break;
+                }
+                for r in page.iter().take(vis) {
+                    let nl = r.1 as usize;
+                    if r.3 || nl == 0 {
+                        continue; // `..` 行与空行不计
+                    }
+                    if r.2 {
+                        dirs += 1;
+                    } else {
+                        files += 1;
+                        if let Ok((vn, _, _)) = deskfs_walk(
+                            st,
+                            &{
+                                let mut p = [0u8; 96];
+                                let mut pl = dlen.min(95);
+                                p[..pl].copy_from_slice(&dir[..pl]);
+                                if pl > 1 && pl + 1 + nl <= p.len() {
+                                    p[pl] = b'/';
+                                    pl += 1;
+                                }
+                                let take = nl.min(p.len() - pl);
+                                p[pl..pl + take].copy_from_slice(&r.0[..take]);
+                                p
+                            }[..dlen + if dlen > 1 { 1 + nl } else { nl }],
+                        ) {
+                            if let Ok(m) = st.lfs.metadata(meridian::vfs::VnodeId(vn)) {
+                                bytes += m.size;
+                            }
+                        }
+                    }
+                    seen += 1;
+                }
+                off += vis;
+            }
+        }
+    }
+    out[..4].copy_from_slice(b"dir ");
+    n = 4;
+    n += put_dec(&mut out[n..], (dirs + files) as u64);
+    out[n..n + 2].copy_from_slice(b": ");
+    n += 2;
+    n += put_dec(&mut out[n..], dirs as u64);
+    out[n..n + 2].copy_from_slice(b"d ");
+    n += 2;
+    n += put_dec(&mut out[n..], files as u64);
+    out[n..n + 2].copy_from_slice(b"f ");
+    n += 2;
+    n += put_dec(&mut out[n..], bytes);
+    out[n] = b'B';
+    n += 1;
+    (out, n)
 }
 
 /// Files 窗行编辑键步进（M77-FILEMAN ren 域——返回是否变更）：可打印
@@ -21098,23 +21728,53 @@ fn deskfile_ren_key(ren: &mut DeskFileRen, k: u8) -> bool {
 /// Files 窗视口滚动（M77-FILEMAN 滚轮车道：每档 3 行，钳制
 /// [0, total-vis]；ren 活动态零滚动——行编辑稳定域）。
 fn deskfile_scroll(delta: i32) -> bool {
+    // M82-DESKPANE：活动窗格滚动（ren 态零滚动谱维持）。
+    let pane = deskfile_active_pane();
     let mut ui = DESKFILE_UI.lock();
     if ui.ren.is_some() {
         return false;
     }
-    let total = deskfs_dir_total();
-    // 可见目录项数（`..` 行占位——根域 13 / 非根 12）。
-    let vis = {
+    let total = {
         let g = DESKFS.lock();
-        let has_up = g.as_ref().is_some_and(|st| st.clen > 1);
-        13 - usize::from(has_up)
+        match g.as_ref() {
+            Some(st) => {
+                let dir = if pane == 0 {
+                    &st.cwd[..st.clen]
+                } else {
+                    &st.cwd_b[..st.clen_b]
+                };
+                // 窗格目录项总数（根 vnode 走查——deskfs_dir_total 同谱）。
+                let mut cur = st.lfs.root_vnode();
+                let mut i = 1usize;
+                while i < dir.len() {
+                    let mut j = i;
+                    while j < dir.len() && dir[j] != b'/' {
+                        j += 1;
+                    }
+                    if let Ok(name) = core::str::from_utf8(&dir[i..j]) {
+                        if let Ok(v) = st.lfs.lookup(cur, name) {
+                            cur = v;
+                        }
+                    }
+                    i = j + 1;
+                }
+                st.lfs.readdir(cur).map(|e| e.len()).unwrap_or(0)
+            }
+            None => 0,
+        }
     };
+    let vis = deskfile_pane_vis(pane);
     let vmax = total.saturating_sub(vis);
-    let nv = (ui.voff as i64 - delta as i64 * 3).clamp(0, vmax as i64) as usize;
-    if nv == ui.voff {
+    let cur = if pane == 0 { ui.voff } else { ui.voff_b };
+    let nv = (cur as i64 - delta as i64 * 3).clamp(0, vmax as i64) as usize;
+    if nv == cur {
         return false;
     }
-    ui.voff = nv;
+    if pane == 0 {
+        ui.voff = nv;
+    } else {
+        ui.voff_b = nv;
+    }
     drop(ui);
     deskfile_view_bump();
     true
@@ -21188,8 +21848,11 @@ fn deskcon_op_mkfs(con: &mut DeskConState) {
                         lfs,
                         cwd: [0; 64],
                         clen: 1,
+                        cwd_b: [0; 64],
+                        clen_b: 1,
                     };
                     st.cwd[0] = b'/';
+                    st.cwd_b[0] = b'/';
                     *DESKFS.lock() = Some(st);
                     con.append(msg.as_bytes());
                     deskfs_bump();
@@ -21943,6 +22606,11 @@ static DESKFS_RENS: AtomicU64 = AtomicU64::new(0);
 /// ——同父语义，路径迁移远线记档）。返回 Err(短名行) = fail-visible。
 /// 成功侧（bump + 证据行）归调用方（console / Files 提交域各拍）。
 fn deskfs_rename_op(old: &[u8], new: &[u8]) -> Result<(), &'static [u8]> {
+    deskfs_rename_op_dir(old, new, 0)
+}
+
+/// **M82-DESKPANE 笔5**：窗格显参版（B 窗格重命名——基目录承载）。
+fn deskfs_rename_op_dir(old: &[u8], new: &[u8], pane: u8) -> Result<(), &'static [u8]> {
     if old.is_empty() || new.is_empty() {
         return Err(b"usage: ren <old> <new>");
     }
@@ -21953,8 +22621,13 @@ fn deskfs_rename_op(old: &[u8], new: &[u8]) -> Result<(), &'static [u8]> {
     let Some(st) = g.as_ref() else {
         return Err(b"fs: lfs1 not mounted");
     };
+    let (base, blen) = if pane == 0 {
+        (st.cwd, st.clen)
+    } else {
+        (st.cwd_b, st.clen_b)
+    };
     let (pv, lname, llen, _, _) =
-        deskfs_split_parent(st, old).map_err(|_| b"ren: not-found" as &[u8])?;
+        deskfs_split_parent_base(st, &base, blen, old).map_err(|_| b"ren: not-found" as &[u8])?;
     // 幂等快径（old == new 零写成功——Lfs::rename 同语义，显式短路）。
     if llen == new.len() && &lname[..llen] == new {
         return Ok(());
@@ -22085,6 +22758,11 @@ fn deskcon_op_touch(con: &mut DeskConState, arg: &[u8]) {
 /// 空文件创建收口（M78：console `touch` / Files 窗右键新建提交域共
 /// 面——cwd 相对/绝对双谱 split_parent 解析 + create(File)）。
 fn deskfs_touch_op(name: &[u8]) -> Result<(), &'static [u8]> {
+    deskfs_touch_op_dir(name, 0)
+}
+
+/// **M82-DESKPANE 笔5**：窗格显参版（B 窗格新建——基目录承载）。
+fn deskfs_touch_op_dir(name: &[u8], pane: u8) -> Result<(), &'static [u8]> {
     if name.is_empty() {
         return Err(b"usage: touch <file>");
     }
@@ -22092,8 +22770,13 @@ fn deskfs_touch_op(name: &[u8]) -> Result<(), &'static [u8]> {
     let Some(st) = g.as_ref() else {
         return Err(b"fs: lfs1 not mounted");
     };
-    let (pv, lname, llen, _, _) =
-        deskfs_split_parent(st, name).map_err(|_| b"touch: invalid-path" as &[u8])?;
+    let (base, blen) = if pane == 0 {
+        (st.cwd, st.clen)
+    } else {
+        (st.cwd_b, st.clen_b)
+    };
+    let (pv, lname, llen, _, _) = deskfs_split_parent_base(st, &base, blen, name)
+        .map_err(|_| b"touch: invalid-path" as &[u8])?;
     let nm = core::str::from_utf8(&lname[..llen]).map_err(|_| b"touch: invalid name" as &[u8])?;
     match st.lfs.create(
         meridian::vfs::VnodeId(pv),
@@ -25360,17 +26043,30 @@ fn deskwin_content_files(_st: &DeskWinState) {
     let ch = DESKWIN_H - DESKWIN_TITLE_H - 28;
     // 屏底（暗玻璃——内容区先铺底防残影）。
     let _ = crate::fb::stage_fill_round_blend(cx, cy, cw, ch, 8, 0x0004_0612, 130);
-    // UI 态（voff + ren + 拖源〔激活拍〕——短锁拷出）。
+    // UI 态（voff + ren + 拖源〔激活拍〕 + 双窗格域——短锁拷出）。
     let (voff, ren, dsrc) = {
         let ui = DESKFILE_UI.lock();
+        let pv = if ui.dual {
+            if ui.pane == 0 {
+                ui.voff
+            } else {
+                ui.voff_b
+            }
+        } else {
+            ui.voff
+        };
         match ui.drag.as_ref() {
-            Some(d) if d.active => (ui.voff, ui.ren.is_some(), Some((d.name, d.nlen))),
-            _ => (ui.voff, ui.ren.is_some(), None),
+            Some(d) if d.active => (pv, ui.ren.is_some(), Some((d.name, d.nlen))),
+            _ => (pv, ui.ren.is_some(), None),
         }
+    };
+    let (dual, pane) = {
+        let ui = DESKFILE_UI.lock();
+        (ui.dual, ui.pane.min(1))
     };
     // 行表（DESKFS 持锁——清单 + CWD 同拍拷出；voff 视窗切片）。
     let mut rows: [([u8; 31], u8, bool, bool); 13] = [([0; 31], 0, false, false); 13];
-    let (vis, total) = deskfs_dir_rows_at(&mut rows, voff);
+    let (vis, total) = deskfile_pane_rows(pane, &mut rows, voff);
     let mut cwd = [0u8; 64];
     let mut clen = 1usize;
     let mounted;
@@ -25387,132 +26083,226 @@ fn deskwin_content_files(_st: &DeskWinState) {
         crate::fb::fb_damage_mark_kernel(cx, cy, cw as u32, ch as u32);
         return;
     }
-    // 头行：CWD 路径 + 项目计数 + 视窗指示（M77：voff+1..voff+vis/total
-    // ——滚动域可视锚）。
-    let mut hb = [0u8; 96];
-    let mut hn = 0usize;
-    hb[hn..hn + 4].copy_from_slice(b"dir ");
-    hn += 4;
-    let take = clen.min(52);
-    hb[hn..hn + take].copy_from_slice(&cwd[..take]);
-    hn += take;
-    hb[hn..hn + 2].copy_from_slice(b" n");
-    hn += 2;
-    hb[hn] = b'=';
-    hn += 1;
-    hn += put_dec(&mut hb[hn..], total as u64);
-    if total > 0 && hn + 24 <= hb.len() {
-        hb[hn] = b' ';
-        hn += 1;
-        hb[hn] = b'[';
-        hn += 1;
-        hn += put_dec(&mut hb[hn..], (voff + 1) as u64);
-        hb[hn] = b'.';
-        hn += 1;
-        hb[hn] = b'.';
-        hn += 1;
-        hn += put_dec(&mut hb[hn..], (voff + vis.saturating_sub(1)) as u64);
-        hb[hn] = b']';
-        hn += 1;
+    // **M82-DESKPANE 笔5：双窗格域行表预拉**（A/B 双行表——头部与行
+    // 区双绘制承载）。
+    let mut rows_b: [([u8; 31], u8, bool, bool); 13] = [([0; 31], 0, false, false); 13];
+    let mut total_b = 0usize;
+    let (mut cwd_b, mut clen_b) = ([0u8; 64], 1usize);
+    if dual {
+        let voff_b = { DESKFILE_UI.lock().voff_b };
+        let (vis_b, tot_b) = deskfile_pane_rows(1, &mut rows_b, voff_b);
+        total_b = tot_b;
+        let _ = vis_b;
+        let g = DESKFS.lock();
+        if let Some(st) = g.as_ref() {
+            cwd_b = st.cwd_b;
+            clen_b = st.clen_b;
+        }
     }
-    crate::fb::stage_text_fg(cx + 12, cy + 12, &hb[..hn], FLUID_LABEL);
-    // 列头。
-    crate::fb::stage_text_fg(cx + 24, cy + 36, b"name", FLUID_LABEL);
-    crate::fb::stage_text_fg(cx + cw - 12 - 4 * 8, cy + 36, b"type", FLUID_LABEL);
-    // 行表绘制（20px 行网格——行矩形与 deskfs_row_rect 同源；ren 域
-    // = 名匹配行高亮 + 编辑缓冲 + 光标块）。
+    // ren 行判定（名匹配——上溯行天然不匹配）。
     let ren_state = {
         let ui = DESKFILE_UI.lock();
         ui.ren
             .as_ref()
-            .map(|r| (r.old, r.oldlen, r.buf, r.len, r.new_file))
+            .map(|r| (r.old, r.oldlen, r.buf, r.len, r.new_file, r.rpane))
     };
     let (rn_old, rn_olen, rn_buf, rn_blen, rn_new) = match ren_state {
-        Some((o, ol, b, bl, nf)) => (o, ol, b, bl, nf),
+        Some((o, ol, b, bl, nf, _)) => (o, ol, b, bl, nf),
         None => ([0u8; 31], 0, [0u8; 31], 0, false),
     };
     let ren_active = ren_state.is_some();
-    for (i, row) in rows.iter().enumerate().take(vis) {
-        let (rx, ry, rw, rh) = deskfs_row_rect(x, y, i);
-        let nb = &row.0;
-        let nl = row.1 as usize;
-        let is_dir = row.2;
-        let is_up = row.3;
-        // M79：多选行盖印（accent 带 + 名亮谱——选中态渲染直读）。
-        let is_sel = !is_up && nl > 0 && deskfile_sel_has(&nb[..nl]);
-        if is_sel {
-            let _ = crate::fb::stage_fill_round_blend(rx, ry, rw, rh, 4, FLUID_ACCENT, 60);
+
+    // 单窗格头部（CWD 路径 + 项目计数 + 视窗指示——v1..v5 谱维持）。
+    if !dual {
+        let mut hb = [0u8; 96];
+        let mut hn = 0usize;
+        hb[hn..hn + 4].copy_from_slice(b"dir ");
+        hn += 4;
+        let take = clen.min(52);
+        hb[hn..hn + take].copy_from_slice(&cwd[..take]);
+        hn += take;
+        hb[hn..hn + 2].copy_from_slice(b" n");
+        hn += 2;
+        hb[hn] = b'=';
+        hn += 1;
+        hn += put_dec(&mut hb[hn..], total as u64);
+        if total > 0 && hn + 24 <= hb.len() {
+            hb[hn] = b' ';
+            hn += 1;
+            hb[hn] = b'[';
+            hn += 1;
+            hn += put_dec(&mut hb[hn..], (voff + 1) as u64);
+            hb[hn] = b'.';
+            hn += 1;
+            hb[hn] = b'.';
+            hn += 1;
+            hn += put_dec(&mut hb[hn..], (voff + vis.saturating_sub(1)) as u64);
+            hb[hn] = b']';
+            hn += 1;
         }
-        // M80：拖源行盖印（激活拍——accent 带 α90 深档；名匹配渲染
-        // 同源〔拖放进行中视觉锚〕）。
-        let is_dsrc = dsrc.is_some_and(|(n, l)| !is_up && l == nl && nb[..nl] == n[..l]);
-        if is_dsrc {
-            let _ = crate::fb::stage_fill_round_blend(rx, ry, rw, rh, 4, FLUID_ACCENT, 90);
+        crate::fb::stage_text_fg(cx + 12, cy + 12, &hb[..hn], FLUID_LABEL);
+        crate::fb::stage_text_fg(cx + 24, cy + 36, b"name", FLUID_LABEL);
+    } else {
+        // 双窗格头部（A/B 两行——活动窗格亮谱 + 非活动降饱和 + 窗格
+        // 徽标；n= 计数指示）。
+        let mut ha = [0u8; 48];
+        let mut han = 0usize;
+        ha[han] = b'A';
+        han += 1;
+        ha[han] = b' ';
+        han += 1;
+        let take_a = clen.min(36);
+        ha[han..han + take_a].copy_from_slice(&cwd[..take_a]);
+        han += take_a;
+        if han + 4 <= ha.len() {
+            ha[han] = b' ';
+            ha[han + 1] = b'n';
+            han += 2;
+            han += put_dec(&mut ha[han..], total as u64);
         }
-        // ren 行判定（名匹配——上溯行天然不匹配）。
-        let is_ren = ren_active && !is_up && rn_olen == nl && nb[..nl] == rn_old[..rn_olen];
-        if is_ren {
-            // 行高亮（玻璃亮谱盖印）。
-            let _ = crate::fb::stage_fill_round_blend(rx, ry, rw, rh, 4, FLUID_GLASS, 90);
+        crate::fb::stage_text_fg(
+            cx + 12,
+            cy + 12,
+            &ha[..han],
+            if pane == 0 {
+                FLUID_TEXT
+            } else {
+                FLUID_TEXT_DIM
+            },
+        );
+        let mut hb = [0u8; 48];
+        let mut hbn = 0usize;
+        hb[hbn] = b'B';
+        hbn += 1;
+        hb[hbn] = b' ';
+        hbn += 1;
+        let take_b = clen_b.min(36);
+        hb[hbn..hbn + take_b].copy_from_slice(&cwd_b[..take_b]);
+        hbn += take_b;
+        if hbn + 4 <= hb.len() {
+            hb[hbn] = b' ';
+            hb[hbn + 1] = b'n';
+            hbn += 2;
+            hbn += put_dec(&mut hb[hbn..], total_b as u64);
         }
-        let mut lb = [0u8; 36];
-        let n = if is_up {
-            lb[0] = b'.';
-            lb[1] = b'.';
-            2
-        } else if is_ren {
-            // ren 域：编辑缓冲（亮谱）+ 旧名（暗谱尾随对照）。
-            let t = rn_blen.min(24);
-            lb[..t].copy_from_slice(&rn_buf[..t]);
-            let mut ln = t;
-            let ot = rn_olen.min(lb.len().saturating_sub(ln + 1));
-            if ot > 0 {
-                lb[ln] = b' ';
-                ln += 1;
-                lb[ln..ln + ot].copy_from_slice(&rn_old[..ot]);
-                ln += ot;
-            }
-            ln
-        } else {
-            let t = nl.min(32);
-            lb[..t].copy_from_slice(&nb[..t]);
-            t
-        };
-        let col = if is_up {
-            FLUID_LABEL
-        } else if is_sel || is_dir || is_ren {
-            FLUID_TEXT
-        } else {
-            FLUID_TEXT_DIM
-        };
-        crate::fb::stage_text_fg(rx + 12, ry + 2, &lb[..n], col);
-        if is_ren {
-            // ren 光标块（缓冲尾）。
-            let cur_x = rx + 12 + (rn_blen.min(24) as i32) * 8;
-            let _ = deskgfx_fill(cur_x, ry + 2, 8, 10, FLUID_TEXT);
+        let (bx, _by, bw, _bh) = deskfs_row_rect_p(x, y, 1, true, 0);
+        crate::fb::stage_text_fg(
+            bx,
+            cy + 12,
+            &hb[..hbn],
+            if pane == 1 {
+                FLUID_TEXT
+            } else {
+                FLUID_TEXT_DIM
+            },
+        );
+        // 活动窗格头部下划线（accent 2px——活动位单读点）。
+        let (ax, _ay, aw, _ah) = deskfs_row_rect_p(x, y, pane, true, 0);
+        let _ = bw;
+        for dx in 0..aw {
+            let _ = deskgfx_fill(ax + dx, cy + 28, 1, 2, FLUID_ACCENT);
         }
-        let tl: &[u8] = if is_up || is_dir { b"dir" } else { b"file" };
-        let tx = cx + cw - 12 - tl.len() as i32 * 8;
-        crate::fb::stage_text_fg(tx, ry + 2, tl, FLUID_TEXT_DIM);
     }
-    // M78-FILEMAN v2：新建行编辑域（new 模式——行表尾部追加行：
-    // `<new> ` 前缀 + 编辑缓冲 + 光标块 + 行高亮；窗满域行位覆盖末槽）。
+
+    // 行表绘制（20px 行网格——行矩形与窗格谱同源；ren 域 = 名匹配行
+    // 高亮 + 编辑缓冲 + 光标块）。
+    let draw_pane_rows =
+        |rows: &[([u8; 31], u8, bool, bool); 13], vis: usize, pane_idx: u8, voff_p: usize| {
+            for (i, row) in rows.iter().enumerate().take(vis) {
+                let (rx, ry, rw, rh) = deskfs_row_rect_p(x, y, pane_idx, dual, i);
+                let nb = &row.0;
+                let nl = row.1 as usize;
+                let is_dir = row.2;
+                let is_up = row.3;
+                // M79：多选行盖印（accent 带 + 名亮谱——选中态渲染直读）。
+                let is_sel = !is_up && nl > 0 && deskfile_sel_has(&nb[..nl]);
+                if is_sel {
+                    let _ = crate::fb::stage_fill_round_blend(rx, ry, rw, rh, 4, FLUID_ACCENT, 60);
+                }
+                // M80：拖源行盖印（激活拍——accent 带 α90 深档）。
+                let is_dsrc = dsrc.is_some_and(|(n, l)| !is_up && l == nl && nb[..nl] == n[..l]);
+                if is_dsrc {
+                    let _ = crate::fb::stage_fill_round_blend(rx, ry, rw, rh, 4, FLUID_ACCENT, 90);
+                }
+                // ren 行判定（名匹配 + 窗格匹配——上溯行天然不匹配）。
+                let is_ren = ren_active
+                    && pane_idx == pane
+                    && !is_up
+                    && rn_olen == nl
+                    && nb[..nl] == rn_old[..rn_olen];
+                if is_ren {
+                    let _ = crate::fb::stage_fill_round_blend(rx, ry, rw, rh, 4, FLUID_GLASS, 90);
+                }
+                let mut lb = [0u8; 36];
+                let n = if is_up {
+                    lb[0] = b'.';
+                    lb[1] = b'.';
+                    2
+                } else if is_ren {
+                    let t = rn_blen.min(24);
+                    lb[..t].copy_from_slice(&rn_buf[..t]);
+                    let mut ln = t;
+                    let ot = rn_olen.min(lb.len().saturating_sub(ln + 1));
+                    if ot > 0 {
+                        lb[ln] = b' ';
+                        ln += 1;
+                        lb[ln..ln + ot].copy_from_slice(&rn_old[..ot]);
+                        ln += ot;
+                    }
+                    ln
+                } else {
+                    let t = nl.min(if dual { 20 } else { 30 });
+                    lb[..t].copy_from_slice(&nb[..t]);
+                    t
+                };
+                let col = if is_up {
+                    FLUID_LABEL
+                } else if is_sel || is_dir || is_ren {
+                    FLUID_TEXT
+                } else {
+                    FLUID_TEXT_DIM
+                };
+                crate::fb::stage_text_fg(rx + 10, ry + 2, &lb[..n], col);
+                if is_ren {
+                    let cur_x = rx + 10 + (rn_blen.min(24) as i32) * 8;
+                    let _ = deskgfx_fill(cur_x, ry + 2, 8, 10, FLUID_TEXT);
+                }
+                let tl: &[u8] = if is_up || is_dir { b"dir" } else { b"file" };
+                let tx = rx + rw - 12 - tl.len() as i32 * 8;
+                crate::fb::stage_text_fg(tx, ry + 2, tl, FLUID_TEXT_DIM);
+                let _ = voff_p;
+            }
+        };
+    if dual {
+        // 双窗格行表（A + B 双绘制——ren 只绘于活动窗格）。
+        let voff_a = { DESKFILE_UI.lock().voff };
+        let voff_b = { DESKFILE_UI.lock().voff_b };
+        let mut rows_a: [([u8; 31], u8, bool, bool); 13] = [([0; 31], 0, false, false); 13];
+        let (vis_a, _) = deskfile_pane_rows(0, &mut rows_a, voff_a);
+        draw_pane_rows(&rows_a, vis_a, 0, voff_a);
+        let (vis_b, _) = deskfile_pane_rows(1, &mut rows_b, voff_b);
+        draw_pane_rows(&rows_b, vis_b, 1, voff_b);
+    } else {
+        draw_pane_rows(&rows, vis, 0, voff);
+    }
+
+    // M78-FILEMAN v2：新建行编辑域（new 模式——行表尾部追加行）。
     if ren_active && rn_new {
         let ni = vis.min(12);
-        let (rx, ry, rw, rh) = deskfs_row_rect(x, y, ni);
+        let (rx, ry, rw, rh) = deskfs_row_rect_p(x, y, pane, dual, ni);
         let _ = crate::fb::stage_fill_round_blend(rx, ry, rw, rh, 4, FLUID_GLASS, 90);
         let mut lb = [0u8; 36];
         lb[..6].copy_from_slice(b"<new> ");
         let t = rn_blen.min(24);
         lb[6..6 + t].copy_from_slice(&rn_buf[..t]);
-        crate::fb::stage_text_fg(rx + 12, ry + 2, &lb[..6 + t], FLUID_TEXT);
-        let cur_x = rx + 12 + (6 + rn_blen.min(24)) as i32 * 8;
+        crate::fb::stage_text_fg(rx + 10, ry + 2, &lb[..6 + t], FLUID_TEXT);
+        let cur_x = rx + 10 + (6 + rn_blen.min(24)) as i32 * 8;
         let _ = deskgfx_fill(cur_x, ry + 2, 8, 10, FLUID_TEXT);
     }
-    // 滚动条（M77：右缘 4px 轨道 + thumb；全纳域零绘）。
+    // 滚动条（单窗格域；双窗格域滚轮承载〔v0 简化谱记档〕）。
     let vis_slots = 13 - usize::from(clen > 1);
-    if total > vis_slots {
-        let track_x = cx + cw - 8;
+    if !dual && total > vis_slots {
+        let track_x = cx + cw - DESKFILE_PROP_W - 12 - 8;
         let track_y = cy + 56;
         let track_h = ch - 56 - 26;
         let span = total - vis_slots;
@@ -25530,8 +26320,57 @@ fn deskwin_content_files(_st: &DeskWinState) {
             crate::fb::stage_px_write(track_x, thumb_y + dy, FLUID_LABEL);
         }
     }
-    // 键谱底注（M78 v2 三态 → M79 v3 三态 → **M81 v5 四态**：ask
-    // 覆盖确认行 / new-ren 行编辑 / ren 行编辑 / 浏览态键谱）。
+    // **M82-DESKPANE 笔5：属性面板**（右列——玻璃卡 + 行谱；活动窗格
+    // 域：选区活跃 = 选中集聚合 / 缺省 = 目录聚合 + 首名项）。
+    {
+        let (px, py, pw, ph) = deskfile_prop_rect(x, y);
+        let _ = crate::fb::stage_fill_round_blend(px, py, pw, ph, 8, 0x0004_0612, 150);
+        let _ = crate::fb::stage_round_stroke(px, py, pw, ph, 8, FLUID_EDGE_TOP, FLUID_EDGE_BOT);
+        crate::fb::stage_text_fg(px + 10, py + 8, b"props", FLUID_LABEL);
+        let badge: &[u8] = if dual {
+            if pane == 0 {
+                b"A"
+            } else {
+                b"B"
+            }
+        } else {
+            b"-"
+        };
+        crate::fb::stage_text_fg(px + pw - 18, py + 8, badge, FLUID_ACCENT);
+        let (pb, pn) = deskfile_props_line(pane);
+        crate::fb::stage_text_fg(px + 10, py + 30, &pb[..pn], FLUID_TEXT_DIM);
+        // 首名项详情（sel 首项或目录首项——名 + 类 + 尺寸）。
+        if let Some((fname, flen, fdir)) = deskfile_props_first(pane) {
+            let mut nb = [0u8; 22];
+            let t = flen.min(21);
+            nb[..t].copy_from_slice(&fname[..t]);
+            crate::fb::stage_text_fg(px + 10, py + 52, &nb[..t], FLUID_TEXT);
+            let (kind, size) = deskfile_props_stat(&fdir, &fname, flen);
+            crate::fb::stage_text_fg(px + 10, py + 70, kind, FLUID_TEXT_DIM);
+            let mut sb = [0u8; 22];
+            let mut sn = put_dec(&mut sb, size);
+            sb[sn] = b' ';
+            sn += 1;
+            sb[sn] = b'B';
+            sn += 1;
+            crate::fb::stage_text_fg(px + 10, py + 88, &sb[..sn], FLUID_TEXT_DIM);
+        } else {
+            crate::fb::stage_text_fg(px + 10, py + 52, b"(empty)", FLUID_TEXT_DIM);
+        }
+        crate::fb::stage_text_fg(
+            px + 10,
+            py + ph - 22,
+            if dual {
+                b"tab: pane  A/B"
+            } else {
+                b"tab: panes"
+            },
+            FLUID_TEXT_DIM,
+        );
+    }
+    // 键谱底注（M78 v2 三态 → M79 v3 三态 → **M81 v5 四态** → **M82
+    // v6 五态**：ask 覆盖确认行 / new-ren 行编辑 / ren 行编辑 / 浏览态
+    // 键谱〔双窗格指示〕）。
     let ask_state = { DESKFILE_UI.lock().ask };
     if let Some(a) = ask_state {
         // **M81 v5**：覆盖确认行（"overwrite <name>?  y/n"——accent
@@ -25551,8 +26390,10 @@ fn deskwin_content_files(_st: &DeskWinState) {
             b"enter: create  esc: cancel"
         } else if ren {
             b"enter: rename  esc: cancel"
+        } else if dual {
+            b"tab: pane  click edit  ctrl+c/v paste  rclick new"
         } else {
-            b"click edit  ctrl+click multi  ctrl+c/v paste  rclick new"
+            b"tab: panes  click edit  ctrl+c/v paste  rclick new"
         };
         crate::fb::stage_text_fg(cx + 12, cy + ch - 18, hint, FLUID_TEXT_DIM);
     }
@@ -25560,12 +26401,106 @@ fn deskwin_content_files(_st: &DeskWinState) {
     crate::fb::fb_damage_mark_kernel(cx, cy, cw as u32, ch as u32);
 }
 
-/// Files 窗行矩形（M76-FILEMAN：绘制/点击同源几何——行 i 的点击域）。
-fn deskfs_row_rect(x: i32, y: i32, i: usize) -> (i32, i32, i32, i32) {
+/// 属性面板首名项（M82-DESKPANE 笔5）：选区活跃 = 首选中名 / 缺省 =
+/// 窗格目录首项（voff 0 域）；返回 (name, len, pane_dir)。
+fn deskfile_props_first(pane: u8) -> Option<([u8; 31], usize, [u8; 64])> {
+    let (dir, dlen) = deskfile_pane_dir(pane)?;
+    let seln = { DESKFILE_UI.lock().seln };
+    if seln > 0 {
+        let ui = DESKFILE_UI.lock();
+        let l = ui.sel[0].1 as usize;
+        if l == 0 {
+            return None;
+        }
+        return Some((ui.sel[0].0, l, dir));
+    }
+    let g = DESKFS.lock();
+    let st = g.as_ref()?;
+    let mut rows: [([u8; 31], u8, bool, bool); 13] = [([0; 31], 0, false, false); 13];
+    let (vis, _) = deskfs_dir_rows_dir(st, &dir[..dlen], dlen, &mut rows, 0);
+    for r in rows.iter().take(vis) {
+        if r.3 || r.1 as usize == 0 {
+            continue;
+        }
+        let l = r.1 as usize;
+        return Some((r.0, l, dir));
+    }
+    None
+}
+
+/// 属性面板项详查（M82-DESKPANE 笔5）：(kind, size)——lookup + metadata。
+fn deskfile_props_stat(dir: &[u8], name: &[u8], nlen: usize) -> (&'static [u8], u64) {
+    let g = DESKFS.lock();
+    let Some(st) = g.as_ref() else {
+        return (b"-", 0);
+    };
+    // 有效长度 = 首个 NUL（定长 64 B 数组尾随零域——规范路径零内嵌 NUL）。
+    let dl = dir.iter().position(|&b| b == 0).unwrap_or(dir.len());
+    let mut p = [0u8; 96];
+    let mut pl = dl.min(95);
+    p[..pl].copy_from_slice(&dir[..pl]);
+    if pl > 1 && pl + 1 + nlen <= p.len() {
+        p[pl] = b'/';
+        pl += 1;
+    }
+    let take = nlen.min(p.len() - pl);
+    p[pl..pl + take].copy_from_slice(&name[..take]);
+    pl += take;
+    match deskfs_walk(st, &p[..pl]) {
+        Ok((vn, _, _)) => match st.lfs.metadata(meridian::vfs::VnodeId(vn)) {
+            Ok(m) => {
+                if m.kind.is_dir() {
+                    (b"dir", 0)
+                } else {
+                    (b"file", m.size)
+                }
+            }
+            Err(_) => (b"-", 0),
+        },
+        Err(_) => (b"-", 0),
+    }
+}
+
+/// **M82-DESKPANE 笔5：窗格感知行矩形**（单一事实源）。单窗格 =
+/// 行域右收缩让位属性面板（DESKFILE_PROP_W——行高/行距/头部零扰：
+/// e2e 行心 y 谱不变）；双窗格 = A/B 并列（DESKFILE_DUAL_VIS 可见
+/// 行/格）。
+fn deskfs_row_rect_p(x: i32, y: i32, pane: u8, dual: bool, i: usize) -> (i32, i32, i32, i32) {
+    let cx = x + 16;
+    let cy = y + DESKWIN_TITLE_H + 12;
+    if !dual {
+        let rw = DESKWIN_W - 32 - 24 - DESKFILE_PROP_W - DESKFILE_PANE_GAP;
+        return (cx + 12, cy + 56 + (i as i32) * 20, rw, 20);
+    }
+    let rw = (DESKWIN_W - 32 - 24 - DESKFILE_PROP_W - DESKFILE_PANE_GAP * 3) / 2;
+    let px = cx + 12 + (pane as i32) * (rw + DESKFILE_PANE_GAP);
+    (px, cy + 56 + (i as i32) * 20, rw, 20)
+}
+
+/// 属性面板矩形（右列 168px——与行区同顶/同高：单窗格 = 主 CWD 域 /
+/// 双窗格 = 活动窗格域）。
+fn deskfile_prop_rect(x: i32, y: i32) -> (i32, i32, i32, i32) {
     let cx = x + 16;
     let cy = y + DESKWIN_TITLE_H + 12;
     let cw = DESKWIN_W - 32;
-    (cx + 12, cy + 56 + (i as i32) * 20, cw - 24, 20)
+    (
+        cx + cw - 12 - DESKFILE_PROP_W,
+        cy + 56,
+        DESKFILE_PROP_W,
+        13 * 20,
+    )
+}
+
+/// 双窗格 B 窗格判定（屏幕 x 落点 → 窗格号：B 窗格 x 起点 = A 行宽 +
+/// 间隙——几何与 deskfs_row_rect_p 同源）。
+fn deskfile_pane_at(x: i32, cx: i32) -> u8 {
+    let rw = (DESKWIN_W - 32 - 24 - DESKFILE_PROP_W - DESKFILE_PANE_GAP * 3) / 2;
+    let bx = x + 16 + 12 + rw + DESKFILE_PANE_GAP;
+    if cx >= bx {
+        1
+    } else {
+        0
+    }
 }
 
 /// Files 窗行点击裁决（M76-FILEMAN → M77 v1）：行几何同源
@@ -25583,6 +26518,16 @@ fn deskfs_row_click(st: &mut DeskWinState, cx: i32, cy: i32) {
         }
     }
     let (x, y) = deskwin_clamp_pos(st.x[1], st.y[1]);
+    // **M82-DESKPANE 笔5**：窗格解析（落点窗格——行表/矩形/视窗/锚
+    // 四同源；普通点击拍活动窗格迁移）。
+    let dual = { DESKFILE_UI.lock().dual };
+    let pane = if dual { deskfile_pane_at(x, cx) } else { 0 };
+    if dual && pane != { DESKFILE_UI.lock().pane } {
+        let mut ui = DESKFILE_UI.lock();
+        ui.pane = pane;
+        ui.seln = 0; // 选区跨窗格语义退役（切换拍出清）
+        ui.sel = [([0; 31], 0); 24];
+    }
     // **M79-FILEMAN v3：Ctrl+点击 = 多选 toggle**（目录/文件行；`..`
     // 上溯行不可选——浏览语义保持；修饰态与键盘域同源 kbd 判读）。
     // **M80-FILEMAN v4：Shift+点击 = 范围选**（锚行至点击行连续区间
@@ -25590,15 +26535,12 @@ fn deskfs_row_click(st: &mut DeskWinState, cx: i32, cy: i32) {
     // 双修饰罕见域——M79 谱兼容优先〕）。
     let ctrl_sel = crate::kbd::ctrl_held();
     let shift_sel = crate::kbd::shift_held();
-    // 现行清单（与绘制同源行表——voff 视窗同源）。
-    let voff = {
-        let ui = DESKFILE_UI.lock();
-        ui.voff
-    };
+    // 现行清单（与绘制同源行表——窗格 voff 视窗同源）。
+    let voff = deskfile_pane_voff(pane);
     let mut rows: [([u8; 31], u8, bool, bool); 13] = [([0; 31], 0, false, false); 13];
-    let (vis, _) = deskfs_dir_rows_at(&mut rows, voff);
+    let (vis, _) = deskfile_pane_rows(pane, &mut rows, voff);
     for (i, row) in rows.iter().enumerate().take(vis) {
-        let (rx, ry, rw, rh) = deskfs_row_rect(x, y, i);
+        let (rx, ry, rw, rh) = deskfs_row_rect_p(x, y, pane, dual, i);
         if !deskwin_hit(rx, ry, rw, rh, cx, cy) {
             continue;
         }
@@ -25616,7 +26558,7 @@ fn deskfs_row_click(st: &mut DeskWinState, cx: i32, cy: i32) {
             // **M80 v4：范围选**（锚行至本行连续区间；无锚 = 本行单行
             // 起点——锚自置；选集替换语义〔Ctrl+点击 toggle 增删谱分
             // 立〕）。
-            let anchor = { DESKFILE_UI.lock().anchor };
+            let anchor = deskfile_pane_anchor(pane);
             let a = if anchor == usize::MAX {
                 voff + i
             } else {
@@ -25626,74 +26568,91 @@ fn deskfs_row_click(st: &mut DeskWinState, cx: i32, cy: i32) {
             return;
         }
         // 普通点击：多选出清（选中名域目录词法）——原语义随后承载；
-        // **M80：锚登记**（后续 Shift+点击范围谱基点）。
-        {
-            let mut ui = DESKFILE_UI.lock();
-            ui.anchor = voff + i;
-        }
+        // **M80：锚登记**（后续 Shift+点击范围谱基点——窗格锚域）。
+        deskfile_pane_set_anchor(pane, voff + i);
         deskfile_sel_clear();
         if is_up {
-            // `..` 上溯：cwd 词法父目录（截到末段前；根域零动作）。
+            // `..` 上溯：窗格目录词法父目录（截到末段前；根域零动作）。
             let mut changed = false;
             {
                 let mut g = DESKFS.lock();
                 if let Some(fs) = g.as_mut() {
-                    if fs.clen > 1 {
-                        let mut e = fs.clen;
-                        while e > 1 && fs.cwd[e - 1] != b'/' {
+                    let (dir, dlen) = if pane == 0 {
+                        (fs.cwd, fs.clen)
+                    } else {
+                        (fs.cwd_b, fs.clen_b)
+                    };
+                    let nd = dir;
+                    if dlen > 1 {
+                        let mut e = dlen;
+                        while e > 1 && nd[e - 1] != b'/' {
                             e -= 1;
                         }
-                        fs.clen = (e - 1).max(1);
+                        let nl2 = (e - 1).max(1);
+                        if pane == 0 {
+                            fs.clen = nl2;
+                        } else {
+                            fs.clen_b = nl2;
+                        }
                         changed = true;
                     }
                 }
             }
             if changed {
-                {
-                    let mut ui = DESKFILE_UI.lock();
-                    ui.voff = 0; // 目录迁移域视窗归零（M77）
-                    ui.anchor = usize::MAX; // M80：迁移拍锚重置（行号域出谱）
-                }
+                deskfile_pane_set_voff(pane, 0); // 目录迁移域视窗归零（M77）
+                deskfile_pane_set_anchor(pane, usize::MAX);
                 deskfs_bump();
             }
             return;
         }
         if is_dir {
-            // 目录浏览迁移（cd 语义——walk 目录性闸承载）。
+            // 目录浏览迁移（cd 语义——walk 目录性闸承载；窗格目录写入）。
             let mut name = [0u8; 32];
             let take = nl.min(31);
             name[..take].copy_from_slice(&rows[i].0[..take]);
-            let mut moved = false;
+            let mut newdir = None;
             {
-                let mut g = DESKFS.lock();
-                if let Some(fs) = g.as_mut() {
-                    if let Ok((_v, canon, clen)) = deskfs_walk(fs, &name[..take]) {
-                        fs.cwd = canon;
-                        fs.clen = clen;
-                        moved = true;
+                let g = DESKFS.lock();
+                if let Some(fs) = g.as_ref() {
+                    // 相对名 → 窗格目录词法拼装 → 绝对路径 walk（B 窗
+                    // 格基正确承载）。
+                    let base = if pane == 0 { fs.cwd } else { fs.cwd_b };
+                    let bl = if pane == 0 { fs.clen } else { fs.clen_b };
+                    let mut full = [0u8; 96];
+                    let mut fl = bl.min(95);
+                    full[..fl].copy_from_slice(&base[..fl]);
+                    if fl > 1 && fl + 1 + take <= full.len() {
+                        full[fl] = b'/';
+                        fl += 1;
+                    }
+                    let tk = take.min(full.len() - fl);
+                    full[fl..fl + tk].copy_from_slice(&name[..tk]);
+                    fl += tk;
+                    if let Ok((_v, canon, clen)) = deskfs_walk(fs, &full[..fl]) {
+                        newdir = Some((canon, clen));
                     }
                 }
             }
-            if moved {
-                {
-                    let mut ui = DESKFILE_UI.lock();
-                    ui.voff = 0; // 目录迁移域视窗归零（M77）
-                    ui.anchor = usize::MAX; // M80：迁移拍锚重置（行号域出谱）
-                }
+            if let Some((canon, clen)) = newdir {
+                deskfile_pane_set_dir(pane, canon, clen);
+                deskfile_pane_set_voff(pane, 0); // 目录迁移域视窗归零（M77）
+                deskfile_pane_set_anchor(pane, usize::MAX);
                 deskfs_bump();
             }
             return;
         }
-        // 文件 = 编辑器打开（cwd + 名全路径装载 + 开窗——DESKWIN 已持
-        // 锁域内直改 st；DESKCON/DESKFS/DESKED 渲染域序二级锁）。
+        // 文件 = 编辑器打开（窗格目录 + 名全路径装载 + 开窗——DESKWIN
+        // 已持锁域内直改 st；DESKCON/DESKFS/DESKED 渲染域序二级锁）。
         let mut full = [0u8; 96];
         let mut fl = 0usize;
         {
             let g = DESKFS.lock();
             if let Some(fs) = g.as_ref() {
-                if fs.clen + 1 + nl <= full.len() {
-                    full[..fs.clen].copy_from_slice(&fs.cwd[..fs.clen]);
-                    fl = fs.clen;
+                let base = if pane == 0 { fs.cwd } else { fs.cwd_b };
+                let bl = if pane == 0 { fs.clen } else { fs.clen_b };
+                if bl + 1 + nl <= full.len() {
+                    full[..bl].copy_from_slice(&base[..bl]);
+                    fl = bl;
                     if fl > 1 {
                         full[fl] = b'/';
                         fl += 1;
@@ -25730,14 +26689,14 @@ fn deskfile_drag_begin(st: &DeskWinState, cx: i32, cy: i32) -> bool {
         }
     }
     let (x, y) = deskwin_clamp_pos(st.x[1], st.y[1]);
-    let voff = {
-        let ui = DESKFILE_UI.lock();
-        ui.voff
-    };
+    // M82-DESKPANE：窗格解析（压下位所在窗格——行表/矩形/视窗三同源）。
+    let dual = { DESKFILE_UI.lock().dual };
+    let pane = if dual { deskfile_pane_at(x, cx) } else { 0 };
+    let voff = deskfile_pane_voff(pane);
     let mut rows: [([u8; 31], u8, bool, bool); 13] = [([0; 31], 0, false, false); 13];
-    let (vis, _) = deskfs_dir_rows_at(&mut rows, voff);
+    let (vis, _) = deskfile_pane_rows(pane, &mut rows, voff);
     for (i, row) in rows.iter().enumerate().take(vis) {
-        let (rx, ry, rw, rh) = deskfs_row_rect(x, y, i);
+        let (rx, ry, rw, rh) = deskfs_row_rect_p(x, y, pane, dual, i);
         if !deskwin_hit(rx, ry, rw, rh, cx, cy) {
             continue;
         }
@@ -25755,6 +26714,7 @@ fn deskfile_drag_begin(st: &DeskWinState, cx: i32, cy: i32) -> bool {
                 sx: cx,
                 sy: cy,
                 active: false,
+                pane, // M82-DESKPANE：拖源窗格
             });
         }
         return true;
@@ -25811,14 +26771,14 @@ fn deskfile_drag_release(st: &mut DeskWinState, cx: i32, cy: i32) {
 /// 渲染域序二级锁）。返回是否「移动或待裁」。
 fn deskfile_drop_at(st: &DeskWinState, cx: i32, cy: i32, d: &DeskFileDrag) -> bool {
     let (x, y) = deskwin_clamp_pos(st.x[1], st.y[1]);
-    let voff = {
-        let ui = DESKFILE_UI.lock();
-        ui.voff
-    };
+    // M82-DESKPANE：落点窗格解析（源窗格目录/目标窗格目录双承载）。
+    let dual = { DESKFILE_UI.lock().dual };
+    let tpane = if dual { deskfile_pane_at(x, cx) } else { 0 };
+    let voff = deskfile_pane_voff(tpane);
     let mut rows: [([u8; 31], u8, bool, bool); 13] = [([0; 31], 0, false, false); 13];
-    let (vis, _) = deskfs_dir_rows_at(&mut rows, voff);
+    let (vis, _) = deskfile_pane_rows(tpane, &mut rows, voff);
     for (i, row) in rows.iter().enumerate().take(vis) {
-        let (rx, ry, rw, rh) = deskfs_row_rect(x, y, i);
+        let (rx, ry, rw, rh) = deskfs_row_rect_p(x, y, tpane, dual, i);
         if !deskwin_hit(rx, ry, rw, rh, cx, cy) {
             continue;
         }
@@ -25835,9 +26795,27 @@ fn deskfile_drop_at(st: &DeskWinState, cx: i32, cy: i32, d: &DeskFileDrag) -> bo
             tname[..tl].copy_from_slice(&row.0[..tl]);
             Some(tname)
         };
+        // M82-DESKPANE：跨窗格移动核（源 = 拖源窗格目录 / 目标 = 落
+        // 点窗格目录；同窗格域 = 原谱同目录语义）。
+        let (sdir, sdirlen) = match deskfile_pane_dir(d.pane.min(1)) {
+            Some((sd, sl)) => (sd, sl),
+            None => return false,
+        };
+        let (tdir, tdirlen) = match deskfile_pane_dir(tpane) {
+            Some((dd, dl)) => (dd, dl),
+            None => return false,
+        };
         let res = match target.as_ref() {
-            None => deskfile_drop_move(d, None, false),
-            Some(t) => deskfile_drop_move(d, Some(&t[..nl.min(31)]), false),
+            None => deskfile_drop_move_dirs(d, &sdir, sdirlen, &tdir, tdirlen, None, false),
+            Some(t) => deskfile_drop_move_dirs(
+                d,
+                &sdir,
+                sdirlen,
+                &tdir,
+                tdirlen,
+                Some(&t[..nl.min(31)]),
+                false,
+            ),
         };
         // **M81 v5**：Ask 拍入覆盖确认态（源名 + 目标目录暂存——
         // tlen==0 = 父目录谱）+ 底注确认行重绘。
@@ -25847,6 +26825,10 @@ fn deskfile_drop_at(st: &DeskWinState, cx: i32, cy: i32, d: &DeskFileDrag) -> bo
                 nlen: d.nlen.min(31),
                 tname: [0; 31],
                 tlen: 0,
+                sdir,
+                sdirlen,
+                tdir,
+                tdirlen,
             };
             ask.name[..ask.nlen].copy_from_slice(&d.name[..ask.nlen]);
             if let Some(t) = target.as_ref() {
@@ -25882,6 +26864,27 @@ enum DropOutcome {
 /// 释放沿尝试面；取消域〔文件行/空白落点〕不入本口）。DESKFS →
 /// DESKCON 渲染域序二级锁（DESKWIN 持锁域内——单写者域同谱）。
 fn deskfile_drop_move(d: &DeskFileDrag, target: Option<&[u8]>, force: bool) -> DropOutcome {
+    // M82-DESKPANE：包装面 = A 窗格双目录（源 = 目标 = 主 CWD——
+    // v1..v5 谱零扰；跨窗格域由 drop_at 直调 drop_move_dirs）。
+    let (dir, dl) = match deskfile_pane_dir(0) {
+        Some((sd, slen)) => (sd, slen),
+        None => return DropOutcome::Refused(b"fs: lfs1 not mounted"),
+    };
+    deskfile_drop_move_dirs(d, &dir, dl, &dir, dl, target, force)
+}
+
+/// **M82-DESKPANE 笔5：跨窗格拖放移动核**（源/目标目录显参——A/B
+/// 窗格双面承载；同窗格域 = 同目录谱维持；目标 None = 目标目录词法
+/// 上溯）。
+fn deskfile_drop_move_dirs(
+    d: &DeskFileDrag,
+    src_dir: &[u8],
+    src_len: usize,
+    dst_dir: &[u8],
+    dst_len: usize,
+    target: Option<&[u8]>,
+    force: bool,
+) -> DropOutcome {
     let nl = d.nlen;
     // 结果面（Moved / Refused / Ask）。
     let outcome: DropOutcome = 'mv: {
@@ -25889,10 +26892,10 @@ fn deskfile_drop_move(d: &DeskFileDrag, target: Option<&[u8]>, force: bool) -> D
         let Some(st) = g.as_mut() else {
             break 'mv DropOutcome::Refused(b"fs: lfs1 not mounted");
         };
-        // 源解析（CWD + 名——**M81 v5：目录源升格**——文件性闸退役）。
+        // 源解析（src_dir + 名——**M81 v5：目录源升格**——文件性闸退役）。
         let mut srcp = [0u8; 96];
-        let mut sl = st.clen.min(96 - 1 - nl);
-        srcp[..sl].copy_from_slice(&st.cwd[..sl]);
+        let mut sl = src_len.min(96 - 1 - nl);
+        srcp[..sl].copy_from_slice(&src_dir[..sl]);
         if sl > 1 {
             srcp[sl] = b'/';
             sl += 1;
@@ -25907,18 +26910,18 @@ fn deskfile_drop_move(d: &DeskFileDrag, target: Option<&[u8]>, force: bool) -> D
             Ok(m) => m.kind.is_dir(),
             Err(_) => break 'mv DropOutcome::Refused(b"mv: src not found"),
         };
-        // 目标目录解析（None = 父目录词法上溯；Some = 子目录名）。
+        // 目标目录解析（None = 目标目录词法上溯；Some = 子目录名）。
         let mut tp = [0u8; 96];
         let mut tl: usize;
         match target {
             None => {
-                if st.clen > 1 {
-                    let mut e = st.clen;
-                    while e > 1 && st.cwd[e - 1] != b'/' {
+                if dst_len > 1 {
+                    let mut e = dst_len;
+                    while e > 1 && dst_dir[e - 1] != b'/' {
                         e -= 1;
                     }
                     tl = (e - 1).max(1);
-                    tp[..tl].copy_from_slice(&st.cwd[..tl]);
+                    tp[..tl].copy_from_slice(&dst_dir[..tl]);
                 } else {
                     tp[0] = b'/';
                     tl = 1;
@@ -25926,8 +26929,8 @@ fn deskfile_drop_move(d: &DeskFileDrag, target: Option<&[u8]>, force: bool) -> D
             }
             Some(t) => {
                 let tnl = t.len();
-                tl = st.clen.min(96 - 1 - tnl);
-                tp[..tl].copy_from_slice(&st.cwd[..tl]);
+                tl = dst_len.min(96 - 1 - tnl);
+                tp[..tl].copy_from_slice(&dst_dir[..tl]);
                 if tl > 1 {
                     tp[tl] = b'/';
                     tl += 1;
@@ -26088,13 +27091,22 @@ fn deskfile_ask_commit() -> bool {
         sx: 0,
         sy: 0,
         active: true,
+        pane: 0, // 占位（核面显参承载——窗格域已由 sdir/tdir 消解）
     };
     let target = if a.tlen == 0 {
         None
     } else {
         Some(&a.tname[..a.tlen])
     };
-    let res = deskfile_drop_move(&d, target, true);
+    let res = deskfile_drop_move_dirs(
+        &d,
+        &a.sdir[..a.sdirlen],
+        a.sdirlen,
+        &a.tdir[..a.tdirlen],
+        a.tdirlen,
+        target,
+        true,
+    );
     let ok = res == DropOutcome::Moved;
     deskfile_ovr_evidence(b'y', ok);
     ok
@@ -26140,17 +27152,29 @@ fn deskfile_ovr_evidence(op: u8, ok: bool) {
 /// DESKFS 渲染域序二级锁）。
 fn deskfile_ren_begin(st: &mut DeskWinState, cx: i32, cy: i32) {
     let (x, y) = deskwin_clamp_pos(st.x[1], st.y[1]);
+    // M82-DESKPANE：窗格解析（ren 目标窗格 + 活动窗格迁移）。
+    let dual = { DESKFILE_UI.lock().dual };
+    let pane = if dual { deskfile_pane_at(x, cx) } else { 0 };
+    if dual && pane != { DESKFILE_UI.lock().pane } {
+        let mut ui = DESKFILE_UI.lock();
+        ui.pane = pane;
+        ui.seln = 0;
+        ui.sel = [([0; 31], 0); 24];
+    }
     // ren 已活跃：重定目标（旧态出清——单行编辑域）。
     let voff = {
         let mut ui = DESKFILE_UI.lock();
-        let old_voff = ui.voff;
         ui.ren = None;
-        old_voff
+        if pane == 0 {
+            ui.voff
+        } else {
+            ui.voff_b
+        }
     };
     let mut rows: [([u8; 31], u8, bool, bool); 13] = [([0; 31], 0, false, false); 13];
-    let (vis, _) = deskfs_dir_rows_at(&mut rows, voff);
+    let (vis, _) = deskfile_pane_rows(pane, &mut rows, voff);
     for (i, row) in rows.iter().enumerate().take(vis) {
-        let (rx, ry, rw, rh) = deskfs_row_rect(x, y, i);
+        let (rx, ry, rw, rh) = deskfs_row_rect_p(x, y, pane, dual, i);
         if !deskwin_hit(rx, ry, rw, rh, cx, cy) {
             continue;
         }
@@ -26171,6 +27195,7 @@ fn deskfile_ren_begin(st: &mut DeskWinState, cx: i32, cy: i32) {
                 buf,
                 len: nl,
                 new_file: false,
+                rpane: pane,
             });
         }
         deskfile_view_bump();
@@ -26186,6 +27211,7 @@ fn deskfile_ren_begin(st: &mut DeskWinState, cx: i32, cy: i32) {
             buf: [0; 31],
             len: 0,
             new_file: true,
+            rpane: pane,
         });
     }
     deskfile_view_bump();
@@ -26197,10 +27223,11 @@ fn deskfile_ren_begin(st: &mut DeskWinState, cx: i32, cy: i32) {
 /// 交是否成功。
 fn deskfile_ren_commit() -> bool {
     // ① ren 态拷出（DESKFILE_UI 短锁——与后续锁域非嵌套）。
-    let (old, oldlen, buf, blen, new_file) = {
+    // **M82-DESKPANE 笔5**：rpane 随态拷出（提交谱目录基）。
+    let (old, oldlen, buf, blen, new_file, rpane) = {
         let ui = DESKFILE_UI.lock();
         match ui.ren.as_ref() {
-            Some(r) => (r.old, r.oldlen, r.buf, r.len, r.new_file),
+            Some(r) => (r.old, r.oldlen, r.buf, r.len, r.new_file, r.rpane),
             None => return false,
         }
     };
@@ -26210,9 +27237,9 @@ fn deskfile_ren_commit() -> bool {
         return false;
     }
     let outcome = if new_file {
-        deskfs_touch_op(&buf[..blen])
+        deskfs_touch_op_dir(&buf[..blen], rpane)
     } else {
-        deskfs_rename_op(&old[..oldlen], &buf[..blen])
+        deskfs_rename_op_dir(&old[..oldlen], &buf[..blen], rpane)
     };
     let ok = outcome.is_ok();
     // ③ 控制台回显（DESKCON 短锁——成败行；new 模式前缀区分）。
@@ -26286,6 +27313,10 @@ static DESKFS_RANGES: AtomicU64 = AtomicU64::new(0);
 static DESKFS_DROPS: AtomicU64 = AtomicU64::new(0);
 /// 行拖拽激活阈值（px——曼哈顿位移 ≥ 本值 = 拖拽谱激活）。
 const DESKFILE_DRAG_PX: i32 = 10;
+/// **M82-DESKPANE 笔5**：属性面板宽（右列——行域右让位）。
+const DESKFILE_PROP_W: i32 = 168;
+/// 窗格间隙（单窗格 = 行域与面板间 / 双窗格 = A·B·面板三隙）。
+const DESKFILE_PANE_GAP: i32 = 12;
 
 /// 范围选（M80-FILEMAN v4：Shift+点击——锚行至点击行的连续区间入集
 /// 〔替换现选集；`..` 上溯行跳过；容量 24 截断〕；无锚域 = 点击行为
@@ -26485,12 +27516,9 @@ fn deskfile_sel_copy() -> usize {
             lens[i] = ui.sel[i].1;
         }
     }
-    let (src, srclen) = {
-        let g = DESKFS.lock();
-        match g.as_ref() {
-            Some(st) => (st.cwd, st.clen),
-            None => return 0,
-        }
+    let (src, srclen) = match deskfile_pane_dir(deskfile_active_pane()) {
+        Some((d, l)) => (d, l),
+        None => return 0,
     };
     *DESKFSCLIP.lock() = DeskFsClip {
         names,
@@ -26515,12 +27543,9 @@ fn deskfile_sel_paste(con: &mut DeskConState) -> (u64, u64, u64) {
     if clip.n == 0 {
         return (0, 0, 0);
     }
-    let (cwd, cwdlen) = {
-        let g = DESKFS.lock();
-        match g.as_ref() {
-            Some(st) => (st.cwd, st.clen),
-            None => return (0, 0, 0),
-        }
+    let (cwd, cwdlen) = match deskfile_pane_dir(deskfile_active_pane()) {
+        Some((d, l)) => (d, l),
+        None => return (0, 0, 0),
     };
     let mut totals = (0u64, 0u64, 0u64);
     {
@@ -28553,7 +29578,15 @@ fn deskcon_key_pump() {
                     deskfile_sel_all();
                 }
                 0x1B => {
-                    deskfile_sel_clear();
+                    // **M82-DESKPANE 笔5**：Esc 分层（选区 → 双窗格 →
+                    // 原清选区谱兜底）。
+                    if !deskfile_esc_key() {
+                        deskfile_sel_clear();
+                    }
+                }
+                0x09 => {
+                    // **M82-DESKPANE 笔5**：Tab 双窗格开关/切换。
+                    deskfile_tab_key();
                 }
                 _ => {}
             }
