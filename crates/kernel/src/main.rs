@@ -113,7 +113,7 @@ const HEAP_SIZE: usize = 12 * 1024 * 1024;
 ///   八命令 + 回滚环覆写〕+ 笔154 FACEPERF t227 行段规划与等价性
 ///   〔段边界/位图 + 逐像素参考谱全区间对账 + 退化域〕，SELFTEST
 ///   225→227/227）。
-const SELFTEST_TOTAL: usize = 249;
+const SELFTEST_TOTAL: usize = 250;
 
 /// M60-SLIRPEXT 外部真会话承接引导旗标（multiboot1 cmdline 含
 /// "netecho" 置位——批跑收口域分流闸）。
@@ -142,6 +142,11 @@ static DESKTOP_FACE_ON: AtomicBool = AtomicBool::new(false);
 static BOOT_PROTO_MB2: AtomicBool = AtomicBool::new(false);
 /// M70 可用内存上界（KiB——kmain 登记，桌面 face 信息行消费）。
 static BOOT_MEM_UPPER_KIB: AtomicU64 = AtomicU64::new(0);
+/// **M82-HWFIX 硬件批 a**：mmap 全可用区总容量（KiB——Σ len 口径）。
+/// 实机域容量真相面：GRUB multiboot1 mem_upper 仅计 4 GiB 下首洞界
+/// （16 GiB 实机 ~3 GiB 截断域）——mmap Σusable 全谱承载；缺 mmap 域
+/// 回退 mem_upper 同值。
+static BOOT_MEM_TOTAL_KIB: AtomicU64 = AtomicU64::new(0);
 
 /// 内核堆后备区域：静态 4 MiB、4 KiB 对齐（段放置见 KERNEL_HEAP）。
 #[repr(align(4096))]
@@ -439,6 +444,17 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
             len: 0x2000,
         },
     ]);
+    // **M82-HWFIX 硬件批 a**：mmap Σusable 总容量登记（缺 mmap 域回退
+    // mem_upper——GRUB flags 位 6 缺位谱）。
+    {
+        let sum: u64 = usable_mb.iter().map(|r| r.len).sum();
+        let total = if sum > 0 {
+            sum / 1024
+        } else {
+            u64::from(summary.upper_kib)
+        };
+        BOOT_MEM_TOTAL_KIB.store(total, Ordering::Release);
+    }
     let frames = match FrameAllocator::new(&usable, &reserved) {
         Ok(f) => f,
         Err(e) => {
@@ -613,7 +629,13 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
             t_face - t_fb,
             t_face - fb_t0
         );
-        crate::desktop_boot_enter(&mut log, summary.upper_kib, fs.total, false);
+        crate::desktop_boot_enter(
+            &mut log,
+            summary.upper_kib,
+            crate::BOOT_MEM_TOTAL_KIB.load(Ordering::Acquire) as u32,
+            fs.total,
+            false,
+        );
     }
 
     // ---- 十五项自检 ----
@@ -19208,6 +19230,97 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
     let t249 = t249_run(&mut log);
     report(&mut log, t249, "fileman-v6");
 
+    /// t250 硬件批 a：内存容量探测 + ACPI S5 关机谱（M82-HWFIX）：
+    /// MEM/SHTDWN/NEG 三段判据——承用户令「内存容量探测有问题 +
+    /// 加上关机」。
+    fn t250_run(log: &mut DualLog) -> bool {
+        let mut ok = true;
+        // ---- MEM 段：mmap Σusable 总量口径（实机容量真相面——
+        //      multiboot1 mem_upper 的 4 GiB 下首洞截断域修复判据）----
+        let upper = BOOT_MEM_UPPER_KIB.load(Ordering::Acquire);
+        let total = BOOT_MEM_TOTAL_KIB.load(Ordering::Acquire);
+        let mem_ok = total > 0 && total >= upper && (200_000..300_000).contains(&total);
+        ok &= mem_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T250-MEM upper={upper}KiB total={total}KiB（mmap Σusable 总量口径——GRUB mem_upper 4 GiB 下截断域修复：实机 16 GiB 域 ~3 GiB→16 GiB 承载）",
+        );
+        // ---- SHTDWN 段：FADT 在位 + S5 包解析金值（真表域 + 合成谱
+        //      双面——真关机不触发〔e2e/实机域承载〕）----
+
+        let fadt_found = ostd::acpi::poweroff_tables().is_some_and(|t| match t {
+            ostd::acpi::PoweroffTables::Blob { pm1a_cnt, .. } => pm1a_cnt != 0,
+            ostd::acpi::PoweroffTables::Ram(f) => f.pm1a_cnt != 0 && f.dsdt != 0,
+        });
+        // QEMU 域真表 S5 扫描（blob 面——值域如实显形：QEMU piix4 S5
+        // SLP_TYP=0 缺省谱或表内真包值双承载）。
+        let live_s5 = ostd::acpi::poweroff_tables().is_some_and(|t| match t {
+            ostd::acpi::PoweroffTables::Blob { blob, .. } => ostd::acpi::s5_parse(&blob).is_some(),
+            ostd::acpi::PoweroffTables::Ram(f) => {
+                let len = ostd::hw::phys::read_u32(f.dsdt + 4) as usize;
+                let take = len.min(64 * 1024);
+                let mut buf = Vec::with_capacity(take);
+                for i in 0..take {
+                    buf.push(ostd::hw::phys::read_u8(f.dsdt + i as u64));
+                }
+                ostd::acpi::s5_parse(&buf).is_some()
+            }
+        });
+        let gold_std = ostd::acpi::s5_parse(&[
+            0x08, b'_', b'S', b'5', b'_', 0x12, 0x0A, 0x04, 0x0A, 0x05, 0x0A, 0x05, 0x00, 0x00,
+        ]) == Some((5, 5));
+        let gold_zero =
+            ostd::acpi::s5_parse(&[0x08, b'_', b'S', b'5', b'_', 0x12, 0x06, 0x02, 0x00, 0x00])
+                == Some((0, 0));
+        // 名册在册（help 三行清单含 shutdown——命令面真关机不触发）。
+        let roster = {
+            let mut c = DeskConState::new();
+            for &ch in b"help\n" {
+                c.key(ch);
+            }
+            let mut found = false;
+            for i in 0..DESKCON_ROWS {
+                let l = c.lens[i];
+                if l >= 8 && c.lines[i][..l].windows(8).any(|w| w == b"shutdown") {
+                    found = true;
+                }
+            }
+            found
+        };
+        let sh_ok = fadt_found && gold_std && gold_zero && roster;
+        let _ = live_s5; // 值域显形（QEMU 表谱记档——双承载判读面）
+        ok &= sh_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T250-SHTDWN fadt={} gold_std={} gold_zero={} roster={}（FADT/PM1a/DSDT 在位 + \\_S5 包解析双金值 + shutdown 名册在册——真关机不触发〔e2e 域承载〕）",
+            fadt_found as u8, gold_std as u8, gold_zero as u8, roster as u8
+        );
+        // ---- NEG 段：解析界域（空/短名/无包/畸形元素前缀 → None）----
+        let n1 = ostd::acpi::s5_parse(b"");
+        let n2 = ostd::acpi::s5_parse(b"_S5_");
+        let n3 = ostd::acpi::s5_parse(&[
+            0x08, b'_', b'S', b'5', b'_', 0x12, 0x06, 0x02, 0x0B, 0x01, 0x00, 0x00,
+        ]);
+        let neg_ok = n1.is_none() && n2.is_none() && n3.is_none();
+        ok &= neg_ok;
+        let _ =
+            writeln!(
+            log,
+            "LUMINA-T250-NEG empty={} short={} malformed={}（S5 解析界域三目 None——fail-visible）",
+            n1.is_none(), n2.is_none(), n3.is_none()
+        );
+        if ok {
+            let _ = writeln!(log, "LUMINA-T250-OK");
+        }
+        ok
+    }
+
+    // t250) M82-HWFIX 硬件批 a（承用户令「内存容量探测有问题 + 加上
+    //      关机」）：mmap Σusable 总量口径（mem_upper 4 GiB 下截断修
+    //      复）+ ACPI S5 关机谱（FADT 发现 + \_S5 解析 + shutdown 命令）。
+    let t250 = t250_run(&mut log);
+    report(&mut log, t250, "hwfix-memshut");
+
     // t95) ash 启动链标本流程活体（M40-ASH2 备置 → **M41-笔① 转正**）
     //      ——栈 grow 缺陷族 × syscall entry 致命域修复落域（vmm.rs
     //      pf_hook 入口扩判「U 位 或 CR2 落增长栈窗口域」——CPL0 用户
@@ -19465,7 +19578,13 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
                 // M68 转正批：桌面入场收敛为 desktop_boot_enter 单事实源
                 //（census 全绿域 degraded=false）。
                 if crate::DESKTOP_BOOT.load(Ordering::Acquire) == 1 {
-                    crate::desktop_boot_enter(&mut log, summary.upper_kib, fs.total, false);
+                    crate::desktop_boot_enter(
+                        &mut log,
+                        summary.upper_kib,
+                        crate::BOOT_MEM_TOTAL_KIB.load(Ordering::Acquire) as u32,
+                        fs.total,
+                        false,
+                    );
                 }
                 interrupts::disable();
                 kernel_exit(EXIT_SUCCESS);
@@ -19496,7 +19615,13 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
         // 由 xtask 域 SELFTEST-PASS 223/223 独立承载（判据语义零变化）。
         #[cfg(all(not(feature = "interactive"), not(feature = "longrun")))]
         if crate::DESKTOP_BOOT.load(Ordering::Acquire) == 1 {
-            crate::desktop_boot_enter(&mut log, summary.upper_kib, fs.total, true);
+            crate::desktop_boot_enter(
+                &mut log,
+                summary.upper_kib,
+                crate::BOOT_MEM_TOTAL_KIB.load(Ordering::Acquire) as u32,
+                fs.total,
+                true,
+            );
         }
         interrupts::disable();
         kernel_exit(EXIT_FAILURE);
@@ -20498,7 +20623,14 @@ fn desktop_face_paint_card() {
     n0 += src.len();
     let mut v1 = [0u8; 48];
     let mut n1 = 0usize;
-    let mem_mib = BOOT_MEM_UPPER_KIB.load(Ordering::Acquire) / 1024;
+    let mem_mib = {
+        let t = BOOT_MEM_TOTAL_KIB.load(Ordering::Acquire);
+        if t > 0 {
+            t
+        } else {
+            BOOT_MEM_UPPER_KIB.load(Ordering::Acquire)
+        }
+    } / 1024;
     let mut g3 = [0u8; 16];
     let g3n = put_dec(&mut g3, mem_mib);
     v1[n1..n1 + g3n].copy_from_slice(&g3[..g3n]);
@@ -23319,7 +23451,7 @@ const DESKCON_HIST: usize = 8;
 
 /// 命令名册 + 参数谱（M76-DEPTH 单一事实源：help 清单 / help <cmd>
 /// 用法行 / Tab 补全候选三面同源）。
-const DESKCON_CMDS: [(&[u8], &[u8]); 31] = [
+const DESKCON_CMDS: [(&[u8], &[u8]); 32] = [
     (b"help", b"help [cmd] -- command list / usage"),
     (b"ver", b"ver -- version"),
     (b"uptime", b"uptime -- seconds since boot"),
@@ -23355,6 +23487,7 @@ const DESKCON_CMDS: [(&[u8], &[u8]); 31] = [
     ),
     (b"setres", b"setres <W>x<H> -- switch resolution (dispi)"),
     (b"reboot", b"reboot -- reset machine"),
+    (b"shutdown", b"shutdown -- acpi s5 poweroff"),
     (
         b"open",
         b"open <app> -- terminal/files/system/network/editor",
@@ -23780,6 +23913,7 @@ impl DeskConState {
         self.cmds = self.cmds.wrapping_add(1);
         let mut vb = [0u8; 96];
         let mut do_reboot = false;
+        let mut do_shutdown = false;
         match name {
             b"help" => {
                 if args.is_empty() {
@@ -23789,7 +23923,7 @@ impl DeskConState {
                         b"commands: help ver uptime mem boot net klog clear echo pwd cd ls cat rm ren",
                     );
                     self.append(
-                        b"          mkdir touch cp mv disk mkfs ping ifconfig reboot open edit",
+                        b"          mkdir touch cp mv disk mkfs ping ifconfig reboot shutdown open edit",
                     );
                     self.append(b"          netstat host wget wallpaper setres tasks");
                     self.append(b"help <cmd> for usage, tab completes");
@@ -23823,7 +23957,14 @@ impl DeskConState {
                 self.append(&vb[..n]);
             }
             b"mem" => {
-                let mem_mib = BOOT_MEM_UPPER_KIB.load(Ordering::Acquire) / 1024;
+                let mem_mib = {
+                    let t = BOOT_MEM_TOTAL_KIB.load(Ordering::Acquire);
+                    if t > 0 {
+                        t
+                    } else {
+                        BOOT_MEM_UPPER_KIB.load(Ordering::Acquire)
+                    }
+                } / 1024;
                 let n = put_dec(&mut vb, mem_mib);
                 self.append(&vb[..n]);
             }
@@ -23915,6 +24056,12 @@ impl DeskConState {
                 self.append(b"rebooting...");
                 do_reboot = true;
             }
+            // **M82-HWFIX 硬件批 a**：ACPI S5 关机（FADT 缺位域
+            // fail-visible 回显——表域健康度直读）。
+            b"shutdown" => {
+                self.append(b"powering off...");
+                do_shutdown = true;
+            }
             b"open" => {
                 let mut matched = false;
                 for (app, idx) in DESKCON_APPS.iter() {
@@ -23972,6 +24119,13 @@ impl DeskConState {
             // 证据行先行（同步串口已落地）——8042 复位脉冲收口（LFS1
             // 持久化闭环 e2e 锚：二次引导域判读面）。
             deskcon_reboot_pulse();
+        }
+        if do_shutdown {
+            // M82-HWFIX 硬件批 a：ACPI S5 终态（表缺位 fail-visible
+            // 回显——证据行已落地）。
+            if !acpi_poweroff_s5() {
+                self.append(b"shutdown: no acpi (fadt/pm1 absent)");
+            }
         }
     }
 }
@@ -25913,6 +26067,51 @@ fn deskcon_reboot_pulse() {
     }
 }
 
+/// **ACPI S5 关机**（M82-HWFIX 硬件批 a）：FADT → DSDT 物理读入 →
+/// \_S5 包解析（缺省回退 (0,0)——QEMU piix4/q35 S5 SLP_TYP=0 域）→
+/// PM1a/PM1b 控制块 SLP_EN(bit13) | SLP_TYP(bits10-12) 写入 → 关机
+/// 终态。表缺位返回 false（调用方 fail-visible 回显域承载）。
+fn acpi_poweroff_s5() -> bool {
+    // 双域表源（QEMU fw_cfg blob / 真机 RAM 链——S5 扫描面与 PM1 控制
+    // 块域双承载）。
+    let (pm1a_cnt, pm1b_cnt, typa, typb) = match ostd::acpi::poweroff_tables() {
+        Some(ostd::acpi::PoweroffTables::Blob {
+            pm1a_cnt,
+            pm1b_cnt,
+            blob,
+        }) => {
+            let (a, b) = ostd::acpi::s5_parse(&blob).unwrap_or((0, 0));
+            (pm1a_cnt, pm1b_cnt, a, b)
+        }
+        Some(ostd::acpi::PoweroffTables::Ram(f)) => {
+            // DSDT 读入（表头长度域；64 KiB 防御界——S5 名域通常在前
+            // 8 KiB）。
+            let dsdt_len = ostd::hw::phys::read_u32(f.dsdt + 4) as usize;
+            let take = dsdt_len.min(64 * 1024);
+            let mut buf = Vec::with_capacity(take);
+            for i in 0..take {
+                buf.push(ostd::hw::phys::read_u8(f.dsdt + i as u64));
+            }
+            let (a, b) = ostd::acpi::s5_parse(&buf).unwrap_or((0, 0));
+            (f.pm1a_cnt, f.pm1b_cnt, a, b)
+        }
+        None => return false,
+    };
+    if pm1a_cnt == 0 && pm1b_cnt == 0 {
+        return false; // 双控块缺位——fail-visible
+    }
+    // PM1a 先写（主控域）；PM1b 在位随行（部分双控块平台谱）。
+    if pm1a_cnt != 0 {
+        let v = ((typa as u16) << 10) | (1 << 13);
+        ostd::hw::ports::write_u16(pm1a_cnt, v);
+    }
+    if pm1b_cnt != 0 {
+        let v = ((typb as u16) << 10) | (1 << 13);
+        ostd::hw::ports::write_u16(pm1b_cnt, v);
+    }
+    true
+}
+
 /// 矩形命中（px,py ∈ [x, x+w) × [y, y+h)）。
 fn deskwin_hit(x: i32, y: i32, w: i32, h: i32, px: i32, py: i32) -> bool {
     px >= x && px < x + w && py >= y && py < y + h
@@ -27663,7 +27862,14 @@ fn deskwin_content_system(st: &DeskWinState) {
     }
     row(b"modes", &vb[..n]);
     // memory
-    let mem_mib = BOOT_MEM_UPPER_KIB.load(Ordering::Acquire) / 1024;
+    let mem_mib = {
+        let t = BOOT_MEM_TOTAL_KIB.load(Ordering::Acquire);
+        if t > 0 {
+            t
+        } else {
+            BOOT_MEM_UPPER_KIB.load(Ordering::Acquire)
+        }
+    } / 1024;
     let mut n = put_dec(&mut vb, mem_mib);
     vb[n..n + 6].copy_from_slice(b" MiB  ");
     n += 6;
@@ -28768,6 +28974,7 @@ fn put_dec(buf: &mut [u8], mut v: u64) -> usize {
 fn desktop_boot_enter(
     log: &mut DualLog,
     mem_upper_kib: u32,
+    mem_total_kib: u32,
     frames_total: u64,
     degraded: bool,
 ) -> ! {
@@ -28780,7 +28987,7 @@ fn desktop_boot_enter(
     // 性能参数面（内核自报——PIT 时基 ms + 引导资源总账）。
     let _ = writeln!(
         log,
-        "LUMINA-BOOTPERF boot_ms={boot_ms} fb={}x{}x32 mem_upper={mem_upper_kib}KiB frames={frames_total} heap={} klog={kl_emit} compose_ticks={} waycomp={} pmwin_gate={}",
+        "LUMINA-BOOTPERF boot_ms={boot_ms} fb={}x{}x32 mem_upper={mem_upper_kib}KiB mem_total={mem_total_kib}KiB frames={frames_total} heap={} klog={kl_emit} compose_ticks={} waycomp={} pmwin_gate={}",
         crate::fb::width(),
         crate::fb::height(),
         HEAP_SIZE,

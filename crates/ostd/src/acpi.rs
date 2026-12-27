@@ -355,3 +355,261 @@ fn parse_madt(table: u64) -> Option<MadtLapics> {
     }
     Some(out)
 }
+
+// ---- M82-HWFIX 硬件批 a：FADT 发现 + \_S5 解析（ACPI S5 关机谱） ----
+
+/// FACP 表签名（FADT）。
+const FACP_SIG: [u8; 4] = *b"FACP";
+
+/// FADT 解析结果（S5 关机谱消费面）。
+pub struct FadtInfo {
+    /// PM1a 控制块 IO 基址（0 = 缺位）。
+    pub pm1a_cnt: u16,
+    /// PM1b 控制块 IO 基址（0 = 缺位）。
+    pub pm1b_cnt: u16,
+    /// DSDT 物理基址（FADT 偏移 40 的 32 位域）。
+    pub dsdt: u64,
+}
+
+/// 在 XSDT（64 位条目）/ RSDT（32 位条目 v1 回退）中定位 FADT
+/// （find_madt 同谱——签名泛化承载）。
+fn find_fadt(xsdt: u64, rsdp: &[u8; 36]) -> Option<u64> {
+    if xsdt != 0 {
+        let h = read_header(xsdt);
+        if h.signature == XSDT_SIG {
+            let entries = (h.length.saturating_sub(36) / 8) as u64;
+            for i in 0..entries {
+                let table = crate::hw::phys::read_u64(xsdt + 36 + i * 8);
+                if table != 0 && read_header(table).signature == FACP_SIG {
+                    return Some(table);
+                }
+            }
+        }
+    }
+    let rsdt = u64::from(le32(&rsdp[16..20]));
+    if rsdt == 0 {
+        return None;
+    }
+    let h = read_header(rsdt);
+    if h.signature != RSDT_SIG {
+        return None;
+    }
+    let entries = (h.length.saturating_sub(36) / 4) as u64;
+    for i in 0..entries {
+        let table = u64::from(crate::hw::phys::read_u32(rsdt + 36 + i * 4));
+        if table != 0 && read_header(table).signature == FACP_SIG {
+            return Some(table);
+        }
+    }
+    None
+}
+
+/// 在紧排 blob 中定位 FACP（find_madt_in_buf 同谱——签名 + 长度界）。
+fn find_facp_in_buf(buf: &[u8]) -> Option<usize> {
+    if buf.len() < 80 {
+        return None;
+    }
+    for i in 0..buf.len() - 80 {
+        if &buf[i..i + 4] == b"FACP" {
+            let len = le32(&buf[i + 4..i + 8]);
+            if (80..=4096).contains(&len) && i as u64 + u64::from(len) <= buf.len() as u64 {
+                return Some(i);
+            }
+        }
+    }
+    None
+}
+
+/// 关机谱表源（双域承载）。
+pub enum PoweroffTables {
+    /// fw_cfg 紧排 blob 域（QEMU——`etc/acpi/tables`：FADT 的 DSDT 指针
+    /// 域在装载前未打——PM1a/PM1b 控制块〔非指针域——blob 内真值〕+
+    /// blob 整体承载 \_S5 扫描〔DSDT/SSDT 皆在 blob 内〕）。
+    Blob {
+        /// PM1a 控制块 IO 基址。
+        pm1a_cnt: u16,
+        /// PM1b 控制块 IO 基址。
+        pm1b_cnt: u16,
+        /// 表 blob 整体（S5 扫描面）。
+        blob: alloc::vec::Vec<u8>,
+    },
+    /// RAM 表链域（真机——RSDP → XSDT/RSDT → FADT 指针已打：DSDT
+    /// 物理直读承载）。
+    Ram(FadtInfo),
+}
+
+/// 关机谱表发现（fail-visible）：路径一 = fw_cfg blob（QEMU 域）；路
+/// 径二 = fw_cfg RSDP 链（fw_cfg 平台）；路径三 = BIOS 区扫描 RSDP
+/// （真机 SeaBIOS/GRUB 装载域——detect_lapics 路径三同谱）。
+/// FADT PM1 控制块偏移域判读（ACPI 1.0 = 67/71；ACPI 2.0+ = 64/68）。
+///
+/// 判据 = 表长：真 ACPI 1.0 FADT 恒 128 B（67/71 域）；其余（含 QEMU
+/// piix4 兼容谱 rev=1/len=116——2.0 字段布局 + 修订号兼容位；rev≥2
+/// 244 B+ 全谱）= 64/68 域。
+fn pm1_offsets(len: u64, _rev: u64) -> (u64, u64) {
+    if len == 128 {
+        (67, 71)
+    } else {
+        (64, 68)
+    }
+}
+
+/// 关机谱表发现（fail-visible）：路径一 = fw_cfg 紧排 blob（QEMU——
+/// FACP 段内 PM1 控制块 + blob 整体 S5 扫描面）；路径二 = fw_cfg RSDP
+/// 链（fw_cfg 平台 RAM 域）；路径三 = BIOS 区 RSDP 扫描（真机 SeaBIOS/
+/// GRUB 装载域——E-F 段/EBDA → XSDT/RSDT → FADT 指针已打）。
+pub fn poweroff_tables() -> Option<PoweroffTables> {
+    // 路径一：QEMU fw_cfg 紧排 blob（FACP 段内 PM1 域 + 整体 S5 面）。
+    if let Some(blob) = fw_cfg_read_file_alloc(b"etc/acpi/tables", 1 << 20) {
+        if let Some(off) = find_facp_in_buf(&blob) {
+            let len = u64::from(le32(&blob[off + 4..off + 8]));
+            let (pa, pb) = pm1_offsets(len, u64::from(blob[off + 8]));
+            let (pa, pb) = (pa as usize, pb as usize);
+            let pm1a_cnt = (le32(&blob[off + pa..off + pa + 4]) & 0xFFFF) as u16;
+            let pm1b_cnt = (le32(&blob[off + pb..off + pb + 4]) & 0xFFFF) as u16;
+            if pm1a_cnt != 0 || pm1b_cnt != 0 {
+                return Some(PoweroffTables::Blob {
+                    pm1a_cnt,
+                    pm1b_cnt,
+                    blob,
+                });
+            }
+        }
+    }
+    // 路径二：fw_cfg RSDP → XSDT/RSDT → FADT（RAM 链——指针已打域）。
+    if let Some((xsdt, rsdp)) = fw_cfg_rsdp() {
+        if let Some(base) = find_fadt(xsdt, &rsdp) {
+            let h = read_header(base);
+            if h.signature == FACP_SIG && h.length >= 80 {
+                let dsdt = u64::from(crate::hw::phys::read_u32(base + 40));
+                let rev = u64::from(crate::hw::phys::read_u8(base + 8));
+                let (pa, pb) = pm1_offsets(u64::from(h.length), rev);
+                let pm1a_cnt = (crate::hw::phys::read_u32(base + pa) & 0xFFFF) as u16;
+                let pm1b_cnt = (crate::hw::phys::read_u32(base + pb) & 0xFFFF) as u16;
+                if dsdt != 0 {
+                    return Some(PoweroffTables::Ram(FadtInfo {
+                        pm1a_cnt,
+                        pm1b_cnt,
+                        dsdt,
+                    }));
+                }
+            }
+        }
+    }
+    // 路径三：真机 BIOS 区扫描 RSDP（E-F 段/EBDA）→ XSDT/RSDT → FADT。
+    for (start, end) in RSDP_SCAN_RANGES {
+        let mut addr = start;
+        while addr + 36 <= end {
+            // RSDP 签名 "RSD PTR "（8 字节）逐字节比对。
+            if crate::hw::phys::read_u8(addr) == b'R'
+                && crate::hw::phys::read_u8(addr + 1) == b'S'
+                && crate::hw::phys::read_u8(addr + 2) == b'D'
+                && crate::hw::phys::read_u8(addr + 3) == b' '
+                && crate::hw::phys::read_u8(addr + 4) == b'P'
+                && crate::hw::phys::read_u8(addr + 5) == b'T'
+                && crate::hw::phys::read_u8(addr + 6) == b'R'
+                && crate::hw::phys::read_u8(addr + 7) == b' '
+            {
+                let mut rsdp = [0u8; 36];
+                for (i, b) in rsdp.iter_mut().enumerate() {
+                    *b = crate::hw::phys::read_u8(addr + i as u64);
+                }
+                let sum: u8 = rsdp[..20].iter().fold(0u8, |a, b| a.wrapping_add(*b));
+                if sum != 0 {
+                    addr += 1;
+                    continue;
+                }
+                let xsdt = if rsdp[15] >= 2 {
+                    le64(&rsdp[24..32])
+                } else {
+                    0
+                };
+                if let Some(base) = find_fadt(xsdt, &rsdp) {
+                    let h = read_header(base);
+                    if h.signature == FACP_SIG && h.length >= 80 {
+                        let dsdt = u64::from(crate::hw::phys::read_u32(base + 40));
+                        let rev = u64::from(crate::hw::phys::read_u8(base + 8));
+                        let (pa, pb) = pm1_offsets(u64::from(h.length), rev);
+                        let pm1a_cnt = (crate::hw::phys::read_u32(base + pa) & 0xFFFF) as u16;
+                        let pm1b_cnt = (crate::hw::phys::read_u32(base + pb) & 0xFFFF) as u16;
+                        if dsdt != 0 {
+                            return Some(PoweroffTables::Ram(FadtInfo {
+                                pm1a_cnt,
+                                pm1b_cnt,
+                                dsdt,
+                            }));
+                        }
+                    }
+                }
+            }
+            addr += 1;
+        }
+    }
+    None
+}
+
+/// \_S5 包解析（纯函数——DSDT/SSDT 字节切片金值面）。
+///
+/// AML 谱：`08 5F 53 35 5F 12 <pkglen> <n> [0A V1|00] [0A V2|00] ...`
+/// （NameOp "_S5_" + Package(2){SLP_TYPa, SLP_TYPb}）。元素形态：
+/// BytePrefix(0x0A) + 值 / ZeroOp(0x00) = 0。返回 (SLP_TYPa, SLP_TYPb)；
+/// 缺位/畸形 → None（调用方缺省 (0,0)——QEMU piix4/q35 S5 SLP_TYP=0 域）。
+pub fn s5_parse(buf: &[u8]) -> Option<(u8, u8)> {
+    if buf.len() < 10 {
+        return None; // "_S5_" + PackageOp + 包长 + 元素数 + 两元素最小域
+    }
+    // 定位 "_S5_"（4 字节名——AML NameSeg）。
+    let mut pos = None;
+    for i in 0..buf.len().saturating_sub(4) {
+        if &buf[i..i + 4] == b"_S5_" {
+            pos = Some(i);
+            break;
+        }
+    }
+    let pos = pos?;
+    // PackageOp（0x12）搜索窗：名后 ≤ 8 字节（NameOp 已在 pos-1 域）。
+    let mut pkg = None;
+    for (j, &b) in buf
+        .iter()
+        .enumerate()
+        .take((pos + 12).min(buf.len()))
+        .skip(pos + 4)
+    {
+        if b == 0x12 {
+            pkg = Some(j);
+            break;
+        }
+    }
+    let pkg = pkg?;
+    // PkgLength 域：首字节高位两位 = 编码字节数（0 = 1 字节形态——
+    // 值 < 0x40；\_S5 包恒小包域）。跳全域 + NumElements 域。
+    let lead = *buf.get(pkg + 1)?;
+    let pkglen_bytes = if lead >= 0x40 {
+        ((lead >> 6) & 0x3).max(2) as usize
+    } else {
+        1
+    };
+    let mut e = pkg + 1 + pkglen_bytes + 1;
+    let mut vals = [0u8; 2];
+    let mut got = 0usize;
+    while e < buf.len() && got < 2 {
+        match buf[e] {
+            0x0A if e + 1 < buf.len() => {
+                vals[got] = buf[e + 1];
+                got += 1;
+                e += 2;
+            }
+            0x00 => {
+                vals[got] = 0;
+                got += 1;
+                e += 1;
+            }
+            _ => return None, // 畸形元素前缀——fail-visible
+        }
+    }
+    if got == 2 {
+        Some((vals[0], vals[1]))
+    } else {
+        None
+    }
+}
