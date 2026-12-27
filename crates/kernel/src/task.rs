@@ -2660,6 +2660,48 @@ pub fn prio_stamps() -> (u64, u64) {
 /// 真值域活体证据（t113 对账；零注入路径——ABI 负空间纪律不变）。
 pub static SC_RING3_CTX: AtomicU64 = AtomicU64::new(0);
 
+/// 任务表快照行（M82-SETTASK 笔3——Tasks 窗/t247 消费面：id + 诊断名
+/// + 状态码。state 谱：0=Ready / 1=Running / 2=Blocked / 3=Zombie）。
+#[derive(Clone, Copy)]
+pub struct TaskRow {
+    /// 任务槽号（pid 域）。
+    pub id: usize,
+    /// 诊断名（spawn 登记面——kmain/waycomp/aux/busybox 等）。
+    pub name: &'static str,
+    /// 状态码（State 四态编码）。
+    pub state: u8,
+}
+
+/// 任务表快照（Tasks 窗/t247 消费面——SCHED 锁窗内逐槽收集；out 满容
+/// 即止，返回收集行数。kind 编码不外泄（内核谱系），name+state 双面
+/// 足量承载进程列表语义）。
+pub fn task_rows_snapshot(out: &mut [TaskRow]) -> usize {
+    let _w = IntWindow::new();
+    let s = sched_lock!();
+    let mut k = 0usize;
+    for (id, t) in s.tasks.iter().enumerate() {
+        if k >= out.len() {
+            break;
+        }
+        let Some(t) = t.as_ref() else {
+            continue;
+        };
+        let state = match t.state {
+            State::Ready => 0,
+            State::Running => 1,
+            State::Blocked => 2,
+            State::Zombie => 3,
+        };
+        out[k] = TaskRow {
+            id,
+            name: t.name,
+            state,
+        };
+        k += 1;
+    }
+    k
+}
+
 /// 系统调用计数递增（syscall.rs 调用）。
 pub fn count_syscall(kind: u8) {
     match kind {
@@ -2667,6 +2709,17 @@ pub fn count_syscall(kind: u8) {
         1 => _ = SC_YIELD.fetch_add(1, Ordering::Relaxed),
         _ => _ = SC_OTHER.fetch_add(1, Ordering::Relaxed),
     }
+}
+
+/// 系统调用/上下文切换计数四元读面（M82-SETTASK 笔3——Tasks 窗
+/// CPU 谱消费：log/yield/other 三计数 + ring3 ctx 切换总数）。
+pub fn syscall_counters() -> (u64, u64, u64, u64) {
+    (
+        SC_LOG.load(Ordering::Relaxed),
+        SC_YIELD.load(Ordering::Relaxed),
+        SC_OTHER.load(Ordering::Relaxed),
+        SC_RING3_CTX.load(Ordering::Relaxed),
+    )
 }
 
 /// 调用方任务的能力槽号（syscall.rs 能力门禁读取）。

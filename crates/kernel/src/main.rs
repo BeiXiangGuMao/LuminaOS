@@ -113,7 +113,7 @@ const HEAP_SIZE: usize = 12 * 1024 * 1024;
 ///   八命令 + 回滚环覆写〕+ 笔154 FACEPERF t227 行段规划与等价性
 ///   〔段边界/位图 + 逐像素参考谱全区间对账 + 退化域〕，SELFTEST
 ///   225→227/227）。
-const SELFTEST_TOTAL: usize = 246;
+const SELFTEST_TOTAL: usize = 247;
 
 /// M60-SLIRPEXT 外部真会话承接引导旗标（multiboot1 cmdline 含
 /// "netecho" 置位——批跑收口域分流闸）。
@@ -14615,7 +14615,7 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
         let unknown_n = d.count;
         d.key(b'\n'); // 空行——提示符回显入环但零派发
         let empty_n = d.count;
-        let disp_ok = help_n == 6 // 横幅 2 + echo 1 + help 输出 3（M81-DEPTH：26 命令名册两行清单 + 用法提示行；M76 两行谱升三行）
+        let disp_ok = help_n == 7 // 横幅 2 + echo 1 + help 输出 4（M82 笔2/笔3：31 命令名册三行清单 + 用法提示行；M81 两行 → M76 三行谱随批升四行）
             && unknown_n == help_n + 2 // echo + unknown 行
             && empty_n == unknown_n + 1 // 仅 echo 入环
             && d.cmds == 2; // help + zz 两命令（空行零派发）
@@ -14829,13 +14829,30 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
             for _ in 0..2 {
                 c2.key(0x08);
             }
+            // M82 笔3 名册升谱：tasks 入册后 "t" 前缀双义（terminal/tasks）
+            // ——唯一补全断言迁 "open f"（files 唯一）；"open t" 承载
+            // 多义候选行谱（App 名册序）。
             for &ch in b"open t" {
                 c2.key(ch);
             }
-            c2.key(0x09) && c2.ilen == 14 && &c2.ibuf[..14] == b"open terminal "
+            let before = c2.count;
+            let hit_multi = c2.key(0x09);
+            let (lm, lm_len) = last_line(&c2);
+            let multi_ok = hit_multi
+                && c2.ilen == 6
+                && c2.count == before + 1
+                && &lm[..lm_len] == b"terminal tasks";
+            for _ in 0..6 {
+                c2.key(0x08);
+            }
+            for &ch in b"open f" {
+                c2.key(ch);
+            }
+            let uniq = c2.key(0x09) && c2.ilen == 11 && &c2.ibuf[..11] == b"open files ";
+            multi_ok && uniq
         };
         let comp_empty = {
-            for _ in 0..14 {
+            for _ in 0..11 {
                 c2.key(0x08);
             }
             !c2.key(0x09) && c2.ilen == 0
@@ -14853,8 +14870,10 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
         let mut c3 = DeskConState::new();
         submit(&mut c3, b"help");
         let (help_line, help_len) = {
-            // 倒数第二行 = 清单行（末行 = "help <cmd> for usage..."）。
-            let phys = (c3.head + DESKCON_ROWS - 2) % DESKCON_ROWS;
+            // 清单三行承载（M82 笔2/笔3 名册扩容）——断言锚 = 第二清单行
+            //（mkdir/reboot/edit；四行尾谱：清单1/2/3 + usage 尾行 →
+            // 倒数第三行）。
+            let phys = (c3.head + DESKCON_ROWS - 3) % DESKCON_ROWS;
             let l = c3.lens[phys];
             let mut out = [0u8; DESKCON_LINE];
             out[..l].copy_from_slice(&c3.lines[phys][..l]);
@@ -18617,6 +18636,113 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
     let t246 = t246_run(&mut log);
     report(&mut log, t246, "net-depth");
 
+    /// t247 设置面板 + 任务管理器（M82-SETTASK 笔3）：WALL/RES/PROC/
+    /// NEG 四段判据——承用户令「设置面板（壁纸/分辨率）+ 任务管理器
+    /// （进程/CPU/内存实时谱）」。
+    fn t247_run(log: &mut DualLog) -> bool {
+        let mut ok = true;
+        // ---- WALL 段：壁纸切换逻辑面（款序原子 + 渲染单读点随动：款 2
+        //      顶色金值 + 恢复款 0 基准——重绘动作域由命令面承载，本段
+        //      纯逻辑断言零渲染开销）----
+        WALLPAPER_SEL.store(2, Ordering::Relaxed);
+        let wp2_name = wallpaper().name;
+        let wp2_top = fluid_bg_row(0, 1080);
+        WALLPAPER_SEL.store(0, Ordering::Relaxed);
+        let wp0_top = fluid_bg_row(0, 1080);
+        let wall_ok =
+            wp2_name == "deep-forest" && wp2_top == 0x000A_1610 && wp0_top == FLUID_BG_TOP;
+        ok &= wall_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T247-WALL sel2={} top={:#010x} restore={:#010x}（四款预设谱：切换原子 + 渲染单读点随动 + 恢复基准）",
+            wp2_name, wp2_top, wp0_top
+        );
+        // ---- RES 段：分辨率真切换（dispi 重打 + 几何登记 + 全链重涂
+        //      ——S8 域 stdvga 车道恒真；无 fb 域软跳过如实记档）----
+        let fb_online = crate::fb::fb_online();
+        let res_ok = if fb_online {
+            let (w0, h0) = (crate::fb::width(), crate::fb::height());
+            let switched = crate::fb::reconfig(1280, 720);
+            let w_mid = crate::fb::width();
+            let restored = crate::fb::reconfig(w0 as u16, h0 as u16);
+            let w_end = crate::fb::width();
+            switched && w_mid == 1280 && restored && w_end == w0
+        } else {
+            true // 无显示域软跳过（fail-visible 同谱）
+        };
+        ok &= res_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T247-RES online={} switch={}（dispi 真切换往返：1280x720 → 恢复；无 fb 域软跳过谱）",
+            fb_online as u8, res_ok as u8
+        );
+        // ---- PROC 段：任务表快照（常驻任务 ≥ 2 + 名非空 + 态界内）+
+        //      计数四元非退谱 ----
+        let mut rows = [crate::task::TaskRow {
+            id: 0,
+            name: "",
+            state: 0,
+        }; 8];
+        let n = crate::task::task_rows_snapshot(&mut rows);
+        let mut named = 0usize;
+        let mut states_ok = true;
+        for r in &rows[..n] {
+            if !r.name.is_empty() {
+                named += 1;
+            }
+            states_ok &= r.state <= 3;
+        }
+        let (slog, _sy, _so, ctx) = crate::task::syscall_counters();
+        let proc_ok = n >= 2 && named == n && states_ok && (slog > 0 || ctx > 0);
+        ok &= proc_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T247-PROC rows={} named={} states={} sclog={} ctx={}（任务表快照 + 系统调用/切换计数谱——Tasks 窗真数据源）",
+            n, named, states_ok as u8, slog, ctx
+        );
+        // ---- NEG 段：命令面退让（壁纸越界参 usage / 非法分辨率 usage
+        //      ——DeskCon 提交谱驱动，回滚环末行断言）----
+        let mut c = DeskConState::new();
+        fn submit247(c: &mut DeskConState, line: &[u8]) {
+            for &ch in line {
+                c.key(ch);
+            }
+            c.key(b'\n');
+        }
+        fn last_line247(c: &DeskConState) -> ([u8; DESKCON_LINE], usize) {
+            let mut out = [0u8; DESKCON_LINE];
+            let phys = (c.head + DESKCON_ROWS - 1) % DESKCON_ROWS;
+            let l = c.lens[phys];
+            out[..l].copy_from_slice(&c.lines[phys][..l]);
+            (out, l)
+        }
+        submit247(&mut c, b"wallpaper 9");
+        let (l1, n1) = last_line247(&c);
+        let neg_wp = l1[..n1].starts_with(b"usage:");
+        submit247(&mut c, b"setres 999x999");
+        let (l2, n2) = last_line247(&c);
+        let neg_res = l2[..n2].starts_with(b"usage:");
+        let neg_ok = neg_wp && neg_res;
+        ok &= neg_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T247-NEG usage={neg_ok}（越界参双目拒收：wallpaper 9 / setres 999x999——fail-visible usage 行）"
+        );
+        if ok {
+            let _ = writeln!(log, "LUMINA-T247-OK");
+        }
+        ok
+    }
+
+    // t247) M82-SETTASK 笔3 设置面板 + 任务管理器（承用户令「应用生态：
+    //      设置面板（壁纸/分辨率）+ 任务管理器（进程/CPU/内存实时谱）」）：
+    //      壁纸四款预设谱（wallpaper 命令 + 渲染单读点）+ 分辨率 dispi
+    //      真切换（setres 命令 + fb::reconfig + 桌面全链重涂）+ Tasks 窗
+    //      第六窗（任务表快照 + 计数谱 + 堆内存实时行）+ Settings 窗
+    //      壁纸/模式行。
+    let t247 = t247_run(&mut log);
+    report(&mut log, t247, "settings-tasks");
+
     // t95) ash 启动链标本流程活体（M40-ASH2 备置 → **M41-笔① 转正**）
     //      ——栈 grow 缺陷族 × syscall entry 致命域修复落域（vmm.rs
     //      pf_hook 入口扩判「U 位 或 CR2 落增长栈窗口域」——CPL0 用户
@@ -19143,7 +19269,7 @@ fn boot_face_services_b(log: &mut DualLog, bind_budget_ticks: u64) {
 // M69/M70 谱保留语义：BEAT 时钟每拍刷新（损伤 + 合成——ticks 单调递
 // 增 = GUI 活体自证）+ fb 链补装幂等 + 无显示设备整体退场。
 
-/// 壁纸渐变停 0（深夜幕——顶）。
+/// 壁纸渐变停 0（深夜幕——顶；流曜夜款基准——现款）。
 const FLUID_BG_TOP: u32 = 0x0007_0918;
 /// 壁纸渐变停 1（曜紫深带——上三分之一）。
 const FLUID_BG_VIOLET: u32 = 0x0019_1238;
@@ -19151,6 +19277,66 @@ const FLUID_BG_VIOLET: u32 = 0x0019_1238;
 const FLUID_BG_INDIGO: u32 = 0x0014_264F;
 /// 壁纸渐变停 3（深海蓝——底）。
 const FLUID_BG_BOT: u32 = 0x000B_1830;
+
+// ---- M82-SETTASK 笔3：壁纸预设域（Settings `wallpaper` 命令切换面 ----
+// ——四款四停渐变谱，渲染全链〔fluid_bg_row 单读点〕自动跟随：panel/
+// dock 玻璃基色、极光带底色、face 全幅同源变——零渲染分叉）。
+
+/// 壁纸预设（四款：款名 + 四停色）。
+struct WallPaper {
+    /// 款名（Settings 行/命令回显消费）。
+    name: &'static str,
+    /// 渐变停 0（顶）。
+    top: u32,
+    /// 渐变停 1（上三分之一带）。
+    violet: u32,
+    /// 渐变停 2（中三分之二带）。
+    indigo: u32,
+    /// 渐变停 3（底）。
+    bot: u32,
+}
+
+/// 壁纸款表（四款：夜曜〔现款基准〕/ 曙橙 / 森绿 / 石墨）。
+const WALLPAPERS: [WallPaper; 4] = [
+    WallPaper {
+        name: "fluid-night",
+        top: FLUID_BG_TOP,
+        violet: FLUID_BG_VIOLET,
+        indigo: FLUID_BG_INDIGO,
+        bot: FLUID_BG_BOT,
+    },
+    WallPaper {
+        name: "aurora-dawn",
+        top: 0x0024_0B1E,
+        violet: 0x004A_1638,
+        indigo: 0x006E_1F35,
+        bot: 0x0018_1028,
+    },
+    WallPaper {
+        name: "deep-forest",
+        top: 0x000A_1610,
+        violet: 0x000F_2620,
+        indigo: 0x0012_362A,
+        bot: 0x0007_1A14,
+    },
+    WallPaper {
+        name: "graphite",
+        top: 0x0014_1418,
+        violet: 0x001C_1E24,
+        indigo: 0x0022_262E,
+        bot: 0x000E_1014,
+    },
+];
+
+/// 当前壁纸款序（AtomicUsize——wallpaper 命令单写者 + fluid_bg_row
+/// 高频读：Relaxed 谱〔色值非同步序依赖面〕；越界防御 mod 域）。
+static WALLPAPER_SEL: AtomicUsize = AtomicUsize::new(0);
+
+/// 当前壁纸款引用（渲染单读点——fluid_bg_row 消费）。
+fn wallpaper() -> &'static WallPaper {
+    let i = WALLPAPER_SEL.load(Ordering::Relaxed) % WALLPAPERS.len();
+    &WALLPAPERS[i]
+}
 /// 玻璃白纱色（暗色主题表面语义——表 2-3：白 8-24% 提亮承载；冷偏）。
 /// Panel/Dock/Card 统一材质源色，浓度分档见 FLUID_ALPHA_*。
 const FLUID_GLASS: u32 = 0x00F2_F5FF;
@@ -19230,17 +19416,18 @@ fn fluid_blend(cur: u32, rgb: u32, alpha: u32) -> u32 {
 /// 壁纸渐变行色（四停垂直——t = y×256/(h-1) 分四段线性；逐行单色。
 /// Python 验证脚本同谱镜像对账〔vmware_svga_verify.py fluid_bg_row()〕）。
 fn fluid_bg_row(y: i32, h: i32) -> u32 {
+    let wp = wallpaper();
     if h <= 1 {
-        return FLUID_BG_TOP;
+        return wp.top;
     }
     let t = (y.clamp(0, h - 1) as i64 * 256) / (h as i64 - 1);
     // 四停：0..85 TOP→VIOLET / 85..171 VIOLET→INDIGO / 171..256 INDIGO→BOT。
     let (top, bot, t2) = if t <= 85 {
-        (FLUID_BG_TOP, FLUID_BG_VIOLET, t)
+        (wp.top, wp.violet, t)
     } else if t <= 171 {
-        (FLUID_BG_VIOLET, FLUID_BG_INDIGO, t - 85)
+        (wp.violet, wp.indigo, t - 85)
     } else {
-        (FLUID_BG_INDIGO, FLUID_BG_BOT, t - 171)
+        (wp.indigo, wp.bot, t - 171)
     };
     let span = if t <= 85 {
         85
@@ -20177,7 +20364,7 @@ const DESKWIN_SHADOW: i32 = 10;
 /// 窗口数（Terminal / Files / System / Network / Editor——M76-FILEMAN
 /// 第五 app：Editor〔入口 = 控制台 `edit` / `open editor` / Files 窗点击
 /// 文件；Dock 五槽名册保持——编辑器无 Dock 槽，几何零扰动谱〕）。
-const DESKWIN_N: usize = 5;
+const DESKWIN_N: usize = 6;
 /// 拖拽重绘节流窗（ms——实机 VRAM 写入预算：~640×410 区域全重绘
 /// ~8ms，25Hz 拖拽重绘 ≈ 20% 单核预算为上限域）。
 const DESKWIN_DRAG_MS: u64 = 40;
@@ -20191,6 +20378,7 @@ const DESKWIN_TITLES: [&str; DESKWIN_N] = [
     "System - live",
     "Network - live",
     "Editor - text",
+    "Tasks - procs",
 ];
 
 /// Dock 槽位数（M74 五槽谱保持：terminal/folder/record/network/close
@@ -20224,13 +20412,13 @@ struct DeskWinState {
 
 impl DeskWinState {
     /// 出厂态：五窗级联位（1080p 居中族——小屏在 clamp 收缩；M76 第五
-    /// 窗 Editor 随批扩容）。
+    /// 窗 Editor / M82 笔3 第六窗 Tasks 随批扩容）。
     const fn new() -> Self {
         DeskWinState {
             open: [false; DESKWIN_N],
-            x: [200, 312, 424, 536, 648],
-            y: [96, 160, 224, 288, 352],
-            z: [0, 1, 2, 3, 4],
+            x: [200, 312, 424, 536, 648, 760],
+            y: [96, 160, 224, 288, 352, 416],
+            z: [0, 1, 2, 3, 4, 5],
             drag: -1,
             grab_dx: 0,
             grab_dy: 0,
@@ -21153,6 +21341,154 @@ fn deskcon_op_wget(con: &mut DeskConState) {
         }
     }
     con.append(&vb[..n]);
+}
+
+/// 桌面全链重涂（M82-SETTASK 笔3——wallpaper/setres 切换后消费：face
+/// 四段〔bg/panel/card/dock〕+ 时钟 + 开窗底→顶重绘 + 全屏损伤 +
+/// 合成拍——desktop_face_bringup 同谱〔幂等闸外抽〕）。
+fn desktop_settings_reapply() {
+    if !crate::fb::fb_online() || !crate::fb::stage_online() {
+        return; // 无显示域零动作（fail-visible 退化）
+    }
+    desktop_face_paint_bg();
+    desktop_face_paint_panel();
+    desktop_face_paint_card();
+    desktop_face_paint_dock();
+    desktop_face_clock();
+    let st = DESKWIN.lock();
+    for wi in (0..DESKWIN_N).rev() {
+        if st.open[wi] {
+            deskwin_paint_one(wi, &st);
+        }
+    }
+    crate::fb::fb_damage_mark_kernel(0, 0, crate::fb::width(), crate::fb::height());
+    let _ = crate::fb::fb_compose_tick();
+}
+
+/// `wallpaper`——壁纸谱系（M82-SETTASK 笔3：无参 = 款表回显；带参
+/// 数字/款名 = 切换 + 桌面全链重涂；越界/未知名拒收 fail-visible）。
+fn deskcon_op_wallpaper(con: &mut DeskConState, arg: &[u8]) {
+    let cur = WALLPAPER_SEL.load(Ordering::Relaxed);
+    if arg.is_empty() {
+        let mut vb = [0u8; DESKCON_LINE];
+        let mut n = 0usize;
+        vb[n..n + 10].copy_from_slice(b"wallpaper ");
+        n += 10;
+        n += put_dec(&mut vb[n..], cur as u64);
+        vb[n..n + 2].copy_from_slice(b"/ ");
+        n += 2;
+        for (i, wp) in WALLPAPERS.iter().enumerate() {
+            if i > 0 {
+                vb[n] = b' ';
+                n += 1;
+            }
+            vb[n] = b'0' + i as u8;
+            n += 1;
+            vb[n] = b':';
+            n += 1;
+            vb[n..n + wp.name.len()].copy_from_slice(wp.name.as_bytes());
+            n += wp.name.len();
+        }
+        con.append(&vb[..n]);
+        crate::console::serial_line_write(b"LUMINA-WALLPAPER list=1");
+        return;
+    }
+    // 数字或款名双解析。
+    let idx = if arg.len() == 1 && arg[0].is_ascii_digit() {
+        Some((arg[0] - b'0') as usize)
+    } else {
+        WALLPAPERS.iter().position(|wp| wp.name.as_bytes() == arg)
+    };
+    match idx {
+        Some(i) if i < WALLPAPERS.len() => {
+            WALLPAPER_SEL.store(i, Ordering::Relaxed);
+            desktop_settings_reapply();
+            let mut vb = [0u8; DESKCON_LINE];
+            let mut n = 0usize;
+            vb[n..n + 10].copy_from_slice(b"wallpaper ");
+            n += 10;
+            let nm = WALLPAPERS[i].name;
+            vb[n..n + nm.len()].copy_from_slice(nm.as_bytes());
+            n += nm.len();
+            con.append(&vb[..n]);
+            let mut ev = [0u8; 64];
+            let pre = b"LUMINA-WALLPAPER sel=";
+            ev[..pre.len()].copy_from_slice(pre);
+            let mut k = pre.len();
+            ev[k..k + nm.len()].copy_from_slice(nm.as_bytes());
+            k += nm.len();
+            crate::console::serial_line_write(&ev[..k]);
+        }
+        _ => {
+            con.append(b"usage: wallpaper [0-3|name]");
+        }
+    }
+}
+
+/// 分辨率模式表（Settings `setres` 校验域——QEMU stdvga dispi 支持
+/// 谱；1280 域起〔窗口布局 clamp 界内〕）。
+const RES_MODES: [(u16, u16); 4] = [(1280, 720), (1600, 900), (1920, 1080), (800, 600)];
+
+/// `setres`——分辨率切换（M82-SETTASK 笔3：模式表校验 → fb::reconfig
+/// 〔dispi 重打〕→ 桌面全链重涂；非法模式拒收）。
+fn deskcon_op_setres(con: &mut DeskConState, arg: &[u8]) {
+    // 解析 WxH。
+    let mut bad =
+        || con.append(b"usage: setres <W>x<H> (modes: 1280x720 1600x900 1920x1080 800x600)");
+    let Some(xp) = arg.iter().position(|&c| c == b'x') else {
+        bad();
+        return;
+    };
+    let (ws, hs) = (&arg[..xp], &arg[xp + 1..]);
+    if ws.is_empty()
+        || hs.is_empty()
+        || ws.len() > 4
+        || hs.len() > 4
+        || !ws.iter().all(u8::is_ascii_digit)
+        || !hs.iter().all(u8::is_ascii_digit)
+    {
+        bad();
+        return;
+    }
+    let mut w = 0u32;
+    for &c in ws {
+        w = w * 10 + u32::from(c - b'0');
+    }
+    let mut h = 0u32;
+    for &c in hs {
+        h = h * 10 + u32::from(c - b'0');
+    }
+    // 模式表校验（白名单域外拒收——fail-visible）。
+    let matched = RES_MODES
+        .iter()
+        .any(|&(mw, mh)| u32::from(mw) == w && u32::from(mh) == h);
+    if !matched {
+        bad();
+        return;
+    }
+    if !crate::fb::reconfig(w as u16, h as u16) {
+        con.append(b"setres: display lane not reconfigurable");
+        return;
+    }
+    desktop_settings_reapply();
+    let mut vb = [0u8; DESKCON_LINE];
+    let mut n = 0usize;
+    vb[n..n + 7].copy_from_slice(b"setres ");
+    n += 7;
+    n += put_dec(&mut vb[n..], u64::from(w));
+    vb[n] = b'x';
+    n += 1;
+    n += put_dec(&mut vb[n..], u64::from(h));
+    con.append(&vb[..n]);
+    let mut ev = [0u8; 64];
+    let pre = b"LUMINA-SETRES ";
+    ev[..pre.len()].copy_from_slice(pre);
+    let mut k = pre.len();
+    k += put_dec(&mut ev[k..], u64::from(w));
+    ev[k] = b'x';
+    k += 1;
+    k += put_dec(&mut ev[k..], u64::from(h));
+    crate::console::serial_line_write(&ev[..k]);
 }
 
 /// `pwd`——当前工作目录。
@@ -22143,7 +22479,7 @@ const DESKCON_HIST: usize = 8;
 
 /// 命令名册 + 参数谱（M76-DEPTH 单一事实源：help 清单 / help <cmd>
 /// 用法行 / Tab 补全候选三面同源）。
-const DESKCON_CMDS: [(&[u8], &[u8]); 29] = [
+const DESKCON_CMDS: [(&[u8], &[u8]); 31] = [
     (b"help", b"help [cmd] -- command list / usage"),
     (b"ver", b"ver -- version"),
     (b"uptime", b"uptime -- seconds since boot"),
@@ -22173,6 +22509,11 @@ const DESKCON_CMDS: [(&[u8], &[u8]); 29] = [
     ),
     (b"host", b"host -- dns resolve via 10.0.2.3:53"),
     (b"wget", b"wget -- minimal http client over tcp"),
+    (
+        b"wallpaper",
+        b"wallpaper [0-3|name] -- list or switch wallpaper",
+    ),
+    (b"setres", b"setres <W>x<H> -- switch resolution (dispi)"),
     (b"reboot", b"reboot -- reset machine"),
     (
         b"open",
@@ -22182,12 +22523,13 @@ const DESKCON_CMDS: [(&[u8], &[u8]); 29] = [
 ];
 
 /// `open` 命令 app 名册（M76-DEPTH 补全候选面 + 派发映射面）。
-const DESKCON_APPS: [(&[u8], usize); 5] = [
+const DESKCON_APPS: [(&[u8], usize); 6] = [
     (b"terminal", 0),
     (b"files", 1),
     (b"system", 2),
     (b"network", 3),
     (b"editor", 4),
+    (b"tasks", 5),
 ];
 
 /// 控制台会话态（单写者 = kmain 桌面常驻环子拍；t226 纯核域本地构
@@ -22601,14 +22943,15 @@ impl DeskConState {
         match name {
             b"help" => {
                 if args.is_empty() {
-                    // M81：26 命令名册两行承载（DESKCON_LINE 96B 界——
-                    // t228 SPEC 断言锚 = 第二行含 mkdir/reboot/edit）。
+                    // M81 两行 + M82 笔2/笔3 三行承载（DESKCON_LINE 96B 界
+                    // ——t228 SPEC 断言锚 = 第二行含 mkdir/reboot/edit）。
                     self.append(
                         b"commands: help ver uptime mem boot net klog clear echo pwd cd ls cat rm ren",
                     );
                     self.append(
                         b"          mkdir touch cp mv disk mkfs ping ifconfig reboot open edit",
                     );
+                    self.append(b"          netstat host wget wallpaper setres tasks");
                     self.append(b"help <cmd> for usage, tab completes");
                 } else {
                     let mut found = false;
@@ -22725,6 +23068,9 @@ impl DeskConState {
             b"netstat" => deskcon_op_netstat(self),
             b"host" => deskcon_op_host(self),
             b"wget" => deskcon_op_wget(self),
+            // M82-SETTASK 笔3：设置面板双命令（壁纸谱系 + 分辨率切换）。
+            b"wallpaper" => deskcon_op_wallpaper(self, args),
+            b"setres" => deskcon_op_setres(self, args),
             b"reboot" => {
                 self.append(b"rebooting...");
                 do_reboot = true;
@@ -25901,6 +26247,29 @@ fn deskwin_content_system(st: &DeskWinState) {
     vb[n..n + src.len()].copy_from_slice(src.as_bytes());
     n += src.len();
     row(b"display", &vb[..n]);
+    // wallpaper（M82-SETTASK 笔3：当前款 + 款数 + 切换命令提示）。
+    let wp = wallpaper();
+    let mut n = 0usize;
+    vb[n..n + wp.name.len()].copy_from_slice(wp.name.as_bytes());
+    n += wp.name.len();
+    vb[n..n + 8].copy_from_slice(b"  (cmd ");
+    n += 8;
+    vb[n..n + 22].copy_from_slice(b"wallpaper <0-3|name>)");
+    n += 22;
+    row(b"wallpaper", &vb[..n]);
+    // modes（分辨率模式表——setres 校验域同源显示）。
+    let mut n = 0usize;
+    for (i, &(mw, mh)) in RES_MODES.iter().enumerate() {
+        if i > 0 {
+            vb[n] = b' ';
+            n += 1;
+        }
+        n += put_dec(&mut vb[n..], u64::from(mw));
+        vb[n] = b'x';
+        n += 1;
+        n += put_dec(&mut vb[n..], u64::from(mh));
+    }
+    row(b"modes", &vb[..n]);
     // memory
     let mem_mib = BOOT_MEM_UPPER_KIB.load(Ordering::Acquire) / 1024;
     let mut n = put_dec(&mut vb, mem_mib);
@@ -25966,6 +26335,79 @@ fn deskwin_content_system(st: &DeskWinState) {
         n += 1;
     }
     row(b"windows", &vb[..n]);
+    crate::fb::fb_damage_mark_kernel(cx, cy, cw as u32, ch as u32);
+}
+
+/// 任务态四字母标签（Tasks 窗行消费——State 四态面板谱）。
+fn task_state_tag(s: u8) -> &'static [u8] {
+    match s {
+        0 => b"Rdy",
+        1 => b"Run",
+        2 => b"Blk",
+        _ => b"Zmb",
+    }
+}
+
+/// Tasks 内容面（M82-SETTASK 笔3——任务管理器：任务表快照〔pid +
+/// 诊断名 + 态〕+ CPU/系统调用计数谱 + 堆/帧内存实时行——每中拍
+/// 全重绘〔真数据源——非贴图〕）。
+fn deskwin_content_tasks(st: &DeskWinState) {
+    let (x, y) = (st.x[5], st.y[5]);
+    let cx = x + 16;
+    let cy = y + DESKWIN_TITLE_H + 12;
+    let cw = DESKWIN_W - 32;
+    let ch = DESKWIN_H - DESKWIN_TITLE_H - 28;
+    let _ = crate::fb::stage_fill_round_blend(cx, cy, cw, ch, 8, 0x0004_0612, 130);
+    let mut row_y = cy + 10;
+    let mut line = |txt: &[u8]| {
+        crate::fb::stage_text_fg(cx + 12, row_y, txt, FLUID_TEXT);
+        row_y += 20;
+    };
+    let mut vb = [0u8; DESKCON_LINE];
+    // 进程表（快照 ≤ 7 行）。
+    let mut rows = [crate::task::TaskRow {
+        id: 0,
+        name: "",
+        state: 0,
+    }; 7];
+    let n = crate::task::task_rows_snapshot(&mut rows);
+    for r in &rows[..n] {
+        let mut m = 0usize;
+        m += put_dec(&mut vb[m..], r.id as u64);
+        vb[m..m + 2].copy_from_slice(b"  ");
+        m += 2;
+        vb[m..m + r.name.len()].copy_from_slice(r.name.as_bytes());
+        m += r.name.len();
+        vb[m..m + 2].copy_from_slice(b"  ");
+        m += 2;
+        let tag = task_state_tag(r.state);
+        vb[m..m + tag.len()].copy_from_slice(tag);
+        m += tag.len();
+        line(&vb[..m]);
+    }
+    if n == 0 {
+        line(b"no tasks");
+    }
+    // CPU/系统调用谱（全局计数——真数据域）。
+    let (slog, syield, sother, ctx) = crate::task::syscall_counters();
+    let mut m = 0usize;
+    vb[m..m + 4].copy_from_slice(b"ctx ");
+    m += 4;
+    m += put_dec(&mut vb[m..], ctx);
+    vb[m..m + 4].copy_from_slice(b" sc ");
+    m += 4;
+    m += put_dec(&mut vb[m..], slog + syield + sother);
+    line(&vb[..m]);
+    // 内存实时行（堆在用/峰值 + 帧总量）。
+    let hs = ALLOC.stats();
+    let mut m = 0usize;
+    vb[m..m + 5].copy_from_slice(b"heap ");
+    m += 5;
+    m += put_dec(&mut vb[m..], hs.bytes_in_use as u64);
+    vb[m..m + 7].copy_from_slice(b" peak  ");
+    m += 7;
+    m += put_dec(&mut vb[m..], hs.peak_bytes as u64);
+    line(&vb[..m]);
     crate::fb::fb_damage_mark_kernel(cx, cy, cw as u32, ch as u32);
 }
 
@@ -26392,7 +26834,8 @@ fn deskwin_paint_one(idx: usize, st: &DeskWinState) {
         1 => deskwin_content_files(st),
         2 => deskwin_content_system(st),
         3 => deskwin_content_network(st),
-        _ => deskwin_content_editor(st),
+        4 => deskwin_content_editor(st),
+        _ => deskwin_content_tasks(st),
     }
     crate::fb::fb_damage_mark_kernel(x, y, w as u32, (h + DESKWIN_SHADOW) as u32);
 }
@@ -26727,6 +27170,8 @@ fn deskwin_live_refresh() {
             }
             2 => deskwin_content_system(&st),
             3 => deskwin_content_network(&st),
+            // M82-SETTASK：Tasks 窗（实时谱——每中拍全重绘）。
+            5 => deskwin_content_tasks(&st),
             // M76-DESKED：Editor 窗（seq/blink 门控——Terminal 同谱）。
             _ => {
                 let focused = st.z[0] == 4;

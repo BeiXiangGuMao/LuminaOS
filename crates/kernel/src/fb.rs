@@ -228,6 +228,27 @@ pub fn bring_up(frames: &FrameAllocator) -> Option<(Framebuffer, u16)> {
     ))
 }
 
+/// 运行时几何重配（M82-SETTASK 笔3——Settings `setres` 域）：dispi
+/// [`set_mode`] 重打 + FB_W/H/STRIDE 三 static 重登记（bring_up 尾段
+/// 同谱；LFB 物理基址不变——stdvga 0xE0000000 恒定，映射窗按最大
+/// 几何预算一次成窗，重配零重映射）。仅 StdVgaDispi 车道有效（其余
+/// 车道 false——fail-visible 退化域；调用方消费 [`width`]/[`height`]
+/// 对账）。vgpu scanout 几何独立（virtio-gpu 1920×1080 定参——
+/// dirty 聚合屏域裁剪域已按 SCANOUT_WH clamp，重配越界帧零入域）。
+pub fn reconfig(w: u16, h: u16) -> bool {
+    if w == 0 || h == 0 {
+        return false;
+    }
+    if fb_source() != Some(FbSource::StdVgaDispi) {
+        return false; // 非 dispi 车道拒收（VMSVGA/GOP 域退化）
+    }
+    set_mode(w, h);
+    FB_W.store(u32::from(w), Ordering::Release);
+    FB_H.store(u32::from(h), Ordering::Release);
+    FB_STRIDE.store(u32::from(w) * 4, Ordering::Release);
+    true
+}
+
 // ---- M69-VMSVGA：VMware SVGA II 适配域（实机显示修复批）----
 //
 // 病灶（承用户报障「桌面无法启动显示」）：[`probe`] 严格匹配 QEMU
