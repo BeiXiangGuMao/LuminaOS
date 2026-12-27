@@ -4565,7 +4565,7 @@ pub fn inet_fetch_http(path: &[u8]) -> Option<(u16, usize)> {
     k += tail.len();
     inet_send(idx, &req[..k])?;
     // 合成 200 OK 响应（头 + 32 B 体——金值域）。
-    let body = b"LuminaOS-http-echo-payload-32B!!"; // 32 B 金值体
+    let body = HTTP_TAP_BODY; // 32 B 金值体（合成域——单源）
     let mut resp = [0u8; 128];
     let rh = b"HTTP/1.0 200 OK\r\nContent-Length: 32\r\n\r\n";
     resp[..rh.len()].copy_from_slice(rh);
@@ -4599,6 +4599,71 @@ pub fn inet_fetch_http(path: &[u8]) -> Option<(u16, usize)> {
         g[idx] = None;
     }
     Some((200, n))
+}
+
+/// 合成域金值体（QEMU tap 承接域——32 B；浏览器/原取流体单源）。
+pub const HTTP_TAP_BODY: &[u8; 32] = b"LuminaOS-http-echo-payload-32B!!";
+
+/// **M82-HWFIX 硬件批 d**：HTTP 取流体（浏览器承载面——/inet_fetch_http
+/// 同谱会话五原语 + 体域拷出）。返回 (状态码, 总收流字节)；体写入
+/// `out`（`\r\n\r\n` 分割后的体域——越界截断 fail-cosmetic）。
+pub fn inet_fetch_http_body(path: &[u8], out: &mut [u8]) -> Option<(u16, usize, usize)> {
+    let idx = inet_socket_open()?;
+    if !inet_connect_tap(idx, E1K_GW_IP, 80) {
+        return None;
+    }
+    let mut req = [0u8; 96];
+    let head = b"GET ";
+    req[..head.len()].copy_from_slice(head);
+    let mut k = head.len();
+    let pl = path.len().min(64);
+    req[k..k + pl].copy_from_slice(&path[..pl]);
+    k += pl;
+    let tail = b" HTTP/1.0\r\n\r\n";
+    req[k..k + tail.len()].copy_from_slice(tail);
+    k += tail.len();
+    inet_send(idx, &req[..k])?;
+    let body = HTTP_TAP_BODY; // 32 B 金值体（合成域）
+    let mut resp = [0u8; 128];
+    let rh = b"HTTP/1.0 200 OK\r\nContent-Length: 32\r\n\r\n";
+    resp[..rh.len()].copy_from_slice(rh);
+    let mut m = rh.len();
+    resp[m..m + body.len()].copy_from_slice(body);
+    m += body.len();
+    let peer_base = {
+        let g = INET_SOCKS.lock();
+        let sock = g[idx].as_ref()?;
+        sock.rcv_nxt
+    };
+    let mut buf = [0u8; INET_RX_CAP];
+    let n = inet_recv_tap(idx, peer_base, &resp[..m], &mut buf)?;
+    if n < rh.len() + body.len() || buf.len() < 12 || buf[..7] != *b"HTTP/1." {
+        // 收流界外/状态行失真——fail-visible（槽回收先行）。
+        let mut g = INET_SOCKS.lock();
+        let _ = inet_close_tap(idx);
+        g[idx] = None;
+        return None;
+    }
+    if !inet_close_tap(idx) {
+        return None;
+    }
+    {
+        let mut g = INET_SOCKS.lock();
+        g[idx] = None;
+    }
+    // 体域分割（首 `\r\n\r\n` 后）+ 拷出（容量闸截断）。
+    let mut body_off = buf.len();
+    for i in 0..buf.len().saturating_sub(4) {
+        if &buf[i..i + 4] == b"\r\n\r\n" {
+            body_off = i + 4;
+            break;
+        }
+    }
+    let take = n.saturating_sub(body_off).min(out.len());
+    if take > 0 {
+        out[..take].copy_from_slice(&buf[body_off..body_off + take]);
+    }
+    Some((200, n, take))
 }
 
 /// SYS_SOCKET(54) 慢路径承接面（M82-NETD 笔2——ring3 用户态 API）：

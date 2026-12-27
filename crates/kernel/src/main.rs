@@ -113,7 +113,7 @@ const HEAP_SIZE: usize = 12 * 1024 * 1024;
 ///   八命令 + 回滚环覆写〕+ 笔154 FACEPERF t227 行段规划与等价性
 ///   〔段边界/位图 + 逐像素参考谱全区间对账 + 退化域〕，SELFTEST
 ///   225→227/227）。
-const SELFTEST_TOTAL: usize = 251;
+const SELFTEST_TOTAL: usize = 252;
 
 /// M60-SLIRPEXT 外部真会话承接引导旗标（multiboot1 cmdline 含
 /// "netecho" 置位——批跑收口域分流闸）。
@@ -18906,7 +18906,7 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
         if fb_online {
             let mut st = DeskWinState::new();
             st.open[4] = true;
-            st.z = [4, 0, 1, 2, 3, 5]; // 编辑器顶置（聚焦域）
+            st.z = [4, 0, 1, 2, 3, 5, 6]; // 编辑器顶置（聚焦域）
             {
                 let mut ed = DESKED.lock();
                 let _ = ed.deserialize(b"fn a() { let s = \"hi\"; /* b\nc */ let n = 42; // d");
@@ -19443,6 +19443,125 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
     //      通用解码（boot 字节同谱 + 16 位补码）。
     let t251 = t251_run(&mut log);
     report(&mut log, t251, "xhci-hid-generic");
+
+    /// t253 浏览器（M82-HWFIX 硬件批 d）：URL/RENDER/FETCH/NEG 四段
+    /// 判据——承用户令「浏览器」（v0 文本浏览器——第七窗）。
+    fn t253_run(log: &mut DualLog) -> bool {
+        let mut ok = true;
+        // ---- URL 段：行编辑域（键入/退格/容量界 + Esc 清域）----
+        let mut br = DeskBrowserState::new();
+        for &c in b"/index.html" {
+            browser_url_key(&mut br, c);
+        }
+        let url_ok = br.ulen == 11 && br.url[..11] == *b"/index.html";
+        let _ = browser_url_key(&mut br, 0x08);
+        let bs_ok = br.ulen == 10 && br.url[..10] == *b"/index.htm";
+        for _ in 0..100 {
+            browser_url_key(&mut br, b'x');
+        }
+        let cap_ok = br.ulen == 64; // 容量界
+        ok &= url_ok && bs_ok && cap_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T253-URL type={} bs={} cap={}（URL 行编辑：键入/退格/64 B 容量界）",
+            url_ok as u8, bs_ok as u8, cap_ok as u8
+        );
+        // ---- RENDER 段：HTML 剥离金值（标签跳过/空白折叠/分行/行容
+        //      截断 fail-cosmetic）----
+        let mut page: [[u8; 96]; 12] = [[0; 96]; 12];
+        let mut plens = [0usize; 12];
+        let n1 = browser_html_strip(
+            b"<html><body><p>Hello web</p></body></html>",
+            &mut page,
+            &mut plens,
+        );
+        let r1 = n1 == 1 && page[0][..8] == *b"Hello we";
+        let mut page2: [[u8; 96]; 12] = [[0; 96]; 12];
+        let mut plens2 = [0usize; 12];
+        let n2 = browser_html_strip(
+            b"<h1>A</h1>\n<p>B  C</p>\n\n<div>D</div>",
+            &mut page2,
+            &mut plens2,
+        );
+        let r2 = n2 == 4
+            && page2[0][..1] == *b"A"
+            && page2[1][..3] == *b"B C"
+            && plens2[2] == 0 // 空行保形
+            && page2[3][..1] == *b"D";
+        // 行容截断（120 字连续文本 → 96 B 界 + 单行——fail-cosmetic）。
+        let mut page3: [[u8; 96]; 12] = [[0; 96]; 12];
+        let mut plens3 = [0usize; 12];
+        let mut long_line = [b'z'; 120];
+        long_line[0] = b'a';
+        let n3 = browser_html_strip(&long_line, &mut page3, &mut plens3);
+        let r3 = n3 == 1 && plens3[0] == 96;
+        let render_ok = r1 && r2 && r3;
+        ok &= render_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T253-RENDER strip={} lines={} ws={} cap={}（HTML 剥离：标签跳过 + 空白折叠 + 分行 + 96 B 行容截断）",
+            r1 as u8, r2 as u8, plens2[1] == 3, r3 as u8
+        );
+        // ---- FETCH 段：取流真车道（INET 会话五原语——QEMU 合成域
+        //      200 OK + 32 B 金值体；页面装载 + 计数锚）----
+        {
+            let mut br = DESKBROWSE.lock();
+            br.url = [0; 64];
+            br.url[..10].copy_from_slice(b"/t253.html"); // 10 B（t253 四字符——长度雷收口）
+            br.ulen = 10;
+        }
+        let fetched = browser_fetch();
+        let (code, bytes, body_ok, rows) = {
+            let br = DESKBROWSE.lock();
+            let t = br.plens[0].min(96).min(DESKBROWSE_BODY.len());
+            let b = br.nrows >= 1 && br.page[0][..t] == DESKBROWSE_BODY[..t];
+            (br.code, br.bytes, b, br.nrows)
+        };
+        let fetch_ok = fetched && code == 200 && bytes >= 67 && body_ok && rows >= 1;
+        ok &= fetch_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T253-FETCH fetched={} code={} bytes={} rows={} body={}（取流真车道：INET 五原语 + 页装载——QEMU 合成域 200 OK 金值体）",
+            fetched as u8, code, bytes, rows, body_ok as u8
+        );
+        // ---- NEG 段：界域负例（空 URL 拒收 + 空源零行 + 槽零泄漏）----
+        let n0 = {
+            let mut page4: [[u8; 96]; 12] = [[0; 96]; 12];
+            let mut plens4 = [0usize; 12];
+            browser_html_strip(b"", &mut page4, &mut plens4)
+        };
+        let empty_fetch = {
+            let mut page5: [[u8; 96]; 12] = [[0; 96]; 12];
+            let mut plens5 = [0usize; 12];
+            let _ = browser_html_strip(b"<only-tag/>", &mut page5, &mut plens5); // 纯标签零文本
+                                                                                 // 空 URL 拒收（全局域清空——零网络触碰即拒）。
+            DESKBROWSE.lock().ulen = 0;
+            !browser_fetch()
+        };
+        let mut rows2 = [crate::e1k::InetRow {
+            peer_ip: [0; 4],
+            peer_port: 0,
+            src_port: 0,
+            state: pulse::tcp::ConnState::Closed,
+        }; 4];
+        let conns = crate::e1k::inet_conns_snapshot(&mut rows2);
+        let neg_ok = n0 == 0 && empty_fetch && conns == 0;
+        ok &= neg_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T253-NEG empty_src={} empty_url={} conns={}（界域负例：空源零行 + 空 URL 拒收 + 会话槽零泄漏）",
+            n0 == 0, empty_fetch, conns
+        );
+        if ok {
+            let _ = writeln!(log, "LUMINA-T253-OK");
+        }
+        ok
+    }
+
+    // t253) M82-HWFIX 硬件批 d（承用户令「浏览器」）：第七窗 Browser
+    //      （URL 行编辑 + INET 取流体 + HTML 剥离渲染 + 滚动）。
+    let t253 = t253_run(&mut log);
+    report(&mut log, t253, "browser-app");
 
     // t95) ash 启动链标本流程活体（M40-ASH2 备置 → **M41-笔① 转正**）
     //      ——栈 grow 缺陷族 × syscall entry 致命域修复落域（vmm.rs
@@ -21084,7 +21203,7 @@ const DESKWIN_SHADOW: i32 = 10;
 /// 窗口数（Terminal / Files / System / Network / Editor——M76-FILEMAN
 /// 第五 app：Editor〔入口 = 控制台 `edit` / `open editor` / Files 窗点击
 /// 文件；Dock 五槽名册保持——编辑器无 Dock 槽，几何零扰动谱〕）。
-const DESKWIN_N: usize = 6;
+const DESKWIN_N: usize = 7;
 /// 拖拽重绘节流窗（ms——实机 VRAM 写入预算：~640×410 区域全重绘
 /// ~8ms，25Hz 拖拽重绘 ≈ 20% 单核预算为上限域）。
 const DESKWIN_DRAG_MS: u64 = 40;
@@ -21099,6 +21218,7 @@ const DESKWIN_TITLES: [&str; DESKWIN_N] = [
     "Network - live",
     "Editor - text",
     "Tasks - procs",
+    "Browser - web",
 ];
 
 /// Dock 槽位数（M74 五槽谱保持：terminal/folder/record/network/close
@@ -21136,9 +21256,9 @@ impl DeskWinState {
     const fn new() -> Self {
         DeskWinState {
             open: [false; DESKWIN_N],
-            x: [200, 312, 424, 536, 648, 760],
-            y: [96, 160, 224, 288, 352, 416],
-            z: [0, 1, 2, 3, 4, 5],
+            x: [200, 312, 424, 536, 648, 760, 872],
+            y: [96, 160, 224, 288, 352, 416, 480],
+            z: [0, 1, 2, 3, 4, 5, 6],
             drag: -1,
             grab_dx: 0,
             grab_dy: 0,
@@ -23619,13 +23739,14 @@ const DESKCON_CMDS: [(&[u8], &[u8]); 32] = [
 ];
 
 /// `open` 命令 app 名册（M76-DEPTH 补全候选面 + 派发映射面）。
-const DESKCON_APPS: [(&[u8], usize); 6] = [
+const DESKCON_APPS: [(&[u8], usize); 7] = [
     (b"terminal", 0),
     (b"files", 1),
     (b"system", 2),
     (b"network", 3),
     (b"editor", 4),
     (b"tasks", 5),
+    (b"browser", 6),
 ];
 
 /// 控制台会话态（单写者 = kmain 桌面常驻环子拍；t226 纯核域本地构
@@ -28505,6 +28626,252 @@ fn deskwin_content_editor(st: &DeskWinState) {
     crate::fb::fb_damage_mark_kernel(cx, cy, cw as u32, ch as u32);
 }
 
+// ---- M82-HWFIX 硬件批 d：浏览器（第七窗 Browser——web） ----
+//
+// 设计谱（v0 文本浏览器——实机/QEMU 双域如实承载）：
+//   - URL 行（底部行编辑域——可打印 ASCII 入缓冲 + Enter 取流）；
+//   - 取流 = e1k::inet_fetch_http_body（INET 会话五原语——QEMU 合成
+//     域 200 OK + 32 B 金值体 / 实机域网关 HTTP 真流）；
+//   - 渲染 = HTML 剥离（标签段跳过 + 实体域 v0 不承载 + 空白折叠）
+//     → 定容 12 行 × 96 B 文本页 + 鼠轮/方向键滚动；
+//   - 状态行：code/bytes/行数三域。
+
+/// 浏览器会话态。
+struct DeskBrowserState {
+    /// URL 缓冲（行编辑域）。
+    url: [u8; 64],
+    ulen: usize,
+    /// 页文本（12 行 × 96 B——定容渲染承载）。
+    page: [[u8; 96]; 12],
+    plens: [usize; 12],
+    /// 页有效行数。
+    nrows: usize,
+    /// 行视窗偏移（滚动域）。
+    voff: usize,
+    /// 状态码（0 = 未取流）。
+    code: u16,
+    /// 收流字节数。
+    bytes: usize,
+}
+
+impl DeskBrowserState {
+    const fn new() -> Self {
+        DeskBrowserState {
+            url: [0; 64],
+            ulen: 0,
+            page: [[0; 96]; 12],
+            plens: [0; 12],
+            nrows: 0,
+            voff: 0,
+            code: 0,
+            bytes: 0,
+        }
+    }
+}
+
+/// 浏览器会话单例。
+static DESKBROWSE: ostd::sync::SpinLock<DeskBrowserState> =
+    ostd::sync::SpinLock::new(DeskBrowserState::new());
+/// 取流成功计数（串口/e2e 判读锚）。
+static BROWSER_FETCHES: AtomicU64 = AtomicU64::new(0);
+/// 合成域金值体（QEMU tap 域——e1k 同源 32 B）。
+const DESKBROWSE_BODY: &[u8; 32] = crate::e1k::HTTP_TAP_BODY;
+
+/// HTML 剥离（纯函数）：标签段（`<`..`>`——未闭合至行尾容错）跳过 +
+/// CR 剥除 + 连续空白折叠 + LF 分行；输出定容行表（12 行 × 96 B——
+/// 超行硬截断 fail-cosmetic）。返回有效行数。
+fn browser_html_strip(src: &[u8], page: &mut [[u8; 96]; 12], plens: &mut [usize; 12]) -> usize {
+    let mut row = 0usize;
+    let mut col = 0usize;
+    let mut in_tag = false;
+    let mut ws_pending = false;
+    for &b in src {
+        if b == b'<' {
+            in_tag = true;
+            continue;
+        }
+        if b == b'>' {
+            in_tag = false;
+            continue;
+        }
+        if in_tag {
+            continue; // 标签段跳过
+        }
+        if b == b'\r' {
+            continue; // CR 剥除
+        }
+        if b == b'\n' {
+            // 分行（空行保形——ws_pending 压制行首空白）。
+            if row < page.len() {
+                plens[row] = col;
+                row += 1;
+                col = 0;
+                ws_pending = false;
+            }
+            if row >= page.len() {
+                break;
+            }
+            continue;
+        }
+        if b == b' ' || b == b'\t' {
+            ws_pending = col > 0; // 行首空白抑制；行中折叠
+            continue;
+        }
+        if ws_pending && col > 0 && col < page[row].len() {
+            page[row][col] = b' ';
+            col += 1;
+        }
+        ws_pending = false;
+        if row < page.len() && col < page[row].len() {
+            page[row][col] = b;
+            col += 1;
+        }
+    }
+    if row < page.len() && col > 0 {
+        plens[row] = col;
+        row += 1;
+    }
+    row
+}
+
+/// 浏览器取流拍（URL → INET 取流 → HTML 剥离 → 页装载）。
+fn browser_fetch() -> bool {
+    let (path, plen) = {
+        let br = DESKBROWSE.lock();
+        (br.url, br.ulen)
+    };
+    if plen == 0 {
+        return false;
+    }
+    let mut body = [0u8; 4096];
+    let fetched = crate::e1k::inet_fetch_http_body(&path[..plen], &mut body);
+    let mut br = DESKBROWSE.lock();
+    match fetched {
+        Some((code, n, blen)) => {
+            br.code = code;
+            br.bytes = n;
+            let (mut page, mut plens) = (br.page, br.plens);
+            let nrows = browser_html_strip(&body[..blen], &mut page, &mut plens);
+            br.page = page;
+            br.plens = plens;
+            br.nrows = nrows;
+            br.voff = 0;
+            true
+        }
+        None => {
+            br.code = 0;
+            br.bytes = 0;
+            br.nrows = 0;
+            br.voff = 0;
+            false
+        }
+    }
+}
+
+/// 浏览器 URL 行编辑键步进（返回是否变更）：可打印 ASCII 追加（64 B
+/// 界）/ 退格 / 其余零动作（Enter/Esc 由泵面分流）。
+fn browser_url_key(br: &mut DeskBrowserState, k: u8) -> bool {
+    match k {
+        0x20..=0x7E => {
+            if br.ulen >= 64 {
+                return false;
+            }
+            br.url[br.ulen] = k;
+            br.ulen += 1;
+            true
+        }
+        0x08 => {
+            if br.ulen == 0 {
+                return false;
+            }
+            br.ulen -= 1;
+            true
+        }
+        _ => false,
+    }
+}
+
+/// 浏览器页滚动（视窗钳制 [0, nrows-1]）。
+fn browser_scroll(delta: i32) -> bool {
+    let mut br = DESKBROWSE.lock();
+    let nv = (br.voff as i64 - delta as i64).clamp(0, br.nrows.saturating_sub(1) as i64) as usize;
+    if nv == br.voff {
+        return false;
+    }
+    br.voff = nv;
+    true
+}
+
+/// 浏览器内容面（第七窗 idx 6——URL 头行 + 页文本 + 状态行）。
+fn deskwin_content_browser(st: &DeskWinState) {
+    let (x, y) = (st.x[6], st.y[6]);
+    let cx = x + 16;
+    let cy = y + DESKWIN_TITLE_H + 12;
+    let cw = DESKWIN_W - 32;
+    let ch = DESKWIN_H - DESKWIN_TITLE_H - 28;
+    // 屏底（暗玻璃）。
+    let _ = crate::fb::stage_fill_round_blend(cx, cy, cw, ch, 8, 0x0004_0612, 130);
+    let br = DESKBROWSE.lock();
+    // 页文本（12 行网格 18px）。
+    for gi in 0..12 {
+        let li = br.voff + gi;
+        if li >= br.nrows {
+            break;
+        }
+        let seg = br.plens[li].min(92);
+        crate::fb::stage_text_fg(
+            cx + 12,
+            cy + 8 + (gi as i32) * 18,
+            &br.page[li][..seg],
+            FLUID_TEXT,
+        );
+    }
+    // 状态行（code/bytes/rows——未取流域 "-"）。
+    let mut sb = [0u8; 64];
+    let mut n = 0usize;
+    sb[..6].copy_from_slice(b"code: ");
+    n += 6;
+    if br.code == 0 {
+        sb[n] = b'-';
+        n += 1;
+    } else {
+        n += put_dec(&mut sb[n..], u64::from(br.code));
+    }
+    sb[n] = b' ';
+    n += 1;
+    sb[n..n + 6].copy_from_slice(b" bytes ");
+    n += 6;
+    n += put_dec(&mut sb[n..], br.bytes as u64);
+    sb[n] = b' ';
+    n += 1;
+    n += put_dec(&mut sb[n..], br.nrows as u64);
+    sb[n..n + 2].copy_from_slice(b"r ");
+    n += 2;
+    crate::fb::stage_text_fg(cx + 12, cy + ch - 38, &sb[..n], FLUID_TEXT_DIM);
+    drop(br);
+    // URL 行（底注行编辑域 + 光标块——聚焦域闪烁）。
+    let (ub, un) = {
+        let br = DESKBROWSE.lock();
+        (br.url, br.ulen)
+    };
+    let mut lb = [0u8; 72];
+    lb[..5].copy_from_slice(b"url: ");
+    let t = un.min(60);
+    lb[5..5 + t].copy_from_slice(&ub[..t]);
+    let focused = st.z[0] == 6;
+    crate::fb::stage_text_fg(cx + 12, cy + ch - 18, &lb[..5 + t], FLUID_TEXT_DIM);
+    if focused {
+        let _ = deskgfx_fill(
+            cx + 12 + (5 + t) as i32 * 8,
+            cy + ch - 18,
+            8,
+            10,
+            FLUID_TEXT,
+        );
+    }
+    crate::fb::fb_damage_mark_kernel(cx, cy, cw as u32, ch as u32);
+}
+
 /// 单窗绘制（窗口铬）：底面恢复（下层窗域数学清除——玻璃透出纯桌面
 /// 背景而非底窗文字碎片〔M73 VLM 终检二雷收口〕）+ 投影 + 玻璃体 +
 /// 高光描边 + 标题栏（活性点 + 标题 + close 钮）+ 内容面分发。仅绘制
@@ -28601,7 +28968,8 @@ fn deskwin_paint_one(idx: usize, st: &DeskWinState) {
         2 => deskwin_content_system(st),
         3 => deskwin_content_network(st),
         4 => deskwin_content_editor(st),
-        _ => deskwin_content_tasks(st),
+        5 => deskwin_content_tasks(st),
+        _ => deskwin_content_browser(st),
     }
     crate::fb::fb_damage_mark_kernel(x, y, w as u32, (h + DESKWIN_SHADOW) as u32);
 }
@@ -29408,6 +29776,10 @@ fn desktop_input_poll() {
                 Some(1) => {
                     deskfile_scroll(wheel);
                 }
+                Some(6) => {
+                    // M82-HWFIX 硬件批 d：浏览器页滚动（视窗钳制谱）。
+                    browser_scroll(wheel);
+                }
                 Some(4) => {
                     let scrolled = {
                         let mut ed = DESKED.lock();
@@ -29488,12 +29860,13 @@ fn deskcon_key_pump() {
     let mut ren_changed = false;
     while let Some(k) = crate::kbd::pop() {
         // 焦点域（逐键评估）。
-        let (con_focused, ed_focused, files_top) = {
+        let (con_focused, ed_focused, files_top, brw_focused) = {
             let st = DESKWIN.lock();
             (
                 st.open[0] && st.z[0] == 0,
                 st.open[4] && st.z[0] == 4,
                 st.open[1] && st.z[0] == 1,
+                st.open[6] && st.z[0] == 6,
             )
         };
         // **M81-FILEMAN v5**：拖放覆盖确认域（ask 活跃 ∧ Files 顶置——
@@ -29919,6 +30292,30 @@ fn deskcon_key_pump() {
                     deskfile_tab_key();
                 }
                 _ => {}
+            }
+        } else if brw_focused {
+            // **M82-HWFIX 硬件批 d**：浏览器键域（URL 行编辑 + Enter 取流
+            // + Esc 清 URL + ↑↓ 滚动——find 域互斥分立谱）。
+            match k {
+                b'\n' => {
+                    if browser_fetch() {
+                        BROWSER_FETCHES.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                0x1B => {
+                    let mut br = DESKBROWSE.lock();
+                    br.ulen = 0;
+                }
+                0x81 => {
+                    browser_scroll(1);
+                }
+                0x82 => {
+                    browser_scroll(-1);
+                }
+                _ => {
+                    let mut br = DESKBROWSE.lock();
+                    browser_url_key(&mut br, k);
+                }
             }
         } else if con_focused {
             let mut con = DESKCON.lock();
