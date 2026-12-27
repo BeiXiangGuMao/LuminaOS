@@ -113,7 +113,7 @@ const HEAP_SIZE: usize = 12 * 1024 * 1024;
 ///   八命令 + 回滚环覆写〕+ 笔154 FACEPERF t227 行段规划与等价性
 ///   〔段边界/位图 + 逐像素参考谱全区间对账 + 退化域〕，SELFTEST
 ///   225→227/227）。
-const SELFTEST_TOTAL: usize = 247;
+const SELFTEST_TOTAL: usize = 248;
 
 /// M60-SLIRPEXT 外部真会话承接引导旗标（multiboot1 cmdline 含
 /// "netecho" 置位——批跑收口域分流闸）。
@@ -18743,6 +18743,163 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
     let t247 = t247_run(&mut log);
     report(&mut log, t247, "settings-tasks");
 
+    /// t248 编辑器 v6 语法高亮底纹（M82-DESKHL 笔4）：TOK/BAND/LANE/
+    /// NEG 四段判据——承用户令「编辑器 v6 语法高亮底纹」。
+    fn t248_run(log: &mut DualLog) -> bool {
+        let mut ok = true;
+        // ---- TOK 段：词法金值（四词类 + 块注释跨行进位 + 关键词边界）----
+        //      谱面：fn KEY / main 默认 / let KEY / 0xFF NUM / // 行注释。
+        let mut c1 = [0u8; DESKED_COLS];
+        let mut blk = false;
+        desked_hl_classes(b"fn main() { let x = 0xFF; // c", &mut blk, &mut c1);
+        let tok_ok = c1[0] == DESKED_HL_KEY
+            && c1[3] == DESKED_HL_NONE
+            && c1[12] == DESKED_HL_KEY
+            && c1[20] == DESKED_HL_NUM
+            && c1[26] == DESKED_HL_CMT
+            && !blk
+            // 块注释跨行进位：开块行全注 + 进位；续行至 */ 后 KEY 恢复。
+            && {
+                let mut c2 = [0u8; DESKED_COLS];
+                desked_hl_classes(b"/* a b", &mut blk, &mut c2);
+                c2[0] == DESKED_HL_CMT && c2[5] == DESKED_HL_CMT && blk
+            }
+            && {
+                let mut c3 = [0u8; DESKED_COLS];
+                desked_hl_classes(b"c */ let", &mut blk, &mut c3);
+                c3[0] == DESKED_HL_CMT && c3[3] == DESKED_HL_CMT
+                    && c3[5] == DESKED_HL_KEY && !blk
+            }
+            // 字符串域 + 未闭合行尾态（不跨行进位）。
+            && {
+                let mut c4 = [0u8; DESKED_COLS];
+                desked_hl_classes(b"\"hi\" x \"tail", &mut blk, &mut c4);
+                c4[0] == DESKED_HL_STR && c4[2] == DESKED_HL_STR
+                    && c4[3] == DESKED_HL_STR && c4[4] == DESKED_HL_NONE
+                    && c4[8] == DESKED_HL_STR
+            }
+            // 关键词边界（词全匹配——fnn/le 非词）。
+            && desked_hl_is_keyword(b"fn")
+            && desked_hl_is_keyword(b"while")
+            && !desked_hl_is_keyword(b"fnn")
+            && !desked_hl_is_keyword(b"le");
+        ok &= tok_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T248-TOK gold={} carry={}（四词类词法金值：关键字/字符串/数字/注释 + 块注释跨行进位 + 关键词词边界全匹配）",
+            tok_ok as u8, !blk as u8
+        );
+        // ---- BAND 段：同类段聚合金值 + 容量闸（渲染几何单一事实源）----
+        let cls9: [u8; 9] = [
+            DESKED_HL_NONE,
+            DESKED_HL_KEY,
+            DESKED_HL_KEY,
+            DESKED_HL_NONE,
+            DESKED_HL_STR,
+            DESKED_HL_STR,
+            DESKED_HL_STR,
+            DESKED_HL_NONE,
+            DESKED_HL_NUM,
+        ];
+        let mut runs = [(0u8, 0u8, 0u8); DESKED_HL_RUNS];
+        let n9 = desked_hl_runs(&cls9, &mut runs);
+        let band_ok = n9 == 6
+            && runs[0] == (0, 1, DESKED_HL_NONE)
+            && runs[1] == (1, 2, DESKED_HL_KEY)
+            && runs[2] == (3, 1, DESKED_HL_NONE)
+            && runs[3] == (4, 3, DESKED_HL_STR)
+            && runs[4] == (7, 1, DESKED_HL_NONE)
+            && runs[5] == (8, 1, DESKED_HL_NUM)
+            // 容量闸：40 目交替类 → 13 段封顶 + 末段降级 NONE 并段。
+            && {
+                let mut alt = [0u8; 40];
+                for (i, c) in alt.iter_mut().enumerate() {
+                    *c = if i % 2 == 0 { DESKED_HL_KEY } else { DESKED_HL_NONE };
+                }
+                let mut r2 = [(0u8, 0u8, 0u8); DESKED_HL_RUNS];
+                let nn = desked_hl_runs(&alt, &mut r2);
+                nn == DESKED_HL_RUNS && r2[12].0 == 12 && r2[12].1 == 28 && r2[12].2 == DESKED_HL_NONE
+            };
+        ok &= band_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T248-BAND runs={} gold={} cap={}（同类段聚合金值 + 13 段容量闸——底纹带与着色文本同源几何）",
+            n9, band_ok as u8, DESKED_HL_RUNS
+        );
+        // ---- LANE 段：渲染车道（fb 域内四词类全谱行 + 块注释跨行 + 开关
+        //      双态真绘制——零 panic + painted 对账；无 fb 域软跳过）----
+        let fb_online = crate::fb::fb_online();
+        let mut lane_ok = true;
+        if fb_online {
+            let mut st = DeskWinState::new();
+            st.open[4] = true;
+            st.z = [4, 0, 1, 2, 3, 5]; // 编辑器顶置（聚焦域）
+            {
+                let mut ed = DESKED.lock();
+                let _ = ed.deserialize(b"fn a() { let s = \"hi\"; /* b\nc */ let n = 42; // d");
+            }
+            deskwin_content_editor(&st); // 开态（底纹 + 着色）
+            DESKED_HL_ON.store(false, Ordering::Release);
+            deskwin_content_editor(&st); // 关态（旧谱纯文本）
+            DESKED_HL_ON.store(true, Ordering::Release); // 缺省域恢复
+            deskwin_content_editor(&st); // 开态复绘
+            let (painted, seq) = {
+                let ed = DESKED.lock();
+                (ed.painted, ed.seq)
+            };
+            lane_ok = painted == seq;
+            *DESKED.lock() = DeskEdState::new(); // 白板复位（后续域净场）
+        }
+        ok &= lane_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T248-LANE online={} painted={}（四词类全谱行 + 块注释跨行 + 开关双态真绘制——渲染车道零越界）",
+            fb_online as u8, lane_ok as u8
+        );
+        // ---- NEG 段：界域负例（满行 96 列 + 空行 + 块注释末尾开——容量
+        //      界零越界零 panic）----
+        let mut full = [b' '; DESKED_COLS];
+        full[94..96].copy_from_slice(b"fn"); // 末位关键词（空格分隔词边界）
+        let mut c6 = [0u8; DESKED_COLS];
+        let mut blk2 = false;
+        desked_hl_classes(&full, &mut blk2, &mut c6);
+        let mut r6 = [(0u8, 0u8, 0u8); DESKED_HL_RUNS];
+        let n6 = desked_hl_runs(&c6, &mut r6);
+        let mut c7 = [0u8; DESKED_COLS];
+        let mut blk3 = false;
+        desked_hl_classes(b"", &mut blk3, &mut c7);
+        let mut r7 = [(0u8, 0u8, 0u8); DESKED_HL_RUNS];
+        let n7 = desked_hl_runs(&c7[..0], &mut r7);
+        let mut blk4 = false;
+        let mut c8 = [0u8; DESKED_COLS];
+        desked_hl_classes(b"x /*", &mut blk4, &mut c8);
+        let neg_ok = c6[94] == DESKED_HL_KEY
+            && c6[95] == DESKED_HL_KEY
+            && n6 == 2
+            && r6[1] == (94, 2, DESKED_HL_KEY)
+            && n7 == 0
+            && c8[0] == DESKED_HL_NONE
+            && c8[2] == DESKED_HL_CMT
+            && blk4;
+        ok &= neg_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T248-NEG full={} empty={} open={}（满行 96 列 + 空行 + 行尾开块——容量界零越界零 panic）",
+            c6[94] == DESKED_HL_KEY && n6 == 2, n7 == 0, blk4
+        );
+        if ok {
+            let _ = writeln!(log, "LUMINA-T248-OK");
+        }
+        ok
+    }
+
+    // t248) M82-DESKHL 笔4 编辑器 v6 语法高亮底纹（承用户令「编辑器
+    //      v6 语法高亮底纹」）：纯词法器（四词类 + 块注释跨行进位 +
+    //      关键词词边界）+ 底纹带渲染（段聚合 + 词类色双消费 + 开关
+    //      Ctrl+L）+ 渲染车道四词类全谱零越界。
+    let t248 = t248_run(&mut log);
+    report(&mut log, t248, "editor-hl");
+
     // t95) ash 启动链标本流程活体（M40-ASH2 备置 → **M41-笔① 转正**）
     //      ——栈 grow 缺陷族 × syscall entry 致命域修复落域（vmm.rs
     //      pf_hook 入口扩判「U 位 或 CR2 落增长栈窗口域」——CPL0 用户
@@ -23171,6 +23328,216 @@ fn desked_vis_rows() -> usize {
     ((grid_h - 8) / 18).max(1) as usize
 }
 
+// ---- M82-DESKHL 笔4：编辑器 v6 语法高亮底纹 ----
+//
+// 设计谱（纯函数词法面 + 渲染消费面分立）：
+//   - 词法器 [`desked_hl_classes`]：单行逐字符扫描（out 定长 96 槽
+//     class 码）——块注释跨行进位（in_block 进出）+ `//` 行注释 +
+//     `"` 字符串 + 数字（0x 十六进制谱 + 十进制 + `_` 分隔）+ 关键词
+//     （Rust 谱 26 词——词边界全匹配半开区间）。
+//   - 段聚合 [`desked_hl_runs`]：同类相邻段合并（渲染几何单一事实
+//     源——底纹带 + 着色文本同源消费；容量 13 段，越界段并入末段
+//     容量闸——fail-cosmetic 不 fail-fatal）。
+//   - 渲染消费：底纹带（stage_fill_round_blend 低浓度谱）先绘 +
+//     文字按段着色后绘；选区带（主文字下方）+ 匹配高亮（上方）+
+//     光标块谱不变。
+//   - 开关 [`DESKED_HL_ON`]：缺省开；Ctrl+L（0x0C）翻转 + 重绘。
+
+/// 语法高亮开关（缺省开——Ctrl+L 翻转；渲染单读点）。
+static DESKED_HL_ON: AtomicBool = AtomicBool::new(true);
+
+/// 词类码：默认文本。
+pub const DESKED_HL_NONE: u8 = 0;
+/// 词类码：关键字。
+pub const DESKED_HL_KEY: u8 = 1;
+/// 词类码：字符串。
+pub const DESKED_HL_STR: u8 = 2;
+/// 词类码：数字。
+pub const DESKED_HL_NUM: u8 = 3;
+/// 词类码：注释。
+pub const DESKED_HL_CMT: u8 = 4;
+/// 同类段聚合容量（渲染几何段表界——正常代码行 ≤ 10 段；越界并入
+/// 末段容量闸）。
+const DESKED_HL_RUNS: usize = 13;
+
+/// 关键词表（Rust 谱 26 词——词长 ≤ 8，全小写字节域）。
+const DESKED_HL_KEYWORDS: [&str; 26] = [
+    "fn", "let", "mut", "const", "static", "if", "else", "loop", "while", "for", "in", "match",
+    "return", "break", "continue", "struct", "enum", "impl", "trait", "pub", "use", "mod", "crate",
+    "as", "true", "false",
+];
+
+/// 关键词判定（词全匹配——词表线扫 26 目）。
+fn desked_hl_is_keyword(w: &[u8]) -> bool {
+    DESKED_HL_KEYWORDS.iter().any(|k| k.as_bytes() == w)
+}
+
+/// 单行词法扫描（纯函数）：`line` 字节流 → `out` 逐字符词类码（长度 =
+/// line.len()，调用方保证 out 容量 ≥ line.len()）。块注释跨行进位
+/// `in_block`（进 = 行首块注释态 / 出 = 行尾态）。
+///
+/// 词法序（先占先赢）：行首块注释续 → `/*` 开块 → `//` 行注释 →
+/// `"` 字符串（闭合引号止——无转义面，v0 如实记档）→ 数字首
+/// （`0x` 十六进制谱 / 十进制 + `_` 分隔）→ 词（alpha/_ 起 →
+/// [A-Za-z0-9_]+ 全匹配关键词表）。
+fn desked_hl_classes(line: &[u8], in_block: &mut bool, out: &mut [u8]) {
+    let n = line.len().min(out.len());
+    let mut i = 0usize;
+    // 块注释续行：至 `*/` 或行尾（未闭合 = 行尾态进位）。
+    if *in_block {
+        while i < n {
+            out[i] = DESKED_HL_CMT;
+            if i + 1 < n && line[i] == b'*' && line[i + 1] == b'/' {
+                out[i + 1] = DESKED_HL_CMT;
+                i += 2;
+                *in_block = false;
+                break;
+            }
+            i += 1;
+        }
+        if i >= n {
+            return; // 全行注释态（未闭合进位维持）
+        }
+    }
+    while i < n {
+        let c = line[i];
+        if c == b'/' && i + 1 < n && line[i + 1] == b'/' {
+            // 行注释：余行全注。
+            for o in out.iter_mut().take(n).skip(i) {
+                *o = DESKED_HL_CMT;
+            }
+            return;
+        }
+        if c == b'/' && i + 1 < n && line[i + 1] == b'*' {
+            // 块注释开：至 `*/` 或行尾（进位）。
+            let mut j = i;
+            while j < n {
+                out[j] = DESKED_HL_CMT;
+                if j + 1 < n && line[j] == b'*' && line[j + 1] == b'/' {
+                    out[j + 1] = DESKED_HL_CMT;
+                    j += 2;
+                    *in_block = false;
+                    break;
+                }
+                j += 1;
+            }
+            if j >= n {
+                *in_block = true;
+                return;
+            }
+            i = j;
+            continue;
+        }
+        if c == b'"' {
+            // 字符串：闭合引号止（含首尾引号；无闭合 = 行尾态——
+            // 字符串不跨行进位，v0 如实记档）。
+            let mut j = i;
+            while j < n {
+                out[j] = DESKED_HL_STR;
+                if line[j] == b'"' && j > i {
+                    j += 1;
+                    break;
+                }
+                j += 1;
+            }
+            i = j;
+            continue;
+        }
+        if c.is_ascii_digit() {
+            // 数字：0x 十六进制谱 / 十进制 + `_` 分隔（词尾）。
+            let mut j = i;
+            let hex = i + 1 < n && line[i] == b'0' && (line[i + 1] == b'x' || line[i + 1] == b'X');
+            while j < n
+                && (line[j].is_ascii_alphanumeric()
+                    || line[j] == b'_'
+                    || (hex && line[j].is_ascii_hexdigit()))
+            {
+                out[j] = DESKED_HL_NUM;
+                j += 1;
+            }
+            i = j;
+            continue;
+        }
+        if c.is_ascii_alphabetic() || c == b'_' {
+            // 词：[A-Za-z0-9_]+ 全匹配关键词表。
+            let mut j = i;
+            while j < n && (line[j].is_ascii_alphanumeric() || line[j] == b'_') {
+                j += 1;
+            }
+            let cls = if desked_hl_is_keyword(&line[i..j]) {
+                DESKED_HL_KEY
+            } else {
+                DESKED_HL_NONE
+            };
+            for out_j in out.iter_mut().take(j).skip(i) {
+                *out_j = cls;
+            }
+            i = j;
+            continue;
+        }
+        out[i] = DESKED_HL_NONE;
+        i += 1;
+    }
+}
+
+/// 同类段聚合（纯函数）：classes → (c0, len, cls) 段表（渲染几何单
+/// 一事实源）；容量 13 段——越界段并入末段（末段类降级 NONE 容量
+/// 闸——fail-cosmetic 不 fail-fatal）。
+fn desked_hl_runs(classes: &[u8], out: &mut [(u8, u8, u8); DESKED_HL_RUNS]) -> usize {
+    let mut n = 0usize;
+    for (idx, &c) in classes.iter().enumerate() {
+        if idx > 255 {
+            break; // 列界（96 域内恒不触——防御闸）
+        }
+        if n > 0 && out[n - 1].2 == c && out[n - 1].0 + out[n - 1].1 == idx as u8 {
+            out[n - 1].1 += 1; // 同类邻接段延展
+        } else if n < DESKED_HL_RUNS {
+            out[n] = (idx as u8, 1, c);
+            n += 1;
+        } else {
+            // 容量闸：末段并段延展 + 类降级（渲染谱退默认——fail-cosmetic）。
+            out[n - 1].1 = idx as u8 - out[n - 1].0 + 1;
+            out[n - 1].2 = DESKED_HL_NONE;
+        }
+    }
+    n
+}
+
+/// 词类 → 前景色（高亮拍：词类色；默认拍：FLUID_TEXT）。谱系延续
+/// （暗底可读亮化域）：KEY 曜蓝紫 / STR 玉青 / NUM 暖琥珀 / CMT 降
+/// 饱和（次级文本同源）。
+fn desked_hl_fg(cls: u8) -> u32 {
+    match cls {
+        DESKED_HL_KEY => 0x00A8_B5FF,
+        DESKED_HL_STR => 0x007E_D9A0,
+        DESKED_HL_NUM => 0x00F2_C88A,
+        DESKED_HL_CMT => FLUID_TEXT_DIM,
+        _ => FLUID_TEXT,
+    }
+}
+
+/// 词类 → 底纹浓度（α 域 22..=44——暗玻璃谱系；默认拍零底纹）。
+fn desked_hl_band_alpha(cls: u8) -> u32 {
+    match cls {
+        DESKED_HL_KEY => 44,
+        DESKED_HL_STR => 38,
+        DESKED_HL_NUM => 36,
+        DESKED_HL_CMT => 24,
+        _ => 0,
+    }
+}
+
+/// 词类 → 底纹主体色（与前景同源提亮谱）。
+fn desked_hl_band_rgb(cls: u8) -> u32 {
+    match cls {
+        DESKED_HL_KEY => 0x0050_6AD8,
+        DESKED_HL_STR => 0x0038_7A54,
+        DESKED_HL_NUM => 0x007A_5420,
+        DESKED_HL_CMT => 0x003C_4458,
+        _ => FLUID_GLASS,
+    }
+}
+
 /// 编辑器查找态（M78-DESKED：Ctrl+F 进入——底注行编辑 + Enter 步进
 /// 环绕匹配 + 匹配高亮锚。**M79 升格双字段替换域**：Ctrl+R 进入
 /// replace 域〔repl=true〕——pat/rpl 双字段 + Tab 切换 + Enter 替换
@@ -26548,6 +26915,17 @@ fn deskwin_content_editor(st: &DeskWinState) {
     // 行网格（vtop 视口——自由滚动；行数收缩域 vtop 钳制随行）。
     ed.vtop = ed.vtop.min(ed.nrows.saturating_sub(1));
     let voff = ed.vtop;
+    let hl_on = DESKED_HL_ON.load(Ordering::Acquire);
+    // M82-DESKHL 笔4：块注释跨行进位预扫（行 0..voff——词法态携带；
+    // 24 行域 ≤ 2304 字节扫描，渲染拍预算内承载）。
+    let mut blk = false;
+    if hl_on {
+        let mut tmp = [0u8; DESKED_COLS];
+        for li in 0..voff {
+            let l = ed.lens[li].min(DESKED_COLS);
+            desked_hl_classes(&ed.lines[li][..l], &mut blk, &mut tmp);
+        }
+    }
     for gi in 0..vis_rows {
         let li = voff + gi;
         if li >= ed.nrows {
@@ -26563,6 +26941,11 @@ fn deskwin_content_editor(st: &DeskWinState) {
             &glab[..glen],
             FLUID_TEXT_DIM,
         );
+        // M82-DESKHL 笔4：本行词类面（块注释进位 blk 携带——行间连续）。
+        let mut cls = [0u8; DESKED_COLS];
+        if hl_on {
+            desked_hl_classes(&ed.lines[li][..seg], &mut blk, &mut cls);
+        }
         // M79 选区带（行覆盖段强调底——主文字下方；匹配谱高亮随后
         // 盖印在上层；行中段覆盖 = [cs, ce) 列区间，端行列界承载）。
         if let Some(((sr, sc0), (er, ec1))) = ed.sel_span() {
@@ -26599,7 +26982,36 @@ fn deskwin_content_editor(st: &DeskWinState) {
         }
         let mut lb = [0u8; 96];
         lb[..seg].copy_from_slice(&ed.lines[li][..seg]);
-        crate::fb::stage_text_fg(tx, grid_y + 4 + (gi as i32) * 18, &lb[..seg], FLUID_TEXT);
+        // **M82-DESKHL 笔4：语法高亮底纹**（块注释跨行进位——行 0 预
+        // 扫携带；四词类段：底纹带先绘 + 文字按段着色后绘；开关关闭 =
+        // 旧谱纯文本）。
+        if hl_on {
+            let mut runs = [(0u8, 0u8, 0u8); DESKED_HL_RUNS];
+            let nr = desked_hl_runs(&cls[..seg], &mut runs);
+            for &(c0, len, rcls) in runs.iter().take(nr) {
+                if rcls != DESKED_HL_NONE && len > 0 {
+                    let _ = crate::fb::stage_fill_round_blend(
+                        tx + c0 as i32 * 8,
+                        grid_y + 2 + (gi as i32) * 18,
+                        len as i32 * 8,
+                        14,
+                        2,
+                        desked_hl_band_rgb(rcls),
+                        desked_hl_band_alpha(rcls),
+                    );
+                }
+            }
+            for &(c0, len, rcls) in runs.iter().take(nr) {
+                crate::fb::stage_text_fg(
+                    tx + c0 as i32 * 8,
+                    grid_y + 4 + (gi as i32) * 18,
+                    &lb[c0 as usize..(c0 + len) as usize],
+                    desked_hl_fg(rcls),
+                );
+            }
+        } else {
+            crate::fb::stage_text_fg(tx, grid_y + 4 + (gi as i32) * 18, &lb[..seg], FLUID_TEXT);
+        }
     }
     // 光标块（聚焦域 2Hz 闪烁；光标出视口〔自由滚动〕不绘——光标行
     // 可见域判定）。
@@ -26732,7 +27144,7 @@ fn deskwin_content_editor(st: &DeskWinState) {
         crate::fb::stage_text_fg(
             cx + 12,
             cy + ch - 18,
-            b"ctrl+s save  f/r find/repl  a all  z/y undo/redo  g goto",
+            b"ctrl+s save  f/r find/repl  a all  z/y undo/redo  g goto  l hl",
             FLUID_TEXT_DIM,
         );
     }
@@ -27986,6 +28398,14 @@ fn deskcon_key_pump() {
                         ed.seq = ed.seq.wrapping_add(1);
                         ed_changed = true;
                     }
+                }
+                0x0C => {
+                    // **M82-DESKHL 笔4**：Ctrl+L 语法高亮开关（翻转 +
+                    // 重绘——编辑器 v6 底纹谱开关面）。
+                    DESKED_HL_ON.fetch_xor(true, Ordering::AcqRel);
+                    let mut ed = DESKED.lock();
+                    ed.seq = ed.seq.wrapping_add(1);
+                    ed_changed = true;
                 }
                 0x01 => {
                     // M79：Ctrl+A 全选（编辑域〔非 find/replace 域〕
