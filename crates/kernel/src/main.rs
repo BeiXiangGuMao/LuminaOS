@@ -113,7 +113,7 @@ const HEAP_SIZE: usize = 12 * 1024 * 1024;
 ///   八命令 + 回滚环覆写〕+ 笔154 FACEPERF t227 行段规划与等价性
 ///   〔段边界/位图 + 逐像素参考谱全区间对账 + 退化域〕，SELFTEST
 ///   225→227/227）。
-const SELFTEST_TOTAL: usize = 245;
+const SELFTEST_TOTAL: usize = 246;
 
 /// M60-SLIRPEXT 外部真会话承接引导旗标（multiboot1 cmdline 含
 /// "netecho" 置位——批跑收口域分流闸）。
@@ -18533,6 +18533,90 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
     let t245 = t245_run(&mut log);
     report(&mut log, t245, "gpu-virtio-lane");
 
+    /// t246 网络纵深批（M82-NETD 笔2）：SOCK/CMD/NEG 三段判据——
+    /// 承用户令「TCP/UDP 消费面命令化（netstat / HTTP 简版 wget /
+    /// DNS 解析）+ socket 用户态 API」。
+    fn t246_run(log: &mut DualLog) -> bool {
+        let mut ok = true;
+        // ---- SOCK 段：INET 会话表五原语生命周期（inet_fetch_http 编排 =
+        //      open → connect_tap → GET 真发 → 200 OK 收流 → FIN 收尾 +
+        //      槽回收——tap 合成对端确定性域 + netstat 快照前后对照）----
+        let mut rows = [crate::e1k::InetRow {
+            peer_ip: [0; 4],
+            peer_port: 0,
+            src_port: 0,
+            state: pulse::tcp::ConnState::Closed,
+        }; 4];
+        let before = crate::e1k::inet_conns_snapshot(&mut rows);
+        let fetch = crate::e1k::inet_fetch_http(b"/t246.html");
+        let after = crate::e1k::inet_conns_snapshot(&mut rows);
+        let (code, bytes) = fetch.unwrap_or((0, 0));
+        let sock_ok = code == 200 && bytes >= 67 && before == 0 && after == 0;
+        ok &= sock_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T246-SOCK code={} bytes={} conns={}→{}（INET 五原语生命周期：SOCKET/CONNECT/SEND/RECV/CLOSE——tap 合成对端确定性域 + FIN 四步收口 + 槽回收零泄漏）",
+            code, bytes, before, after
+        );
+        // ---- CMD 段：消费面三命令活体（DeskCon 命令谱驱动——EVIDS
+        //      计数判据〔host 双域兼容：slirp DNS 可达 ok=1 / 不可达
+        //      ok=0 均计 EVIDS——如实显形谱〕）----
+        let (e0, h0, w0) = (
+            NETSTAT_EVIDS.load(Ordering::Acquire),
+            HOST_EVIDS.load(Ordering::Acquire),
+            WGET_EVIDS.load(Ordering::Acquire),
+        );
+        {
+            let mut c = DeskConState::new();
+            fn submit(c: &mut DeskConState, line: &[u8]) {
+                for &ch in line {
+                    c.key(ch);
+                }
+                c.key(b'\n');
+            }
+            submit(&mut c, b"netstat");
+            submit(&mut c, b"host");
+            submit(&mut c, b"wget");
+        }
+        let (ne, he, we) = (
+            NETSTAT_EVIDS.load(Ordering::Acquire) - e0,
+            HOST_EVIDS.load(Ordering::Acquire) - h0,
+            WGET_EVIDS.load(Ordering::Acquire) - w0,
+        );
+        let cmd_ok = ne >= 1 && he >= 1 && we >= 1;
+        ok &= cmd_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T246-CMD netstat={} host={} wget={}（消费面命令化三臂：连接表快照 + DNS 解析双域如实 + HTTP 简版——DeskCon 命令谱活体）",
+            ne, he, we
+        );
+        // ---- NEG 段：sys_inet_socket 坏参退让（越界槽 / 域外 op /
+        //      零长 SEND——BadArgs 哨兵 u64::MAX-1 三目）----
+        let n1 = crate::e1k::sys_inet_socket(1, 99, 0x0A00_0202, 80); // 越界槽
+        let n2 = crate::e1k::sys_inet_socket(9, 0, 0, 0); // 域外 op
+        let n3 = crate::e1k::sys_inet_socket(2, 0, 0, 0); // 零长 SEND
+        let neg_ok = n1 == u64::MAX - 1 && n2 == u64::MAX - 1 && n3 == u64::MAX - 1;
+        ok &= neg_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T246-NEG badslot={} badop={} zerolen={}（BadArgs 哨兵三目：越界槽/域外 op/零长退让——fail-visible）",
+            n1 == u64::MAX - 1, n2 == u64::MAX - 1, n3 == u64::MAX - 1
+        );
+        if ok {
+            let _ = writeln!(log, "LUMINA-T246-OK");
+        }
+        ok
+    }
+
+    // t246) M82-NETD 笔2 网络纵深批（承用户令「TCP/UDP 消费面命令化
+    //      （netstat / HTTP 简版 wget / DNS 解析）+ socket 用户态 API」）：
+    //      INET 主动会话表五原语（SOCKET/CONNECT/SEND/RECV/CLOSE——
+    //      SYS_SOCKET(54) 多路复用）+ netstat/host/wget 三命令面 +
+    //      slirp 真 DNS 代理（10.0.2.3:53——结果如实显形双域谱）+
+    //      tap 合成对端确定性承接域（真域网关无 TCP 服务域如实记档）。
+    let t246 = t246_run(&mut log);
+    report(&mut log, t246, "net-depth");
+
     // t95) ash 启动链标本流程活体（M40-ASH2 备置 → **M41-笔① 转正**）
     //      ——栈 grow 缺陷族 × syscall entry 致命域修复落域（vmm.rs
     //      pf_hook 入口扩判「U 位 或 CR2 落增长栈窗口域」——CPL0 用户
@@ -20876,6 +20960,24 @@ fn deskcon_op_ifconfig(con: &mut DeskConState) {
     con.append(&vb[..n]);
 }
 
+/// TCP 会话态缩写（netstat 行消费——pulse::tcp::ConnState 十态四字母
+/// 面板谱）。
+fn conn_state_tag(s: pulse::tcp::ConnState) -> &'static [u8] {
+    use pulse::tcp::ConnState::*;
+    match s {
+        Closed => b"Clos",
+        Listen => b"List",
+        SynSent => b"SynS",
+        SynRcvd => b"SynR",
+        Established => b"Est",
+        FinWait => b"FinW",
+        TimeWait => b"TimW",
+        CloseWait => b"CloW",
+        LastAck => b"LasA",
+        ClosedDone => b"CloD",
+    }
+}
+
 /// `netstat`——连接表面（M82-NETD 笔2：echo 服务表 + INET 主动会话表
 /// 逐槽快照 + vnet ConnTable 计数——TCP/UDP 消费面命令化）。
 fn deskcon_op_netstat(con: &mut DeskConState) {
@@ -20902,18 +21004,58 @@ fn deskcon_op_netstat(con: &mut DeskConState) {
     );
     vb[n..n + 8].copy_from_slice(b"netstat ");
     n += 8;
-    n += put_dec(&mut vb[n..], u64::from(ec + ic));
+    n += put_dec(&mut vb[n..], (ec + ic) as u64);
     vb[n..n + 6].copy_from_slice(b" conns");
     n += 6;
-    // 逐行：首槽谱（echo 表回显服务面）。
+    // 逐行：首槽谱（echo 表回显服务面——ip:port 状态四字母）。
     if ec > 0 {
-        vb[n..n + 1].copy_from_slice(b" ");
+        let r = echo_rows[0];
+        vb[n..n + 6].copy_from_slice(b"echo  ");
+        n += 6;
+        for (i, oct) in r.peer_ip.iter().enumerate() {
+            if i > 0 {
+                vb[n] = b'.';
+                n += 1;
+            }
+            n += put_dec(&mut vb[n..], u64::from(*oct));
+        }
+        vb[n] = b':';
         n += 1;
-        n += put_dec(&mut vb[n..], echo_rows[0].peer_port as u64);
-        vb[n..n + 8].copy_from_slice(b" echoes");
-        n += 8;
+        n += put_dec(&mut vb[n..], u64::from(r.peer_port));
+        vb[n] = b' ';
+        n += 1;
+        let tag = conn_state_tag(r.state);
+        vb[n..n + tag.len()].copy_from_slice(tag);
+        n += tag.len();
     }
     con.append(&vb[..n]);
+    // inet 首槽行（主动会话四元组：peer:port ← src 态）。
+    if ic > 0 {
+        let r = inet_rows[0];
+        let mut ib = [0u8; DESKCON_LINE];
+        let mut j = 0usize;
+        ib[j..j + 5].copy_from_slice(b"inet ");
+        j += 5;
+        for (i, oct) in r.peer_ip.iter().enumerate() {
+            if i > 0 {
+                ib[j] = b'.';
+                j += 1;
+            }
+            j += put_dec(&mut ib[j..], u64::from(*oct));
+        }
+        ib[j] = b':';
+        j += 1;
+        j += put_dec(&mut ib[j..], u64::from(r.peer_port));
+        ib[j..j + 4].copy_from_slice(b" <- ");
+        j += 4;
+        j += put_dec(&mut ib[j..], u64::from(r.src_port));
+        ib[j] = b' ';
+        j += 1;
+        let tag = conn_state_tag(r.state);
+        ib[j..j + tag.len()].copy_from_slice(tag);
+        j += tag.len();
+        con.append(&ib[..j]);
+    }
     // 计数行（第二行——计账面）。
     let mut cb = [0u8; DESKCON_LINE];
     let mut m = 0usize;
@@ -20923,8 +21065,8 @@ fn deskcon_op_netstat(con: &mut DeskConState) {
     cb[m..m + 7].copy_from_slice(b" close ");
     m += 7;
     m += put_dec(&mut cb[m..], closes);
-    cb[m..m + 7].copy_from_slice(b" dnsq ");
-    m += 7;
+    cb[m..m + 6].copy_from_slice(b" dnsq ");
+    m += 6;
     m += put_dec(&mut cb[m..], dns_tx);
     cb[m..m + 6].copy_from_slice(b" dnsok");
     m += 6;
@@ -20963,8 +21105,8 @@ fn deskcon_op_host(con: &mut DeskConState) {
             n += 5;
             vb[n..n + name.len()].copy_from_slice(name);
             n += name.len();
-            vb[n..n + 11].copy_from_slice(b" no answer");
-            n += 11;
+            vb[n..n + 10].copy_from_slice(b" no answer");
+            n += 10;
             crate::console::serial_line_write(b"LUMINA-HOST name=lumina-os.dev ok=0");
             HOST_EVIDS.fetch_add(1, Ordering::AcqRel);
         }
@@ -20989,8 +21131,8 @@ fn deskcon_op_wget(con: &mut DeskConState) {
             vb[n..n + 2].copy_from_slice(b"B ");
             n += 2;
             n += put_dec(&mut vb[n..], bytes as u64);
-            vb[n..n + 5].copy_from_slice(b" bytes");
-            n += 5;
+            vb[n..n + 6].copy_from_slice(b" bytes");
+            n += 6;
             let mut ev = [0u8; 64];
             let pre = b"LUMINA-WGET code=200 bytes=";
             ev[..pre.len()].copy_from_slice(pre);
@@ -22001,7 +22143,7 @@ const DESKCON_HIST: usize = 8;
 
 /// 命令名册 + 参数谱（M76-DEPTH 单一事实源：help 清单 / help <cmd>
 /// 用法行 / Tab 补全候选三面同源）。
-const DESKCON_CMDS: [(&[u8], &[u8]); 26] = [
+const DESKCON_CMDS: [(&[u8], &[u8]); 29] = [
     (b"help", b"help [cmd] -- command list / usage"),
     (b"ver", b"ver -- version"),
     (b"uptime", b"uptime -- seconds since boot"),
@@ -22025,6 +22167,12 @@ const DESKCON_CMDS: [(&[u8], &[u8]); 26] = [
     (b"mkfs", b"mkfs -- format ahci disk as lfs1 (danger)"),
     (b"ping", b"ping -- icmp echo to 10.0.2.2"),
     (b"ifconfig", b"ifconfig -- e1k0 mac/ip/gw/link"),
+    (
+        b"netstat",
+        b"netstat -- tcp/udp connection table + counters",
+    ),
+    (b"host", b"host -- dns resolve via 10.0.2.3:53"),
+    (b"wget", b"wget -- minimal http client over tcp"),
     (b"reboot", b"reboot -- reset machine"),
     (
         b"open",
@@ -22572,6 +22720,11 @@ impl DeskConState {
             b"mkfs" => deskcon_op_mkfs(self),
             b"ping" => deskcon_op_ping(self),
             b"ifconfig" => deskcon_op_ifconfig(self),
+            // M82-NETD 笔2：TCP/UDP 消费面命令化三臂（netstat 连接表 /
+            // host DNS 解析 / wget HTTP 简版）。
+            b"netstat" => deskcon_op_netstat(self),
+            b"host" => deskcon_op_host(self),
+            b"wget" => deskcon_op_wget(self),
             b"reboot" => {
                 self.append(b"rebooting...");
                 do_reboot = true;

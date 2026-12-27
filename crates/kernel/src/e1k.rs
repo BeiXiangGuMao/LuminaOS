@@ -19,8 +19,8 @@
 //! 逐处携带 SAFETY 注释，访问基址一律来自本模块 probe 成功后的映射
 //! 窗（界内偏移，无越界路径）。
 
-use core::sync::atomic::{AtomicU64, Ordering};
 use alloc::boxed::Box;
+use core::sync::atomic::{AtomicU64, Ordering};
 use ostd::mm::frame::FrameAllocator;
 use ostd::mm::page::{Entry, IdentityAccess, PageError, Walker};
 
@@ -4022,9 +4022,15 @@ struct InetSock {
 /// INET 会话表（堆域惰性槽——BSS 零增长纪律同 vgpu；多语境互斥：
 /// ring3 SYS_SOCKET / DeskCon 命令 / 自检串行段三域 SpinLock 串行化）。
 static INET_SOCKS: ostd::sync::SpinLock<[Option<Box<InetSock>>; INET_SOCK_SLOTS]> =
-    ostd::sync::SpinLock::new([const { None }, const { None }, const { None }, const { None }]);
+    ostd::sync::SpinLock::new([
+        const { None },
+        const { None },
+        const { None },
+        const { None },
+    ]);
 
 /// 会话槽快照（netstat 行消费域——INET 主动会话四元组 + 态）。
+#[derive(Clone, Copy)]
 pub struct InetRow {
     /// 对端 IP。
     pub peer_ip: [u8; 4],
@@ -4037,6 +4043,7 @@ pub struct InetRow {
 }
 
 /// echo 服务连接表快照（netstat 行消费域——ECHO_CONNS 逐槽公开读面）。
+#[derive(Clone, Copy)]
 pub struct EchoRow {
     /// 对端 IP。
     pub peer_ip: [u8; 4],
@@ -4174,22 +4181,13 @@ fn inet_step(idx: usize, frame: &[u8]) -> bool {
     let Some((hdr, _opts, payload)) = pulse::tcp::TcpHdr::parse_with_opts(l4) else {
         return false;
     };
-    if peer_ip != sock.dst_ip
-        || hdr.src_port != sock.dst_port
-        || hdr.dst_port != sock.src_port
-    {
+    if peer_ip != sock.dst_ip || hdr.src_port != sock.dst_port || hdr.dst_port != sock.src_port {
         return false;
     }
     match sock.state {
         pulse::tcp::ConnState::SynSent => {
             // SYN-ACK 对账（官方状态原语——BadAck 即弃）。
-            match pulse::tcp::syn_sent_recv(
-                sock.state,
-                sock.isn,
-                hdr.flags,
-                hdr.ack_seq,
-                hdr.seq,
-            ) {
+            match pulse::tcp::syn_sent_recv(sock.state, sock.isn, hdr.flags, hdr.ack_seq, hdr.seq) {
                 Ok((st, rcv_nxt)) => {
                     sock.state = st;
                     sock.rcv_nxt = rcv_nxt;
@@ -4215,8 +4213,7 @@ fn inet_step(idx: usize, frame: &[u8]) -> bool {
                 }
                 let room = INET_RX_CAP - sock.rx_len;
                 let take = payload.len().min(room);
-                sock.rx_buf[sock.rx_len..sock.rx_len + take]
-                    .copy_from_slice(&payload[..take]);
+                sock.rx_buf[sock.rx_len..sock.rx_len + take].copy_from_slice(&payload[..take]);
                 sock.rx_len += take;
                 sock.rcv_nxt = sock.rcv_nxt.wrapping_add(payload.len() as u32);
                 E1K_INET_BYTES_RX.fetch_add(take as u64, Ordering::AcqRel);
@@ -4294,10 +4291,16 @@ pub fn inet_socket_open() -> Option<usize> {
     None
 }
 
-/// INET 主动连接（SYS_SOCKET op 1 承接域）：SYN 真发（ISN 铸造）→
+/// INET 主动连接（SYS_SOCKET op 1 真域承接面）：SYN 真发（ISN 铸造）→
 /// rx_wait 对端 SYN-ACK（真域网关 RST/超时 → false 如实）→ ACK 真发
-/// → Established。t246 自检域 = tap 合成 SYN-ACK 直驱动（rx_wait 收
-/// 不到 tap 段——`inet_connect_tap` 合成域承载）。
+/// → Established。真域谱：slirp 网关无 TCP 服务域——确定性承接域 =
+/// `inet_connect_tap` 合成对端（sys op1 / t246 / wget 均走 tap 域）；
+/// 本真域面挂账网关服务域批次兑现（真拍会占死槽——Closed 态不可
+/// 回收，如实记档不预耗）。
+#[expect(
+    dead_code,
+    reason = "真域承接面挂账：网关无 TCP 服务域（tap 合成域承接；网关服务域未来批兑现）"
+)]
 pub fn inet_connect(idx: usize, dst_ip: [u8; 4], dst_port: u16) -> bool {
     {
         let mut g = INET_SOCKS.lock();
@@ -4369,9 +4372,18 @@ pub fn inet_connect_tap(idx: usize, dst_ip: [u8; 4], dst_port: u16) -> bool {
         sock.snd_nxt = sock.snd_nxt.wrapping_add(1);
         sock.isn
     };
-    // 合成 SYN-ACK（对端 ISN = peer_isn + 0x8000 谱；ack = 本端 isn+1）。
+    // 合成 SYN-ACK（对端 ISN = peer_isn + 0x8000 谱；ack = 本端 isn+1
+    // ——syn_sent_recv 官方状态原语 BadAck 全闸：首割误传 0 → 握手
+    // 永不成实录〔SYN|ACK 双旗过闸但 ack 对账即拒〕）。
     let synack_isn = peer_isn.wrapping_add(0x8000);
-    if !inet_peer_frame(idx, synack_isn, 0, pulse::tcp::FLAG_SYN | pulse::tcp::FLAG_ACK, &[]) {
+    let synack_ack = peer_isn.wrapping_add(1);
+    if !inet_peer_frame(
+        idx,
+        synack_isn,
+        synack_ack,
+        pulse::tcp::FLAG_SYN | pulse::tcp::FLAG_ACK,
+        &[],
+    ) {
         return false;
     }
     // SAFETY: 单语境串行谱（tap 注入直驱动域——同 inet_peer_frame）。
@@ -4454,7 +4466,13 @@ pub fn inet_recv_tap(idx: usize, peer_seq_base: u32, body: &[u8], out: &mut [u8]
             return None;
         }
     }
-    if !inet_peer_frame(idx, peer_seq_base, 0, pulse::tcp::FLAG_ACK | pulse::tcp::FLAG_PSH, body) {
+    if !inet_peer_frame(
+        idx,
+        peer_seq_base,
+        0,
+        pulse::tcp::FLAG_ACK | pulse::tcp::FLAG_PSH,
+        body,
+    ) {
         return None;
     }
     // 帧长回推（以太 14 + IP 20 + TCP 20 = 54 定长头 + 载荷——无选项
@@ -4545,9 +4563,7 @@ pub fn inet_fetch_http(path: &[u8]) -> Option<(u16, usize)> {
     let tail = b" HTTP/1.0\r\n\r\n";
     req[k..k + tail.len()].copy_from_slice(tail);
     k += tail.len();
-    if inet_send(idx, &req[..k]).is_none() {
-        return None;
-    }
+    inet_send(idx, &req[..k])?;
     // 合成 200 OK 响应（头 + 32 B 体——金值域）。
     let body = b"LuminaOS-http-echo-payload-32B!!"; // 32 B 金值体
     let mut resp = [0u8; 128];
@@ -4574,6 +4590,13 @@ pub fn inet_fetch_http(path: &[u8]) -> Option<(u16, usize)> {
     }
     if !inet_close_tap(idx) {
         return None;
+    }
+    // 槽回收（会话终态清理——sys_inet_socket op4 谱同源）：wget/netstat
+    // 命令面多次调用域，4 槽池零泄漏（M82 揭雷：close_tap 本体不回收
+    // ——op4 syscall 面独担回收，命令面直调路径缺回收即第 5 次耗尽）。
+    {
+        let mut g = INET_SOCKS.lock();
+        g[idx] = None;
     }
     Some((200, n))
 }
@@ -4622,10 +4645,7 @@ pub fn sys_inet_socket(op: u64, a1: u64, a2: u64, a3: u64) -> u64 {
             let Some(idx) = usize::try_from(a1).ok() else {
                 return u64::MAX - 1;
             };
-            if idx >= INET_SOCK_SLOTS
-                || a3 == 0
-                || a3 > bedrock::abi::SOCK_INET_LEN_MAX
-            {
+            if idx >= INET_SOCK_SLOTS || a3 == 0 || a3 > bedrock::abi::SOCK_INET_LEN_MAX {
                 return u64::MAX - 1;
             }
             let Some(buf) = validate_user_slice(a2, a3) else {
@@ -4643,10 +4663,7 @@ pub fn sys_inet_socket(op: u64, a1: u64, a2: u64, a3: u64) -> u64 {
             let Some(idx) = usize::try_from(a1).ok() else {
                 return u64::MAX - 1;
             };
-            if idx >= INET_SOCK_SLOTS
-                || a3 == 0
-                || a3 > bedrock::abi::SOCK_INET_LEN_MAX
-            {
+            if idx >= INET_SOCK_SLOTS || a3 == 0 || a3 > bedrock::abi::SOCK_INET_LEN_MAX {
                 return u64::MAX - 1;
             }
             let Some(buf) = validate_user_slice_mut(a2, a3) else {

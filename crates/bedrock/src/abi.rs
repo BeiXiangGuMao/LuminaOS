@@ -1438,20 +1438,10 @@ pub fn parse(regs: SyscallRegs) -> Result<Syscall, AbiError> {
                 && a2 == SOCK_KIND_STREAM
                 && a3 == 0 =>
         {
-            Ok(Syscall::SocketInet {
-                op: a0,
-                a1,
-                a2,
-                a3,
-            })
+            Ok(Syscall::SocketInet { op: a0, a1, a2, a3 })
         }
         SYS_SOCKET if (SOCK_INET_CONNECT..=SOCK_INET_CLOSE).contains(&a0) => {
-            Ok(Syscall::SocketInet {
-                op: a0,
-                a1,
-                a2,
-                a3,
-            })
+            Ok(Syscall::SocketInet { op: a0, a1, a2, a3 })
         }
         SYS_SOCKET => Err(AbiError::BadArgs),
         _ => Err(AbiError::UnknownSyscall),
@@ -2464,11 +2454,59 @@ mod svc_abi_tests {
             "op 2 越域拒收"
         );
         assert_eq!(
-            super::parse(r(super::SYS_KLOG_CLOCK + 1, [0; 5])),
+            super::parse(r(super::SYS_SOCKET + 1, [0; 5])),
             Err(super::AbiError::UnknownSyscall),
-            "号域 54 未注册拒收（编号冻结只增不改域探针——48..=53 = \
+            "号域 55 未注册拒收（编号冻结只增不改域探针——48..=54 = \
              M49-PGRP62 SYS_SETPGID/SYS_GETPGID/SYS_GETPGRP/SYS_SETSID + \
-             M65-KLOGOUT SYS_KLOG_SNAPSHOT/SYS_KLOG_CLOCK 收录后探针顺延）"
+             M65-KLOGOUT SYS_KLOG_SNAPSHOT/SYS_KLOG_CLOCK + \
+             M82-NETD SYS_SOCKET 收录后探针顺延）"
+        );
+        // M82-NETD 笔2：SYS_SOCKET(54) parse 金值（op 0 结构闸 + op 1..=4
+        // 慢路径域 + 域外 op 拒收）。
+        assert_eq!(
+            super::parse(r(
+                super::SYS_SOCKET,
+                [
+                    super::SOCK_INET_SOCKET,
+                    super::SOCK_AF_INET,
+                    super::SOCK_KIND_STREAM,
+                    0,
+                    0,
+                ]
+            )),
+            Ok(super::Syscall::SocketInet {
+                op: super::SOCK_INET_SOCKET,
+                a1: super::SOCK_AF_INET,
+                a2: super::SOCK_KIND_STREAM,
+                a3: 0,
+            }),
+            "SOCKET：op0 结构闸（AF_INET + SOCK_STREAM + 预留零）"
+        );
+        assert_eq!(
+            super::parse(r(
+                super::SYS_SOCKET,
+                [super::SOCK_INET_CONNECT, 0, 0x0A00_0202, 80, 0]
+            )),
+            Ok(super::Syscall::SocketInet {
+                op: super::SOCK_INET_CONNECT,
+                a1: 0,
+                a2: 0x0A00_0202,
+                a3: 80,
+            }),
+            "CONNECT：op1 慢路径域（槽/打包 ip/端口）"
+        );
+        assert_eq!(
+            super::parse(r(super::SYS_SOCKET, [5, 0, 0, 0, 0])),
+            Err(super::AbiError::BadArgs),
+            "SOCKET：op 5 越域拒收（0..=4 收录域外）"
+        );
+        assert_eq!(
+            super::parse(r(
+                super::SYS_SOCKET,
+                [super::SOCK_INET_SOCKET, 7, super::SOCK_KIND_STREAM, 0, 0,]
+            )),
+            Err(super::AbiError::BadArgs),
+            "SOCKET：op0 结构闸破坏拒收（a1 ≠ AF_INET）"
         );
         // M49-PGRP62 笔71：进程组/会话域四号 parse 金值 + 负例
         assert_eq!(
