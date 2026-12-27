@@ -68,6 +68,7 @@ mod tty;
 mod unixsock;
 mod user;
 mod vfs;
+mod vgpu;
 mod vmm;
 mod vnet;
 mod waycomp;
@@ -112,7 +113,7 @@ const HEAP_SIZE: usize = 12 * 1024 * 1024;
 ///   八命令 + 回滚环覆写〕+ 笔154 FACEPERF t227 行段规划与等价性
 ///   〔段边界/位图 + 逐像素参考谱全区间对账 + 退化域〕，SELFTEST
 ///   225→227/227）。
-const SELFTEST_TOTAL: usize = 244;
+const SELFTEST_TOTAL: usize = 245;
 
 /// M60-SLIRPEXT 外部真会话承接引导旗标（multiboot1 cmdline 含
 /// "netecho" 置位——批跑收口域分流闸）。
@@ -3655,6 +3656,21 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
         }
     };
     report(&mut log, t66, "fb-vbe-lfb");
+
+    // **M82-VGPU early 武装**（帧池充裕期谱——e1k t165 同谱根修防雷：
+    // t245 自检尾部域帧池边际枯竭时 vq 装配 alloc 静默败实录；提前至
+    // fb 武装同期武装，t245 幂等直读登记面）。无 virtio-gpu 拓扑域
+    // soft 退让零扰（brought=0 如实显形）。
+    if vgpu::armed() {
+        let _ = writeln!(log, "LUMINA-VGPU-EARLY skip=1 (幂等——已武装)");
+    } else {
+        let v = vmm::global_frames().and_then(vgpu::bring_up);
+        let _ = writeln!(
+            log,
+            "LUMINA-VGPU-EARLY brought={} (帧池充裕期武装：PCI 探针 + modern 四 cap + ctrl vring + 2D 五命令族 + fb 零拷贝直通三件套)",
+            v.is_some() as u8
+        );
+    }
 
     // 67) M23-B mirror 首帧（损伤合成三帧面）：帧1 全量损伤 → 全幅上屏
     //     （1920×1080×4 = 8294400 B，M28-R1；1024×768 时代 = 3145728 B）；
@@ -18442,6 +18458,81 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
     let t244 = t244_run(&mut log);
     report(&mut log, t244, "polish-ios");
 
+    /// t245 virtio-gpu 硬件加速通道（M82-VGPU）：四段判据（PROBE/VQ/2D/
+    /// NEG）——双域判读：硬件域（S8/boot-test 拓扑挂 virtio-gpu）全绿
+    /// 断言 / TCG 退让域（probe miss）absent 域承载 + NEG 恒过。
+    fn t245_run(log: &mut DualLog) -> bool {
+        // ---- PROBE 段：bring_up 全链（幂等——自检域武装 + 延后谱跳过）----
+        let dev = vmm::global_frames().and_then(vgpu::bring_up);
+        let mut ok = true;
+        match dev {
+            Some(d) => {
+                let q_ok = d.queue_size >= 16 && d.status == 0x0F && d.width > 0 && d.height > 0;
+                ok &= q_ok;
+                let _ = writeln!(
+                    log,
+                    "LUMINA-T245-PROBE slot={} qsize={} status={:#x} geo={}x{} res={}（bring_up 全链：PCI 0x1AF4:0x1050 探针 + cap 四窗走查 + 状态机 0x0F + ctrl vring 装配 + fb 直通三件套）",
+                    d.slot, d.queue_size, d.status, d.width, d.height, d.resource_id
+                );
+            }
+            None => {
+                let _ = writeln!(
+                    log,
+                    "LUMINA-T245-PROBE absent=1（无 virtio-gpu 拓扑——软核退让谱：deskgfx M81 批量执行核承载，真机 GOP/VBE 兜底链同域）"
+                );
+            }
+        }
+        // ---- VQ 段：拓扑几何（armed 域——GET_DISPLAY_INFO 真车道读回）----
+        if let Some((w, h)) = vgpu::scanout() {
+            let geo_ok = w > 0 && h > 0;
+            ok &= geo_ok;
+            let _ = writeln!(
+                log,
+                "LUMINA-T245-VQ w={} h={}（scanout0 几何——virtqueue 真车道命令往返读回）",
+                w, h
+            );
+        }
+        // ---- 2D 段：dirty 聚合 + transfer/flush 真车道 + 账面断言 ----
+        if vgpu::armed() {
+            vgpu::dirty_union(0, 0, 64, 32);
+            let flushed = vgpu::flush_dirty();
+            let (submits, okc, errc) = vgpu::stats();
+            let lane_ok = flushed && submits >= 5 && okc >= 5 && errc == 0;
+            ok &= lane_ok;
+            let _ = writeln!(
+                log,
+                "LUMINA-T245-2D res=1 flush={} submits={} ok={} err={}（五命令族：CREATE_2D/ATTACH_BACKING/SET_SCANOUT/TRANSFER_TO_HOST_2D/RESOURCE_FLUSH + fb 零拷贝直通〔backing = VBE LFB 物理基址〕）",
+                flushed as u8, submits, okc, errc
+            );
+        }
+        // ---- NEG 段：退让谱判据（两域恒过——零尺寸零动作 + 空拍 flush）----
+        vgpu::dirty_union(-5, -5, 0, 0); // 零尺寸零聚合
+        let idle_flush = vgpu::flush_dirty();
+        let armed_now = vgpu::armed();
+        ok &= !idle_flush;
+        let _ = writeln!(
+            log,
+            "LUMINA-T245-NEG idle_flush={} armed={}（退让谱：零尺寸零动作 + 空拍 flush false + 无设备域 armed=0 软核维持）",
+            idle_flush as u8, armed_now as u8
+        );
+        if ok {
+            let _ = writeln!(log, "LUMINA-T245-OK");
+        }
+        ok
+    }
+
+    // t245) M82-VGPU virtio-gpu 硬件加速通道（GPU 硬件队列窗口——承
+    //      用户令「virtio-gpu 通道：设备探测 + virtqueue 环 + 2D 命令族
+    //      （set scanout / transfer / flush）→ framebuffer 直通渲染；
+    //      双域判读」）：PCI 0x1AF4:0x1050 探针 + modern 四 cap 走查 +
+    //      状态机 0x0F + ctrl vring 装配 + GET_DISPLAY_INFO + 2D 五命令族
+    //      （RESOURCE_CREATE_2D/ATTACH_BACKING/SET_SCANOUT/TRANSFER_TO_
+    //      HOST_2D/RESOURCE_FLUSH）+ fb 零拷贝直通（backing = VBE LFB
+    //      物理基址）+ dirty 聚合/帧尾收口 + TCG 无设备域软核退让谱
+    //      （probe miss → 零注册 → deskgfx M81 软核零扰动）。
+    let t245 = t245_run(&mut log);
+    report(&mut log, t245, "gpu-virtio-lane");
+
     // t95) ash 启动链标本流程活体（M40-ASH2 备置 → **M41-笔① 转正**）
     //      ——栈 grow 缺陷族 × syscall entry 致命域修复落域（vmm.rs
     //      pf_hook 入口扩判「U 位 或 CR2 落增长栈窗口域」——CPL0 用户
@@ -19221,6 +19312,8 @@ struct DeskGfx {
     clip: u64,
     /// 帧计数。
     frames: u64,
+    /// M82-VGPU：帧尾直通 flush 成功计数（GPUDESK 证据行 vflush 域）。
+    vgpu_flushes: u64,
 }
 
 /// 桌面 gfx 管线单例（堆域惰性盒——首命令拍 12 MB .kernel_heap 分配）。
@@ -19239,6 +19332,7 @@ fn deskgfx_ensure() {
             px: 0,
             clip: 0,
             frames: 0,
+            vgpu_flushes: 0,
         }));
     }
 }
@@ -19270,6 +19364,8 @@ pub fn deskgfx_fill(x: i32, y: i32, w: i32, h: i32, argb: u32) -> u64 {
     let n = crate::fb::stage_fill_rect_batch(x, y, w, h, argb);
     gg.px += n;
     gg.clip += u64::from(n == 0);
+    // M82-VGPU：dirty 聚合（帧尾 vgpu 通道直通——未武装域零动作）。
+    crate::vgpu::dirty_union(x, y, w, h);
     n
 }
 
@@ -19300,12 +19396,17 @@ pub fn deskgfx_blend(x: i32, y: i32, w: i32, h: i32, rgb: u32, alpha: u32) -> u6
     let n = crate::fb::stage_blend_span_batch(x, y, w, h, rgb, alpha);
     gg.px += n;
     gg.clip += u64::from(n == 0);
+    // M82-VGPU：dirty 聚合（帧尾 vgpu 通道直通——未武装域零动作）。
+    crate::vgpu::dirty_union(x, y, w, h);
     n
 }
 
-/// gfx 帧收口（live_refresh 拍尾消费）：命令流清空（fence++）+ 证据行
-/// （每 32 帧一次——`LUMINA-GPUDESK frames=<k> executed=<e> fills=<f>
-/// blends=<b> px=<p> clip=<c> fence=<n>`——e2e 判读锚）。
+/// gfx 帧收口（live_refresh 拍尾消费）：命令流清空（fence++）+ **M82-VGPU
+/// 帧尾直通 flush**（dirty 矩形 TRANSFER_TO_HOST_2D + RESOURCE_FLUSH
+/// ——未武装域零动作）+ 证据行（每 32 帧一次——`LUMINA-GPUDESK
+/// frames=<k> executed=<e> fills=<f> blends=<b> px=<p> clip=<c>
+/// fence=<n> lane=<l> vflush=<v>`——e2e 判读锚；lane = 1 vgpu 硬件
+/// 通道 / 0 软核退让谱）。
 pub fn deskgfx_frame() {
     deskgfx_ensure();
     let fence;
@@ -19332,12 +19433,33 @@ pub fn deskgfx_frame() {
         emit = frames % 32 == 1;
         gg.buf.reset();
     }
+    // M82-VGPU：帧尾直通 flush（锁外——VGPU 锁独立域；dirty 空/未武装
+    // 零动作）。成功拍计账。
+    let vflushed = crate::vgpu::flush_dirty();
+    if vflushed {
+        let mut g = DESKGFX.lock();
+        if let Some(gg) = g.as_mut() {
+            gg.vgpu_flushes += 1;
+        }
+    }
     if emit {
+        let vgpu_lane = crate::vgpu::armed();
+        let vflush_count = {
+            let g = DESKGFX.lock();
+            g.as_ref().map(|gg| gg.vgpu_flushes).unwrap_or(0)
+        };
         let pre = b"LUMINA-GPUDESK";
-        let mut ev = [0u8; 128];
+        // M82 揭雷实录：lane/vflush 双域追加后上界 ~218 B——160 定容
+        // 低估域宽即 panic（M78 字面量长度雷同谱复发）。256 定容 +
+        // put_kv 写前界闸（fail-visible 防御域）。
+        let mut ev = [0u8; 256];
         ev[..pre.len()].copy_from_slice(pre);
         let mut k = pre.len();
         let mut put_kv = |k: &mut usize, key: &[u8], v: u64| {
+            let need = key.len() + 20; // u64 十进制上界域
+            if *k + need > ev.len() {
+                return; // 界闸截断（fail-visible：丢尾域不 panic）
+            }
             ev[*k..*k + key.len()].copy_from_slice(key);
             *k += key.len();
             *k += put_dec(&mut ev[*k..], v);
@@ -19350,6 +19472,8 @@ pub fn deskgfx_frame() {
         put_kv(&mut k, b" px=", px);
         put_kv(&mut k, b" clip=", clip);
         put_kv(&mut k, b" fence=", fence);
+        put_kv(&mut k, b" lane=", vgpu_lane as u64);
+        put_kv(&mut k, b" vflush=", vflush_count);
         crate::console::serial_line_write(&ev[..k]);
     }
 }
@@ -27501,10 +27625,31 @@ fn desktop_fastboot_deferred_step(log: &mut DualLog, step: &mut u8) {
             }
         }
         8 => {
+            // **M82-VGPU：virtio-gpu 硬件加速通道桌面域武装**（fastboot
+            // 补位——e1k/USB-PTR-ARM 同谱根修：自检域 t245 已武装即幂
+            // 等跳过；无 virtio-gpu 拓扑（TCG/VBE 域）soft 退让零扰
+            // （brought=0 如实显形——deskgfx 软核退让谱维持）。武装后
+            // deskgfx 帧尾 dirty 矩形走 GPU 通道直通（TRANSFER +
+            // FLUSH——零拷贝 backing = VBE LFB）。
+            if vgpu::armed() {
+                let _ = writeln!(
+                    log,
+                    "LUMINA-VGPU-ARM skip=1 (自检域 t245 已武装——幂等跳过零重复 bring-up)"
+                );
+            } else {
+                let brought = vmm::global_frames().and_then(vgpu::bring_up);
+                let _ = writeln!(
+                    log,
+                    "LUMINA-VGPU-ARM brought={} (fastboot 延后域——virtio-gpu 硬件加速通道桌面武装：deskgfx 帧尾 dirty 直通 + GPUDESK lane=1 证据域)",
+                    brought.is_some() as u8
+                );
+            }
+        }
+        9 => {
             desktop_face_refresh_status();
             let _ = writeln!(
                 log,
-                "LUMINA-FASTBOOT-SERVICES-UP ms={} (延后服务谱收口——wayland/aux/wheel/usb-ptr/e1k 全谱入场)",
+                "LUMINA-FASTBOOT-SERVICES-UP ms={} (延后服务谱收口——wayland/aux/wheel/usb-ptr/e1k/vgpu 全谱入场)",
                 ostd::time::now_ms()
             );
         }
