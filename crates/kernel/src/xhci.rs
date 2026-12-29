@@ -3281,6 +3281,206 @@ pub fn rtl8152_live() -> Option<(u16, [u8; 6])> {
     Some((d.rtl8152_pid, d.rtl8152_mac))
 }
 
+// ---------------------------------------------------------------------------
+// RTL8152 传输层（M83-RTL8152DP 笔1——数据面 bulk/控制传输门面：协议
+// 面 crate::rtl8152 消费；STATE_LOCKED 内锁纪律——DP 锁 → STATE_LOCKED
+// 单向序，反向零持有点）
+// ---------------------------------------------------------------------------
+
+/// 带数据段 OUT 的控制传输（SET_REGS 域——Setup(IDT) + Data(OUT) +
+/// Status(IN) 三 stage 单门铃；[`ctl_data_status`] 的方向对偶面：
+/// 数据段 DIR_OUT + 状态段 DIR_IN）。
+#[allow(clippy::too_many_arguments)] // 链式 TD 全参域（ctl_data_status 同谱）
+fn ctl_data_out_status(
+    dev: &mut XhciDev,
+    slot_id: u32,
+    ring: &mut RingState,
+    bm_request_type: u8,
+    b_request: u8,
+    wvalue: u16,
+    windex: u16,
+    wlen: u16,
+    segs: &[(u64, u32)],
+) -> (bool, bool, bool) {
+    if segs.is_empty() || segs.len() > 2 || !ring.has_room(segs.len() + 2) {
+        return (false, false, false); // 分段界域 + 环界域守卫
+    }
+    let w0 = u32::from_le_bytes([
+        bm_request_type,
+        b_request,
+        wvalue as u8,
+        (wvalue >> 8) as u8,
+    ]);
+    let w1 = u32::from_le_bytes([
+        windex as u8,
+        (windex >> 8) as u8,
+        wlen as u8,
+        (wlen >> 8) as u8,
+    ]);
+    let _ = ring.post(
+        w0,
+        w1,
+        SETUP_LEN | TRT_ZERO << 24,
+        (TRB_SETUP << TRB_TYPE_SHIFT) | TRB_IDT,
+    );
+    // Data Stage TRB：DIR_OUT（TRB_DIR_IN 零置位即 OUT 方向）。
+    let n = segs.len();
+    for (i, &(buf, bytes)) in segs.iter().enumerate() {
+        let chain = if i + 1 < n { TRB_CHAIN } else { 0 };
+        ring.post(
+            u32::try_from(buf).unwrap_or(0),
+            0,
+            bytes & TRB_TL_MASK,
+            (TRB_DATA << TRB_TYPE_SHIFT) | chain,
+        );
+    }
+    // Status TRB：DIR_IN（OUT 数据段对向域）+ IOC=1。
+    let _ = ring.post(
+        0,
+        0,
+        0,
+        (TRB_STATUS << TRB_TYPE_SHIFT) | TRB_DIR_IN | TRB_IOC,
+    );
+    doorbell(dev, slot_id, DB_EP0);
+    let deadline = ostd::time::now() + XFER_BUDGET;
+    let mut seen = false;
+    let mut ok = false;
+    while ostd::time::now() < deadline {
+        if let Some((ty, cc, slot, ep, _param)) = ev_pop(dev) {
+            if ty == TRB_TRANSFER_EVENT && slot == slot_id && ep == DB_EP0 {
+                seen = true;
+                ok = cc == CC_SUCCESS;
+                break;
+            }
+        }
+        core::hint::spin_loop();
+    }
+    (seen, seen, ok)
+}
+
+/// RTL8152 OCP 寄存器写（r8152.c set_registers 语义：bRequest 0x05 +
+/// bmRequestType 0x40——wValue=对齐 index / wIndex=mcu|byen / wLength=4；
+/// `buf` = 调用方草稿帧〔dword 值预写〕）。返回完成码 SUCCESS 兑现。
+pub fn rtl8152_ocp_write(index: u16, mcu: u16, val: u32, byen: u16, buf: u64) -> bool {
+    let mut g = STATE_LOCKED.lock();
+    let Some(dev) = g.as_mut() else { return false };
+    if dev.rtl8152_slot == 0 || index & 3 != 0 {
+        return false; // 缺席 / 对齐域违约
+    }
+    frame_wr32(buf, 0, val);
+    let mut ring = dev.rtl8152_ep0;
+    let (_p, _s, ok) = ctl_data_out_status(
+        dev,
+        dev.rtl8152_slot,
+        &mut ring,
+        RTL8152_REQT_WRITE,
+        RTL8152_REQ_REGS,
+        index,
+        mcu | byen,
+        4,
+        &[(buf, 4)],
+    );
+    dev.rtl8152_ep0 = ring;
+    ok
+}
+
+/// RTL8152 OCP 寄存器读（get_registers 语义：bmRequestType 0xC0——
+/// wValue=对齐 index / wIndex=mcu / wLength=4；`buf` = 调用方草稿帧）。
+pub fn rtl8152_ocp_read(index: u16, mcu: u16, buf: u64) -> Option<u32> {
+    let mut g = STATE_LOCKED.lock();
+    let dev = g.as_mut()?;
+    if dev.rtl8152_slot == 0 || index & 3 != 0 {
+        return None;
+    }
+    let mut ring = dev.rtl8152_ep0;
+    let (_p, _s, ok) = ctl_data_status(
+        dev,
+        dev.rtl8152_slot,
+        &mut ring,
+        RTL8152_REQT_READ,
+        RTL8152_REQ_REGS,
+        index,
+        mcu,
+        4,
+        &[(buf, 4)],
+    );
+    dev.rtl8152_ep0 = ring;
+    if !ok {
+        return None;
+    }
+    Some(frame_rd32(buf, 0))
+}
+
+/// RTL8152 bulk OUT 单帧（EP2 OUT 环——tx 聚合 URB；Normal TRB + IOC +
+/// 门铃 DB_EP2_OUT + 完成码 SUCCESS 判读）。
+pub fn rtl8152_bulk_tx(buf: u64, len: usize) -> bool {
+    if len == 0 || len > 4096 {
+        return false; // 单帧域界
+    }
+    let mut g = STATE_LOCKED.lock();
+    let Some(dev) = g.as_mut() else { return false };
+    if dev.rtl8152_slot == 0 || !dev.rtl8152_tx.has_room(1) {
+        return false;
+    }
+    let _ = dev.rtl8152_tx.post(
+        u32::try_from(buf).unwrap_or(0),
+        0,
+        (len as u32) & TRB_TL_MASK,
+        (TRB_NORMAL << TRB_TYPE_SHIFT) | TRB_IOC,
+    );
+    doorbell(dev, dev.rtl8152_slot, DB_EP2_OUT);
+    let deadline = ostd::time::now() + XFER_BUDGET;
+    while ostd::time::now() < deadline {
+        if let Some((ty, cc, slot, ep, _param)) = ev_pop(dev) {
+            if ty == TRB_TRANSFER_EVENT && slot == dev.rtl8152_slot && ep == DB_EP2_OUT {
+                return cc == CC_SUCCESS;
+            }
+        }
+        core::hint::spin_loop();
+    }
+    false
+}
+
+/// RTL8152 bulk IN 聚合读（EP1 IN 环——16 KiB 链式 TD 四目 4 KiB 帧；
+/// 门铃 DB_EP1_IN + Transfer Event residual 折算接收字节——CC_SUCCESS
+/// 全量域 res=0 / CC_SHORT_PACKET 短包域 res>0 同式：rx = len − res）。
+pub fn rtl8152_bulk_rx(bufs: &[u64; 4], len: usize) -> Option<usize> {
+    let per = len / 4;
+    if per == 0 || per > 4096 {
+        return None;
+    }
+    let mut g = STATE_LOCKED.lock();
+    let dev = g.as_mut()?;
+    if dev.rtl8152_slot == 0 || !dev.rtl8152_rx.has_room(4) {
+        return None;
+    }
+    for (i, &b) in bufs.iter().enumerate() {
+        let chain = if i + 1 < 4 { TRB_CHAIN } else { 0 };
+        let ioc = if i + 1 == 4 { TRB_IOC } else { 0 };
+        let _ = dev.rtl8152_rx.post(
+            u32::try_from(b).unwrap_or(0),
+            0,
+            (per as u32) & TRB_TL_MASK,
+            (TRB_NORMAL << TRB_TYPE_SHIFT) | chain | ioc,
+        );
+    }
+    doorbell(dev, dev.rtl8152_slot, DB_EP1_IN);
+    let deadline = ostd::time::now() + XFER_BUDGET;
+    while ostd::time::now() < deadline {
+        if let Some((ty, cc, slot, ep, _param, res)) = ev_pop_xfer_len(dev) {
+            if ty == TRB_TRANSFER_EVENT && slot == dev.rtl8152_slot && ep == DB_EP1_IN {
+                if cc != CC_SUCCESS && cc != CC_SHORT_PACKET {
+                    return None; // 完成码失配 fail-visible
+                }
+                let r = (res as usize).min(len);
+                return Some(len - r);
+            }
+        }
+        core::hint::spin_loop();
+    }
+    None // 预算耗尽（NAK 域——零帧快径）
+}
+
 /// tablet EP1 真件字节流有界轮询（M74-USBPTR——自检域拉取语义：Normal
 /// TRB 击发 + Transfer Event 有界预算轮询〔`XFER_BUDGET` 拍窗〕+ 8 B 帧
 /// 回读 → 首 6 B report 协议报告出域）。**自检窗口专用**——桌面常驻

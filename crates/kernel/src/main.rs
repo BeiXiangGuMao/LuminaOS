@@ -55,6 +55,7 @@ mod multiboot1;
 mod multiboot2;
 mod pmwin;
 mod procs;
+mod rtl8152;
 mod selftest;
 mod shell;
 mod shm;
@@ -113,7 +114,7 @@ const HEAP_SIZE: usize = 12 * 1024 * 1024;
 ///   八命令 + 回滚环覆写〕+ 笔154 FACEPERF t227 行段规划与等价性
 ///   〔段边界/位图 + 逐像素参考谱全区间对账 + 退化域〕，SELFTEST
 ///   225→227/227）。
-const SELFTEST_TOTAL: usize = 253;
+const SELFTEST_TOTAL: usize = 254;
 
 /// M60-SLIRPEXT 外部真会话承接引导旗标（multiboot1 cmdline 含
 /// "netecho" 置位——批跑收口域分流闸）。
@@ -19756,6 +19757,166 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
     let t253 = t253_run(&mut log);
     report(&mut log, t253, "browser-app");
 
+    /// t254 RTL8152 数据面（M83-RTL8152DP 笔1）：AGG/INIT/ROUTE/NEG 四段
+    /// 判据——承用户令「RTL8152 数据面（rx 聚合与 pulse 接线），要求
+    /// 可正常通过浏览器访问网址」（r8152.c rx_bottom/r8152_tx_agg/OCP
+    /// 访问器/up 序列同源 + e1k 帧级端口分流——浏览器车道承载）。
+    fn t254_run(log: &mut DualLog) -> bool {
+        let mut ok = true;
+        // ---- AGG 段：rx 聚合解析金值（双包 + CRC 剥除 + align8 步进）
+        //      + tx 聚合构建金值（FS|LS opts1 + opts2 零 + 帧本体）----
+        //      合成聚合域：desc0@0(24B) + pkt0(64 含 CRC→载荷 60) +
+        //      align8 → desc1@88 + pkt1(100 含 CRC→载荷 96) = 212 B。
+        let mut agg = [0u8; 212];
+        agg[0..4].copy_from_slice(&64u32.to_le_bytes());
+        for (i, b) in agg[24..84].iter_mut().enumerate() {
+            *b = 0xA0 | (i as u8 & 0x0F);
+        }
+        agg[88..92].copy_from_slice(&100u32.to_le_bytes());
+        for (i, b) in agg[112..208].iter_mut().enumerate() {
+            *b = 0xB0 | (i as u8 & 0x0F);
+        }
+        let mut pkts = [(0u32, 0u32); crate::rtl8152::RX_Q_LEN];
+        let n2 = crate::rtl8152::rx_agg_parse(&agg, &mut pkts);
+        // 对齐步进判据：pkt0 原长 61（非 8 倍数）→ desc1 仍落 align8
+        // （24+61=85 → 88）——步进算术锚。
+        let mut agg_pad = agg;
+        agg_pad[0..4].copy_from_slice(&61u32.to_le_bytes());
+        let mut pkts_pad = [(0u32, 0u32); crate::rtl8152::RX_Q_LEN];
+        let n_pad = crate::rtl8152::rx_agg_parse(&agg_pad, &mut pkts_pad);
+        let mut tx_out = [0u8; crate::rtl8152::TX_DESC_LEN + crate::rtl8152::RTL8152_RMS as usize];
+        let frame: [u8; 64] = [0x5A; 64];
+        let tx_n = crate::rtl8152::tx_agg_build(&frame, &mut tx_out);
+        let tx_opts1 = u32::from_le_bytes([tx_out[0], tx_out[1], tx_out[2], tx_out[3]]);
+        let tx_opts2 = u32::from_le_bytes([tx_out[4], tx_out[5], tx_out[6], tx_out[7]]);
+        let agg_ok = n2 == 2
+            && pkts[0] == (24, 60)
+            && pkts[1] == (112, 96)
+            && n_pad == 2
+            && pkts_pad[0] == (24, 57)
+            && pkts_pad[1] == (112, 96)
+            && tx_n == Some(72)
+            && tx_opts1 == (64 | crate::rtl8152::TX_FS | crate::rtl8152::TX_LS)
+            && tx_opts2 == 0
+            && tx_out[8..72] == frame;
+        ok &= agg_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T254-AGG rx2={} pad={} tx={}（rx 聚合双包解析 (24,60)/(112,96) + align8 步进 61→88 + CRC 剥除 + tx 聚合 FS|LS opts1/opts2 零——r8152.c rx_bottom/r8152_tx_agg 同源）",
+            n2 == 2 && pkts[0] == (24, 60) && pkts[1] == (112, 96),
+            n_pad == 2 && pkts_pad[0] == (24, 57),
+            agg_ok as u8
+        );
+        // ---- INIT 段：OCP 访问器位移/字节使能 + RMW 助手 + up 序列
+        //      台账（ocp_read/write_byte 803-880 + exit_oob/first_init/
+        //      enable 同源）----
+        let (idx_cr, sh_cr, byen_cr, bits_cr) =
+            crate::rtl8152::ocp_unaligned(0xE813, crate::rtl8152::BYTE_EN_BYTE);
+        let (idx_idr, sh_idr, byen_idr, bits_idr) =
+            crate::rtl8152::ocp_unaligned(0xC004, crate::rtl8152::BYTE_EN_WORD);
+        let (lo, hi) = crate::rtl8152::mac_write_pair([1, 2, 3, 4, 5, 6]);
+        let (steps, first_reg, last_reg) = crate::rtl8152::up_plan_steps();
+        let init_ok = idx_cr == 0xE810
+            && sh_cr == 3
+            && byen_cr == 0x88
+            && bits_cr == 24
+            && idx_idr == 0xC004
+            && sh_idr == 0
+            && byen_idr == 0x33
+            && bits_idr == 0
+            && crate::rtl8152::byen_pack(crate::rtl8152::BYTE_EN_BYTE) == 0x11
+            && crate::rtl8152::byen_pack(crate::rtl8152::BYTE_EN_WORD) == 0x33
+            && crate::rtl8152::byen_pack(crate::rtl8152::BYTE_EN_DWORD) == 0xFF
+            && crate::rtl8152::byen_pack(0x22) == 0x22
+            && crate::rtl8152::byen_pack(0xCC) == 0xCC
+            && crate::rtl8152::rcr_set_accept(0xFF, false) == 0xF0
+            && crate::rtl8152::rcr_set_accept(0x00, true) == 0x0F
+            && crate::rtl8152::cr_enable(0) == (crate::rtl8152::CR_RE | crate::rtl8152::CR_TE)
+            && crate::rtl8152::oob_clear_now(0x80) == 0
+            && crate::rtl8152::link_list_ready(0x02)
+            && !crate::rtl8152::link_list_ready(0x00)
+            && crate::rtl8152::sff7_clear_borw(0x4000) == 0
+            && crate::rtl8152::sff7_set_re_init_ll(0) == 0x8000
+            && crate::rtl8152::usb_ctrl_rx_agg(0x0010, true) == 0
+            && crate::rtl8152::usb_ctrl_rx_agg(0, false) == 0x0010
+            && crate::rtl8152::tcr0_auto_fifo(0) == 0x0080
+            && lo == 0x0403_0201
+            && hi == 0x0605
+            && steps == 19
+            && first_reg == crate::xhci::PLA_RCR
+            && last_reg == crate::xhci::PLA_IDR;
+        ok &= init_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T254-INIT shift={} byen={} rmw={} plan={}（PLA_CR 0xE813→0xE810/shift3/byen 0x88 位移域 + 字节使能五谱 + RCR/CR/OOB/SFF7/USB_CTRL/TCR0 六 RMW + MAC 双拍 + up 台账 19 拍）",
+            (idx_cr == 0xE810 && sh_cr == 3 && byen_cr == 0x88) as u8,
+            (crate::rtl8152::byen_pack(0x22) == 0x22 && crate::rtl8152::byen_pack(0xCC) == 0xCC) as u8,
+            (crate::rtl8152::cr_enable(0) == 0x0C && crate::rtl8152::rcr_set_accept(0xFF, false) == 0xF0) as u8,
+            (steps == 19 && last_reg == crate::xhci::PLA_IDR) as u8
+        );
+        // ---- ROUTE 段：端口路由矩阵 + 帧界 + live 分流显形（QEMU 域
+        //      RTL8152 absent → E1k 缺省；浏览器 tx/rx/mac 三门面同源）----
+        let route_ok = crate::rtl8152::port_select(false, false) == crate::rtl8152::NicPort::E1k
+            && crate::rtl8152::port_select(true, false) == crate::rtl8152::NicPort::E1k
+            && crate::rtl8152::port_select(false, true) == crate::rtl8152::NicPort::E1k
+            && crate::rtl8152::port_select(true, true) == crate::rtl8152::NicPort::Rtl8152
+            && !crate::rtl8152::frame_fits(0)
+            && crate::rtl8152::frame_fits(64)
+            && crate::rtl8152::frame_fits(1522)
+            && !crate::rtl8152::frame_fits(1523);
+        let live_port = e1k::nic_port();
+        let live_e1k = live_port == crate::rtl8152::NicPort::E1k;
+        // absent 域诚实面：未 up 的 RTL8152 tx 拒收（零硬件触碰——
+        // QEMU 无 rtl8152 仿真域）；e1k 门面仍由 E1k 后端承载。
+        let rtl_tx_absent = !rtl8152::tx_frame(&[0u8; 64]);
+        let (rtl_up, _t, _r, _u) = rtl8152::counters();
+        ok &= route_ok && live_e1k && rtl_tx_absent && !rtl_up;
+        let _ = writeln!(
+            log,
+            "LUMINA-T254-ROUTE matrix={} live={} absent_tx={} up={}（端口选择四象限 + 帧界 1522 闸 + QEMU 域 E1k 缺省分流 + RTL8152 absent 软拒收——tx_frame/rx_frame/mac 三门面单源路由）",
+            route_ok as u8,
+            live_e1k as u8,
+            rtl_tx_absent as u8,
+            rtl_up as u8
+        );
+        // ---- NEG 段：聚合界域（短包终止/越界截断/零长）+ tx 构建拒收
+        //      （空帧/越界/缓冲不足）----
+        let mut agg_short = agg;
+        agg_short[0..4].copy_from_slice(&59u32.to_le_bytes()); // < ETH_ZLEN 终止
+        let n_short = crate::rtl8152::rx_agg_parse(&agg_short, &mut pkts);
+        let mut agg_ovf = agg;
+        agg_ovf[0..4].copy_from_slice(&500u32.to_le_bytes()); // 越过聚合尾
+        let n_ovf = crate::rtl8152::rx_agg_parse(&agg_ovf, &mut pkts);
+        let n_zlen = crate::rtl8152::rx_agg_parse(&agg[..59], &mut pkts); // < ETH_ZLEN 零包
+        let mut tiny = [0u8; 16];
+        let neg_ok = n_short == 0
+            && n_ovf == 0
+            && n_zlen == 0
+            && crate::rtl8152::tx_agg_build(&[], &mut tx_out).is_none()
+            && crate::rtl8152::tx_agg_build(&[0u8; 1523], &mut tx_out).is_none()
+            && crate::rtl8152::tx_agg_build(&frame, &mut tiny).is_none();
+        ok &= neg_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T254-NEG short={} ovf={} zlen={} tx_neg={}（rx 短包终止 + 越界截断 + ETH_ZLEN 零包 + tx 空帧/越界/缓冲不足三拒收——fail-visible）",
+            (n_short == 0) as u8,
+            (n_ovf == 0) as u8,
+            (n_zlen == 0) as u8,
+            (crate::rtl8152::tx_agg_build(&[], &mut tx_out).is_none()
+                && crate::rtl8152::tx_agg_build(&[0u8; 1523], &mut tx_out).is_none()) as u8
+        );
+        if ok {
+            let _ = writeln!(log, "LUMINA-T254-OK");
+        }
+        ok
+    }
+
+    // t254) M83-RTL8152DP 笔1（承用户令「RTL8152 数据面（rx 聚合与
+    //      pulse 接线），要求可正常通过浏览器访问网址」）：聚合解析/构建
+    //      + OCP 访问器 + up 序列 + e1k 帧级端口分流（浏览器车道承载）。
+    let t254 = t254_run(&mut log);
+    report(&mut log, t254, "rtl8152-dataplane");
+
     // t95) ash 启动链标本流程活体（M40-ASH2 备置 → **M41-笔① 转正**）
     //      ——栈 grow 缺陷族 × syscall entry 致命域修复落域（vmm.rs
     //      pf_hook 入口扩判「U 位 或 CR2 落增长栈窗口域」——CPL0 用户
@@ -30758,10 +30919,22 @@ fn desktop_fastboot_deferred_step(log: &mut DualLog, step: &mut u8) {
             }
         }
         9 => {
+            // **M83-RTL8152DP 笔1：RTL8152 数据面桌面域武装**（fastboot
+            // 补位——e1k/vgpu 同谱：识别域 attach 兑现 + up 序列（exit_
+            // oob→first_init→enable→MAC）+ 帧级端口接管〔NicPort〕；器件
+            // 缺席〔QEMU 域〕/up 失败 soft 退让零扰——brought=0 如实）。
+            let brought = rtl8152::bring_up();
+            let _ = writeln!(
+                log,
+                "LUMINA-RTL8152-DP brought={} (fastboot 延后域——RTL8152 数据面桌面武装：up 序列 + 帧级端口接管〔浏览器/ping/ifconfig 全栈承载〕)",
+                brought as u8
+            );
+        }
+        10 => {
             desktop_face_refresh_status();
             let _ = writeln!(
                 log,
-                "LUMINA-FASTBOOT-SERVICES-UP ms={} (延后服务谱收口——wayland/aux/wheel/usb-ptr/e1k/vgpu 全谱入场)",
+                "LUMINA-FASTBOOT-SERVICES-UP ms={} (延后服务谱收口——wayland/aux/wheel/usb-ptr/e1k/vgpu/rtl8152 全谱入场)",
                 ostd::time::now_ms()
             );
         }

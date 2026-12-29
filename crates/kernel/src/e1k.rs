@@ -630,9 +630,29 @@ pub fn bring_up(frames: &FrameAllocator) -> Option<E1kDev> {
 /// TX 帧击发：len 守卫 → desc 写（addr/len/cmd = EOP|IFCS|RS）→
 /// TDT 写（写即击发）→ DD 位有界轮询 → 尾游标推进。未 bring-up =
 /// Err(NotUp)（NEG① 前置闸）。
+/// **M83-RTL8152DP 笔1**：NIC 端口路由门面（帧级分流判读——RTL8152
+/// attached ∧ up 即接管全栈帧面〔ARP/DHCP/ICMP/TCP/pulse/ConnTable/
+/// inet_fetch_http_body → 浏览器 browser_fetch 零改动承载〕；否则 e1000
+/// 缺省后端——QEMU 域字节谱零扰）。
+pub fn nic_port() -> crate::rtl8152::NicPort {
+    crate::rtl8152::port_select(
+        crate::xhci::rtl8152_live().is_some(),
+        crate::rtl8152::is_up(),
+    )
+}
+
 pub fn tx_frame(data: &[u8]) -> Result<(), E1kError> {
     if data.is_empty() || data.len() > E1K_MAX_FRAME {
         return Err(E1kError::BadLen);
+    }
+    // M83-RTL8152DP 笔1：帧级端口分流（RTL8152 up 域——tx 聚合构建 +
+    // bulk OUT EP2；失败 = LinkDown 同谱错误域）。
+    if nic_port() == crate::rtl8152::NicPort::Rtl8152 {
+        return if crate::rtl8152::tx_frame(data) {
+            Ok(())
+        } else {
+            Err(E1kError::LinkDown)
+        };
     }
     let Some(s) = state_mut() else {
         return Err(E1kError::NotUp);
@@ -686,6 +706,16 @@ pub fn tx_frame(data: &[u8]) -> Result<(), E1kError> {
 /// 缓冲归还（status 清位 + addr 重挂 + RDT 推进）。无 DD = None（零
 /// 帧快径——NEG③ idle 面消费域）。
 pub fn rx_frame() -> Option<(E1kFrame, usize)> {
+    // M83-RTL8152DP 笔1：帧级端口分流（RTL8152 up 域——bulk IN 聚合
+    // 读 + rx 聚合解析队列逐包出域）。
+    if nic_port() == crate::rtl8152::NicPort::Rtl8152 {
+        let mut q = [0u8; crate::rtl8152::RX_Q_FRAME];
+        let n = crate::rtl8152::rx_frame(&mut q)?;
+        let mut f = [0u8; E1K_BUF_SIZE];
+        let take = n.min(E1K_BUF_SIZE);
+        f[..take].copy_from_slice(&q[..take]);
+        return Some((f, take));
+    }
     let s = state_mut()?;
     if !s.up {
         return None;
@@ -715,6 +745,10 @@ pub fn rx_frame() -> Option<(E1kFrame, usize)> {
 
 /// 本机 MAC 读面（bring-up 登记域——None = 未 bring-up）。
 pub fn mac() -> Option<[u8; 6]> {
+    // M83-RTL8152DP 笔1：端口分流（RTL8152 up 域——PLA_IDR 读回 MAC）。
+    if nic_port() == crate::rtl8152::NicPort::Rtl8152 {
+        return crate::rtl8152::mac();
+    }
     state_mut().map(|s| s.mac)
 }
 
