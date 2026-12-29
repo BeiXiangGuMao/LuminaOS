@@ -113,7 +113,7 @@ const HEAP_SIZE: usize = 12 * 1024 * 1024;
 ///   八命令 + 回滚环覆写〕+ 笔154 FACEPERF t227 行段规划与等价性
 ///   〔段边界/位图 + 逐像素参考谱全区间对账 + 退化域〕，SELFTEST
 ///   225→227/227）。
-const SELFTEST_TOTAL: usize = 252;
+const SELFTEST_TOTAL: usize = 253;
 
 /// M60-SLIRPEXT 外部真会话承接引导旗标（multiboot1 cmdline 含
 /// "netecho" 置位——批跑收口域分流闸）。
@@ -19443,6 +19443,199 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
     //      通用解码（boot 字节同谱 + 16 位补码）。
     let t251 = t251_run(&mut log);
     report(&mut log, t251, "xhci-hid-generic");
+
+    /// t252 RTL8152 USB 网卡识别域（M82-HWFIX 硬件批 c）：DISC/OCP/
+    /// MAC/NEG 四段判据——承用户令「rtl8152 USB 网卡不识别」（r8152.c
+    /// 参考谱同源：VID/PID 识别闸 + 端点三元组走查 + 厂商寄存器访问
+    /// 语义 + MAC 读回 + up 序列台账）。
+    fn t252_run(log: &mut DualLog) -> bool {
+        let mut ok = true;
+        // ---- DISC 段：器件识别 + 端点走查金值 + QEMU ET 域一致性 +
+        //      live 在位显形（QEMU 无 rtl8152 仿真域——absent 如实）----
+        //      设备描述符 18 B 合成谱：VID 0x0BDA + PID 0x8152/0x8153。
+        let dd_8152: [u8; 18] = [
+            0x12, 0x01, 0x00, 0x02, 0xFF, 0x00, 0x00, 0x40, 0xDA, 0x0B, 0x52, 0x81, 0x00, 0x01,
+            0x01, 0x02, 0x03, 0x01,
+        ];
+        let mut dd_8153 = dd_8152;
+        dd_8153[10] = 0x53; // PID 0x8153（LE 低字节 @10——首割字节序雷收口）
+        let mut dd_other = dd_8152;
+        dd_other[8] = 0x34; // VID 0x1234——非 Realtek
+        dd_other[9] = 0x12;
+        let m_8152 = crate::xhci::rtl8152_match_dev(&dd_8152);
+        let m_8153 = crate::xhci::rtl8152_match_dev(&dd_8153);
+        let m_other = crate::xhci::rtl8152_match_dev(&dd_other);
+        let m_short = crate::xhci::rtl8152_match_dev(&dd_8152[..8]);
+        // 配置描述符链合成谱（r8152 autoconf 三端点域）：cfg(9) +
+        // vendor iface(9) + bulk IN ep1/64 + bulk OUT ep2/64 + intr IN
+        // ep3/8 = 39 B。
+        let cfg_chain: [u8; 39] = [
+            0x09, 0x02, 0x27, 0x00, 0x01, 0x01, 0x00, 0x80, 0xFA, // cfg
+            0x09, 0x04, 0x00, 0x00, 0x03, 0xFF, 0x00, 0x00, 0x00, // iface: 3 eps vendor
+            0x07, 0x05, 0x81, 0x02, 0x40, 0x00, 0x00, // ep1 bulk IN maxpkt 64
+            0x07, 0x05, 0x02, 0x02, 0x40, 0x00, 0x00, // ep2 bulk OUT maxpkt 64
+            0x07, 0x05, 0x83, 0x03, 0x08, 0x00, 0x0A, // ep3 intr IN maxpkt 8
+        ];
+        let if_std = crate::xhci::rtl8152_find_iface(&cfg_chain);
+        // 干扰链：vendor 接口（iso OUT ep〔attr 0x01——类型闸滤除〕+
+        // bulk 双元 + intr IN）先行 + HID 接口（intr ep 0x81）后继——
+        // 类型配对与首现语义双判据。
+        let mut cfg_noise = [0u8; 62];
+        cfg_noise[..9].copy_from_slice(&[0x09, 0x02, 0x3E, 0x00, 0x02, 0x01, 0x00, 0x80, 0xFA]);
+        cfg_noise[9..18].copy_from_slice(&[
+            0x09, 0x04, 0x00, 0x00, 0x04, 0xFF, 0x00, 0x00, 0x00, // iface 0: vendor 4 eps
+        ]);
+        cfg_noise[18..25].copy_from_slice(&[0x07, 0x05, 0x03, 0x01, 0x00, 0x04, 0x01]); // iso OUT
+        cfg_noise[25..32].copy_from_slice(&[0x07, 0x05, 0x84, 0x02, 0x40, 0x00, 0x00]); // bulk IN
+        cfg_noise[32..39].copy_from_slice(&[0x07, 0x05, 0x02, 0x02, 0x40, 0x00, 0x00]); // bulk OUT
+        cfg_noise[39..46].copy_from_slice(&[0x07, 0x05, 0x86, 0x03, 0x08, 0x00, 0x0A]); // intr IN
+        cfg_noise[46..55].copy_from_slice(&[
+            0x09, 0x04, 0x01, 0x00, 0x01, 0x03, 0x00, 0x00, 0x00, // iface 1: HID
+        ]);
+        cfg_noise[55..62].copy_from_slice(&[0x07, 0x05, 0x81, 0x03, 0x08, 0x00, 0x0A]); // HID intr
+        let if_noise = crate::xhci::rtl8152_find_iface(&cfg_noise);
+        // QEMU ET 域一致性（枚举实录 + EP 上下文索引/门铃/ADD 旗标
+        // 三面同值——bulk 端点装配正确性锚）。
+        let et_ok = crate::xhci::EP_TYPE_BULK_OUT == 2
+            && crate::xhci::EP_TYPE_BULK_IN == 6
+            && crate::xhci::EP_TYPE_BULK_IN == crate::xhci::EP_TYPE_INTR_IN
+            && crate::xhci::EP2OUT_IDX == 4
+            && crate::xhci::DB_EP2_OUT == 4
+            && crate::xhci::ADD_EP2 == 1 << 4;
+        let live = crate::xhci::rtl8152_live();
+        let disc_ok = m_8152 == Some(0x8152)
+            && m_8153 == Some(0x8153)
+            && m_other.is_none()
+            && m_short.is_none()
+            && if_std.is_some_and(|i| {
+                i.rx_ep == 1
+                    && i.rx_maxpkt == 64
+                    && i.tx_ep == 2
+                    && i.tx_maxpkt == 64
+                    && i.intr_ep == 3
+                    && i.intr_maxpkt == 8
+            })
+            && if_noise.is_some_and(|i| i.rx_ep == 4 && i.tx_ep == 2 && i.intr_ep == 6)
+            && et_ok;
+        ok &= disc_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T252-DISC m8152={} m8153={} other={} std={} noise={} et={} live={}（VID/PID 识别闸双命中 + 端点三元组走查〔iso/HID 干扰滤除〕+ QEMU ET 枚举一致性——r8152.c id_table/autoconf 同源）",
+            m_8152.is_some() as u8,
+            m_8153.is_some() as u8,
+            m_other.is_none() as u8,
+            if_std.is_some_and(|i| i.rx_ep == 1 && i.tx_ep == 2 && i.intr_ep == 3) as u8,
+            if_noise.is_some_and(|i| i.rx_ep == 4 && i.tx_ep == 2) as u8,
+            et_ok as u8,
+            live.is_some() as u8
+        );
+        // ---- OCP 段：厂商寄存器访问语义（r8152.c generic_ocp_read/
+        //      write 654-760 实录：4 B 对齐 + 64 B 分块 + 双字写全字节
+        //      使能 + 16 位地址界）+ 寄存器地图金值 ----
+        let r_idr =
+            crate::xhci::rtl8152_read_req(crate::xhci::PLA_IDR, 8, crate::xhci::MCU_TYPE_PLA);
+        let r_una_idx = crate::xhci::rtl8152_read_req(0xC001, 8, crate::xhci::MCU_TYPE_PLA);
+        let r_una_len = crate::xhci::rtl8152_read_req(0xC000, 6, crate::xhci::MCU_TYPE_PLA);
+        let r_zero = crate::xhci::rtl8152_read_req(0xC000, 0, crate::xhci::MCU_TYPE_PLA);
+        let r_ovf = crate::xhci::rtl8152_read_req(0xFFFC, 8, crate::xhci::MCU_TYPE_PLA);
+        let c_8 = crate::xhci::rtl8152_read_chunks(8);
+        let c_64 = crate::xhci::rtl8152_read_chunks(64);
+        let c_68 = crate::xhci::rtl8152_read_chunks(68);
+        let c_128 = crate::xhci::rtl8152_read_chunks(128);
+        let c_zero = crate::xhci::rtl8152_read_chunks(0);
+        let w_rcr =
+            crate::xhci::rtl8152_write_dword_req(crate::xhci::PLA_RCR, crate::xhci::MCU_TYPE_PLA);
+        let w_una = crate::xhci::rtl8152_write_dword_req(0xC011, crate::xhci::MCU_TYPE_PLA);
+        // 寄存器地图金值（r8152.c 宏定义域逐值对账——识别/数据面批次
+        // 共享单事实源）。
+        let map_ok = crate::xhci::PLA_IDR == 0xC000
+            && crate::xhci::PLA_BACKUP == 0xD000
+            && crate::xhci::PLA_RCR == 0xC010
+            && crate::xhci::MCU_TYPE_PLA == 0x0100
+            && crate::xhci::MCU_TYPE_USB == 0x0000
+            && crate::xhci::RTL8152_REQT_READ == 0xC0
+            && crate::xhci::RTL8152_REQT_WRITE == 0x40
+            && crate::xhci::RTL8152_REQ_REGS == 0x05
+            && crate::xhci::RTL8152_OCP_CHUNK == 64
+            && crate::xhci::BYTE_EN_DWORD == 0xFF;
+        let ocp_ok = r_idr == Some((0xC000, 0x0100, 8))
+            && r_una_idx.is_none()
+            && r_una_len.is_none()
+            && r_zero.is_none()
+            && r_ovf.is_none()
+            && c_8 == 1
+            && c_64 == 1
+            && c_68 == 2
+            && c_128 == 2
+            && c_zero == 0
+            && w_rcr == Some((0xC010, 0x01FF, 4))
+            && w_una.is_none()
+            && map_ok;
+        ok &= ocp_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T252-OCP idr={} chunks={}/{}/{}/{}/{} wrcr={} map={}（PLA_IDR 读请求金值 (0xC000,PLA,8) + 64 B 分块四界 + RCR 双字写 (0xC010,PLA|0xFF,4) + 寄存器地图十值对账——4 B 对齐/零长/地址界三拒收）",
+            (r_idr == Some((0xC000, 0x0100, 8))) as u8,
+            c_8, c_64, c_68, c_128, c_zero,
+            (w_rcr == Some((0xC010, 0x01FF, 4))) as u8,
+            map_ok as u8
+        );
+        // ---- MAC 段：PLA_IDR 读回提取 + up 序列台账（8152/8153 双谱
+        //      ——r8152.c rtl8152_up/rtl8153_up 实录）----
+        let mac_ok =
+            crate::xhci::rtl8152_mac_from_pla(&[0x52, 0x54, 0x00, 0x12, 0x34, 0x56, 0x00, 0x00])
+                == Some([0x52, 0x54, 0x00, 0x12, 0x34, 0x56]);
+        let mac_zero = crate::xhci::rtl8152_mac_from_pla(&[0u8; 8]);
+        let mac_short = crate::xhci::rtl8152_mac_from_pla(&[0x52, 0x54]);
+        let p_8152 = crate::xhci::rtl8152_up_plan(0x8152);
+        let p_8153 = crate::xhci::rtl8152_up_plan(0x8153);
+        let p_bad = crate::xhci::rtl8152_up_plan(0x9999);
+        let mac_seg = mac_ok
+            && mac_zero.is_none()
+            && mac_short.is_none()
+            && p_8152 == Some(["aldps-off", "exit-oob", "aldps-on"])
+            && p_8153 == Some(["aldps-off", "first-init", "aldps-on"])
+            && p_bad.is_none();
+        ok &= mac_seg;
+        let _ = writeln!(
+            log,
+            "LUMINA-T252-MAC idr={} zero={} short={} plan={}（PLA_IDR 8 B 读回前 6 B MAC + 全零 PLA_BACKUP 回退域拒收 + up 序列双谱〔8152 exit-oob / 8153 first-init〕）",
+            mac_ok as u8,
+            mac_zero.is_none() as u8,
+            mac_short.is_none() as u8,
+            (p_8152 == Some(["aldps-off", "exit-oob", "aldps-on"])
+                && p_8153 == Some(["aldps-off", "first-init", "aldps-on"])
+                && p_bad.is_none()) as u8
+        );
+        // ---- NEG 段：界域负例（缺 tx 端点链 / 畸形链长 / 非 Realtek
+        //      VID——识别与走查双闸 fail-visible）----
+        let mut cfg_no_tx = cfg_chain;
+        cfg_no_tx[27] = 0x82; // tx 端点地址改向 IN（0x02→0x82）——bulk OUT 缺席
+        let n_no_tx = crate::xhci::rtl8152_find_iface(&cfg_no_tx);
+        let mut cfg_bad = cfg_chain;
+        cfg_bad[0] = 0x00; // bLength 零——畸形链防御终止
+        let n_bad = crate::xhci::rtl8152_find_iface(&cfg_bad);
+        let neg_ok = n_no_tx.is_none() && n_bad.is_none() && m_other.is_none();
+        ok &= neg_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T252-NEG no_tx={} bad_len={} other_vid={}（缺 bulk OUT 链拒收 + 畸形 bLength 防御终止 + 非 Realtek VID 识别闸——三目 None fail-visible）",
+            n_no_tx.is_none() as u8,
+            n_bad.is_none() as u8,
+            m_other.is_none() as u8
+        );
+        if ok {
+            let _ = writeln!(log, "LUMINA-T252-OK");
+        }
+        ok
+    }
+
+    // t252) M82-HWFIX 硬件批 c（承用户令「rtl8152 USB 网卡不识别」）：
+    //      RTL8152 识别域（VID/PID 闸 + 端点走查 + 厂商寄存器语义 +
+    //      MAC 读回 + up 台账）+ rtl8152_attach 真件挂载臂（QEMU 无
+    //      rtl8152 仿真域——live absent 如实记档）。
+    let t252 = t252_run(&mut log);
+    report(&mut log, t252, "rtl8152-nic");
 
     /// t253 浏览器（M82-HWFIX 硬件批 d）：URL/RENDER/FETCH/NEG 四段
     /// 判据——承用户令「浏览器」（v0 文本浏览器——第七窗）。

@@ -238,6 +238,9 @@ pub const ADD_EP0: u32 = 1 << 1;
 /// 3：slot bit0 / EP0 bit1 / EP1 OUT bit2 / EP1 IN bit3——t178 揭雷⑨：
 /// 误落 bit2 即 EP1 OUT 域空配置 CC_TRB_ERROR——QEMU 源码实录在案）。
 pub const ADD_EP1: u32 = 1 << 3;
+/// 输入上下文 ADD 旗标：EP2 OUT（bit4——EP 上下文索引 EP2OUT_IDX=4；
+/// RTL8152 bulk tx 端点域——M82-HWFIX 硬件批 c）。
+pub const ADD_EP2: u32 = 1 << 4;
 
 // ---------------------------------------------------------------------------
 // 链式 TRB TD 事实源（M59-XHICHD 笔111——QEMU hcd-xhci.c TRB type 枚举实录）
@@ -788,6 +791,28 @@ pub struct XhciDev {
     pub mouse_armed: bool,
     /// tablet EP1 悬置 TRB 在飞旗（同上）。
     pub tablet_armed: bool,
+    /// **M82-HWFIX 硬件批 c**：RTL8152 USB 网卡 Device Slot ID（根口
+    /// 第四器件 Enable Slot 兑现域——VID/PID 识别绑定；0 = 缺席 soft 域）。
+    pub rtl8152_slot: u32,
+    /// RTL8152 根口号（PORTSC 四次走查域）。
+    pub rtl8152_port: usize,
+    /// RTL8152 EP0 传输环产者态（独立环域）。
+    pub rtl8152_ep0: RingState,
+    /// RTL8152 EP1 IN bulk 传输环产者态（rx 数据面）。
+    pub rtl8152_rx: RingState,
+    /// RTL8152 EP2 OUT bulk 传输环产者态（tx 数据面）。
+    pub rtl8152_tx: RingState,
+    /// RTL8152 EP1 IN bulk 数据缓冲帧基址（v0 单帧域——rx 聚合扩容
+    /// 随数据面批次挂账）。
+    pub rtl8152_rx_data: u64,
+    /// RTL8152 输出上下文帧基址（DCBAA[rtl8152_slot] 域）。
+    pub rtl8152_octx: u64,
+    /// RTL8152 命中 PID（0x8152/0x8153 kind 判读面；0 = 未命中）。
+    pub rtl8152_pid: u16,
+    /// RTL8152 MAC（PLA_IDR 读回域——识别兑现取证面）。
+    pub rtl8152_mac: [u8; 6],
+    /// RTL8152 Slot State 回读（Configured = 3——取证面）。
+    pub rtl8152_slot_state: u32,
 }
 
 static STATE_LOCKED: ostd::sync::SpinLock<Option<XhciDev>> = ostd::sync::SpinLock::new(None);
@@ -1143,6 +1168,16 @@ pub fn bring_up(frames: &FrameAllocator) -> Option<XhciDev> {
         tablet_interval: 0,
         mouse_armed: false,
         tablet_armed: false,
+        rtl8152_slot: 0,
+        rtl8152_port: 0,
+        rtl8152_ep0: RingState::new(0),
+        rtl8152_rx: RingState::new(0),
+        rtl8152_tx: RingState::new(0),
+        rtl8152_rx_data: 0,
+        rtl8152_octx: 0,
+        rtl8152_pid: 0,
+        rtl8152_mac: [0; 6],
+        rtl8152_slot_state: 0,
     };
     // (13) EP0/EP1 传输环 + EP1 数据帧 + 输入上下文装配。
     let ep0_ring = frames.alloc()?;
@@ -1428,6 +1463,14 @@ pub fn bring_up(frames: &FrameAllocator) -> Option<XhciDev> {
     //        fail-visible——拓扑为 fixture 组成域同谱纪律）。
     if !tablet_attach(&mut dev, frames) {
         crate::console::serial_log_bytes(b"xhci-bringup: tablet-attach fail\n");
+        return None;
+    }
+    // (17.8) RTL8152 USB 网卡臂（M82-HWFIX 硬件批 c——根口四次走查 +
+    //        VID/PID 识别绑定：非 Realtek/器件缺席 soft 跳过〔rtl8152_
+    //        slot = 0 零扰——拓扑自适应域〕；在位 Realtek 枚举失 =
+    //        false fail-visible——拓扑为 fixture 组成域同谱纪律）。
+    if !rtl8152_attach(&mut dev, frames) {
+        crate::console::serial_log_bytes(b"xhci-bringup: rtl8152-attach fail\n");
         return None;
     }
     // (18) 登记（bring-up 成功常驻域）。
@@ -2174,6 +2217,204 @@ pub fn hid_decode_mouse(rep: &[u8; 8], l: &HidMouseLayout) -> (u8, i32, i32) {
     (btn, dx, dy)
 }
 
+// ---------------------------------------------------------------------------
+// RTL8152 USB 网卡识别域（M82-HWFIX 硬件批 c——承用户令「rtl8152 USB
+// 网卡不识别」；Linux r8152.c v1.07.0 参考谱同源纪实）
+// ---------------------------------------------------------------------------
+
+/// Realtek USB VID（r8152.c id_table 实录——USB_DEVICE(0x0bda, 0x8152)）。
+pub const RTL8152_VID: u16 = 0x0BDA;
+/// RTL8152（百兆）PID（r8152.c id_table 实录）。
+pub const RTL8152_PID_8152: u16 = 0x8152;
+/// RTL8153（千兆）PID（r8152.c id_table 实录——同驱动族第二成员）。
+pub const RTL8152_PID_8153: u16 = 0x8153;
+/// 厂商寄存器访问请求码（r8152.c RTL8152_REQ_GET_REGS/SET_REGS 同值
+/// 0x05——读写共用 bRequest，方向由 bmRequestType 承载）。
+pub const RTL8152_REQ_REGS: u8 = 0x05;
+/// 寄存器读 bmRequestType（r8152.c RTL8152_REQT_READ——设备到宿主 +
+/// 厂商 + 接口域）。
+pub const RTL8152_REQT_READ: u8 = 0xC0;
+/// 寄存器写 bmRequestType（r8152.c RTL8152_REQT_WRITE——宿主到设备）。
+pub const RTL8152_REQT_WRITE: u8 = 0x40;
+/// OCP 域类型：PLA（协议层——MAC/RCR 域；r8152.c MCU_TYPE_PLA 0x0100）。
+pub const MCU_TYPE_PLA: u16 = 0x0100;
+/// OCP 域类型：USB（USB 控制域；r8152.c MCU_TYPE_USB 0x0000）。
+pub const MCU_TYPE_USB: u16 = 0x0000;
+/// 双字写全字节使能（r8152.c BYTE_EN_DWORD 0xff——首/尾 4 B 拍 byen
+/// = start|start<<4 满位域）。
+pub const BYTE_EN_DWORD: u16 = 0xFF;
+/// PLA MAC 寄存器（r8152.c PLA_IDR 0xc000——rtl8152_set_mac_address：
+/// pla_ocp_read(PLA_IDR, 8, sa_data) 8 B 读回前 6 B 即 MAC）。
+pub const PLA_IDR: u16 = 0xC000;
+/// PLA 备份 MAC 寄存器（r8152.c PLA_BACKUP 0xd000——PLA_IDR 全零时的
+/// 回退读域）。
+pub const PLA_BACKUP: u16 = 0xD000;
+/// PLA 接收配置寄存器（r8152.c PLA_RCR 0xc010——up 序列消费域）。
+pub const PLA_RCR: u16 = 0xC010;
+/// OCP 单拍读上限（r8152.c generic_ocp_read limit=64——超长走多拍）。
+pub const RTL8152_OCP_CHUNK: u16 = 64;
+/// RTL8152 v0 rx 缓冲定容（单帧内 512 B——rx 聚合扩容随数据面批次挂账）。
+pub const RTL8152_RX_BUF: usize = 512;
+/// EP 类型：Bulk OUT（**QEMU hcd-xhci.c ET 枚举实录**：ET_ISO_OUT=1 /
+/// ET_BULK_OUT=2 / ET_INTR_OUT=3 / ET_CONTROL=4 / ET_ISO_IN=5 /
+/// ET_BULK_IN=6 / ET_INTR_IN=7——位域 dw1 bits5-3）。
+pub const EP_TYPE_BULK_OUT: u32 = 2;
+/// EP 类型：Bulk IN（QEMU ET_BULK_IN=6——与既有 EP_TYPE_INTR_IN=6 同
+/// 值：QEMU 对 6 型按即时轮询处理〔timed_xfer=false〕，bulk/interrupt
+/// 域行为面同谱）。
+pub const EP_TYPE_BULK_IN: u32 = 6;
+/// EP 上下文索引：EP2 OUT（epid 算术——QEMU `pctx = slot->ctx + 32 *
+/// epid` / `usb_ep_get(..., epid >> 1)` 实录：EP1IN=3 / EP2OUT=4）。
+pub const EP2OUT_IDX: usize = 4;
+/// 门铃目标：EP2 OUT（epid 同值域——DB_EP0=1/DB_EP1_IN=3 同谱）。
+pub const DB_EP2_OUT: u32 = 4;
+
+/// RTL8152 接口端点三元组（配置描述符链走查产出——r8152.c autoconf
+/// 实录：endpoint[0]=bulk IN〔rx〕/ [1]=bulk OUT〔tx〕/ [2]=intr IN
+/// 〔link 状态域〕）。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Rtl8152Iface {
+    /// bulk IN 端点号（rx 数据面——usb_rcvbulkpipe(udev, 1) 实录域）。
+    pub rx_ep: u8,
+    /// bulk IN wMaxPacketSize。
+    pub rx_maxpkt: u32,
+    /// bulk OUT 端点号（tx 数据面——usb_sndbulkpipe(udev, 2) 实录域）。
+    pub tx_ep: u8,
+    /// bulk OUT wMaxPacketSize。
+    pub tx_maxpkt: u32,
+    /// intr IN 端点号（link 变更通知域——usb_rcvintpipe(udev, 3)；v0
+    /// 轮询替代，0 = 缺席如实记档）。
+    pub intr_ep: u8,
+    /// intr IN wMaxPacketSize。
+    pub intr_maxpkt: u32,
+}
+
+/// RTL8152 器件识别（设备描述符 18 B——r8152.c id_table：VID 0x0BDA +
+/// PID 0x8152/0x8153 双成员）。返回命中 PID（kind 判读面）；短缓冲/
+/// VID/PID 失配 = None（fail-visible——非 Realtek 器件不误绑）。
+pub fn rtl8152_match_dev(dd: &[u8]) -> Option<u16> {
+    if dd.len() < 12 {
+        return None; // 设备描述符 18 B 域界——短缓冲拒收
+    }
+    let vid = u16::from_le_bytes([dd[8], dd[9]]);
+    let pid = u16::from_le_bytes([dd[10], dd[11]]);
+    if vid != RTL8152_VID {
+        return None;
+    }
+    match pid {
+        RTL8152_PID_8152 | RTL8152_PID_8153 => Some(pid),
+        _ => None,
+    }
+}
+
+/// RTL8152 接口端点走查（配置描述符链通用步进——hid_find_iface 同谱
+/// 纪律：bLength/bDescriptorType 步进 + 畸形长度防御终止）：bulk IN
+/// 首现 = rx / bulk OUT 首现 = tx / intr IN 首现 = link 状态域。
+/// rx+tx 双元齐备才 Some（r8152 数据面最小闭包）；intr 缺席如实 0。
+pub fn rtl8152_find_iface(cfg: &[u8]) -> Option<Rtl8152Iface> {
+    let mut rx: Option<(u8, u32)> = None;
+    let mut tx: Option<(u8, u32)> = None;
+    let mut intr: Option<(u8, u32)> = None;
+    let mut i = 0usize;
+    while i + 2 <= cfg.len() {
+        let blen = cfg[i] as usize;
+        if blen < 2 || i + blen > cfg.len() {
+            break; // 畸形长度防御终止（零长/越界——hid 谱同款）
+        }
+        if cfg[i + 1] == 0x05 {
+            // USB_DT_ENDPOINT：bEndpointAddress@2 / bmAttributes@3 /
+            // wMaxPacketSize@4-5。
+            if blen >= 7 {
+                let addr = cfg[i + 2];
+                let attr = cfg[i + 3];
+                let maxpkt = u16::from_le_bytes([cfg[i + 4], cfg[i + 5]]) as u32;
+                let ep_num = addr & 0x0F;
+                let dir_in = addr & 0x80 != 0;
+                if ep_num != 0 && maxpkt != 0 {
+                    match attr & 0x03 {
+                        // bulk：IN=rx / OUT=tx 首现绑定
+                        2 if dir_in && rx.is_none() => rx = Some((ep_num, maxpkt)),
+                        2 if !dir_in && tx.is_none() => tx = Some((ep_num, maxpkt)),
+                        // interrupt：IN=link 状态域首现
+                        3 if dir_in && intr.is_none() => intr = Some((ep_num, maxpkt)),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        i += blen;
+    }
+    let (rx_ep, rx_maxpkt) = rx?;
+    let (tx_ep, tx_maxpkt) = tx?;
+    let (intr_ep, intr_maxpkt) = intr.unwrap_or((0, 0));
+    Some(Rtl8152Iface {
+        rx_ep,
+        rx_maxpkt,
+        tx_ep,
+        tx_maxpkt,
+        intr_ep,
+        intr_maxpkt,
+    })
+}
+
+/// generic_ocp_read 请求打包语义核（r8152.c 654-690 实录）：index/size
+/// 双 4 B 对齐 + size 非零 + index+size ≤ 0xFFFF 界——返回
+/// `(wValue=index, wIndex=mcu_type, wLength=size)`；违约 = None。
+pub fn rtl8152_read_req(index: u16, size: u16, mcu: u16) -> Option<(u16, u16, u16)> {
+    if size & 3 != 0 || size == 0 || index & 3 != 0 {
+        return None; // 4 B 对齐域违约
+    }
+    if u32::from(index) + u32::from(size) > 0xFFFF {
+        return None; // 16 位地址界溢出
+    }
+    Some((index, mcu, size))
+}
+
+/// generic_ocp_read 分块规划（64 B 上限多拍——r8152.c while(size) 循环
+/// 实录：>64 B 走 64 B 整拍 + 尾拍）。
+pub fn rtl8152_read_chunks(size: u16) -> usize {
+    if size == 0 {
+        return 0;
+    }
+    usize::from(size.div_ceil(RTL8152_OCP_CHUNK))
+}
+
+/// generic_ocp_write 双字写请求打包（r8152.c ocp_write_dword → 首拍
+/// set_registers(index, type|byen, 4)——byen = BYTE_EN_DWORD 满位域
+/// 0xFF）：返回 `(wValue=index, wIndex=mcu|byteen, wLength=4)`；index
+/// 未 4 B 对齐 = None。
+pub fn rtl8152_write_dword_req(index: u16, mcu: u16) -> Option<(u16, u16, u16)> {
+    if index & 3 != 0 {
+        return None; // 4 B 对齐域违约
+    }
+    Some((index, mcu | BYTE_EN_DWORD, 4))
+}
+
+/// PLA_IDR 8 B 读回 → MAC 6 B（r8152.c rtl8152_set_mac_address 实录：
+/// pla_ocp_read(PLA_IDR, 8, sa_data) 前 6 B 即 MAC）：全零 = None
+/// （PLA_BACKUP 回退域——r8152.c 同谱回退口径）。
+pub fn rtl8152_mac_from_pla(buf: &[u8]) -> Option<[u8; 6]> {
+    if buf.len() < 6 {
+        return None; // 8 B 读回域界
+    }
+    let mac = [buf[0], buf[1], buf[2], buf[3], buf[4], buf[5]];
+    if mac.iter().all(|&b| b == 0) {
+        return None; // 全零 MAC——PLA_BACKUP 回退域
+    }
+    Some(mac)
+}
+
+/// up 序列台账（r8152.c 2799-2830 实录）：ALDPS〔进阶链路省电〕up 前
+/// 禁用/后恢复的三拍谱——8152 = disable → exit_oob → enable / 8153 =
+/// disable → first_init → enable（OOB 域 = MAC/PHY 出厂配置装载）。
+pub fn rtl8152_up_plan(pid: u16) -> Option<[&'static str; 3]> {
+    match pid {
+        RTL8152_PID_8152 => Some(["aldps-off", "exit-oob", "aldps-on"]),
+        RTL8152_PID_8153 => Some(["aldps-off", "first-init", "aldps-on"]),
+        _ => None,
+    }
+}
+
 /// 直连指针器件（usb-mouse）枚举臂（M62-MOUSEEP1 笔137——根口二次走查
 /// 与三段命令链）：PORTSC 走查跳过主器件口 → Enable Slot → Address
 /// Device（RouteString 0——直连根口域）→ 器件描述符类判读（非 hub）→
@@ -2345,7 +2586,11 @@ fn mouse_attach(dev: &mut XhciDev, frames: &FrameAllocator) -> bool {
         );
         dev.mouse_ep0 = m_ep0c;
         if cfg_ok {
-            if let Some(cd) = desc_read(ca, HID_CFG_READ_LEN as usize) {
+            // **M82-HWFIX 硬件批 c 揭雷收口**：desc_read 定长 34 B 界
+            // ——96 B 配置链读回恒 None 死域（实机复合 dongle/报告谱判
+            // 读永不兑现；QEMU boot mouse 回退谱字节同一故 S8 零显形）
+            // → desc_read_ext 128 B 宽读回承载。
+            if let Some(cd) = desc_read_ext(ca, HID_CFG_READ_LEN as usize) {
                 if let Some(hi) = hid_find_iface(&cd[..HID_CFG_READ_LEN as usize]) {
                     if (1..=64).contains(&hi.maxpkt) && (1..=255).contains(&hi.interval) {
                         proto = hi.proto;
@@ -2740,6 +2985,302 @@ fn tablet_attach(dev: &mut XhciDev, frames: &FrameAllocator) -> bool {
     true
 }
 
+/// RTL8152 USB 网卡枚举臂（M82-HWFIX 硬件批 c——承用户令「rtl8152
+/// USB 网卡不识别」；r8152.c 驱动谱同源）：PORTSC 四次走查跳过主器件
+/// 口/mouse 口/tablet 口 → Enable Slot → Address Device（RouteString 0
+/// ——直连根口域）→ 设备描述符 VID/PID 识别闸（0x0BDA + 0x8152/0x8153
+/// ——非 Realtek soft 退让零扰）→ 配置描述符链宽读回 + 端点三元组走
+/// 查（bulk IN/OUT + intr IN）→ Configure Endpoint（EP1 IN bulk rx +
+/// EP2 OUT bulk tx——QEMU ET 枚举 6/2 型）→ SET_CONFIGURATION(1)（真机
+/// 配置态使能——QEMU 域冗余 no-data 零扰）→ PLA_IDR MAC 读回（厂商
+/// 寄存器读 0xC0/0x05——识别兑现取证面）。
+///
+/// 返回：`true` = 兑现或器件缺席/非 Realtek（soft 域——rtl8152_slot
+/// 保持 0 或挂账记档零扰）；`false` = 在位 Realtek 枚举失（fail-
+/// visible——bring-up None 同谱纪律）。
+fn rtl8152_attach(dev: &mut XhciDev, frames: &FrameAllocator) -> bool {
+    // (n1) 根口四次走查：跳过主器件口 + mouse 绑定口 + tablet 绑定口
+    //     （缺席域零跳过——移交域与缺席域同谱）。
+    let ports = ((dev.hcs1 >> 24) & 0xFF) as usize;
+    let mut nport: Option<(usize, u32)> = None;
+    for p in 1..=ports {
+        if p == dev.port
+            || (dev.mouse_slot != 0 && p == dev.mouse_port)
+            || (dev.tablet_slot != 0 && p == dev.tablet_port)
+        {
+            continue; // 主器件口 / mouse 口 / tablet 口跳过
+        }
+        let poff = OP_PORTS + PORT_STRIDE * (p - 1);
+        let mut psc = rd32(dev.op, poff);
+        if psc & PSC_PP == 0 {
+            wr32(dev.op, poff, psc | PSC_PP); // 上电
+            psc = rd32(dev.op, poff);
+        }
+        if psc & PSC_CCS == 0 {
+            continue; // 器件缺席——端口跳过
+        }
+        if psc & PSC_PED == 0 {
+            wr32(dev.op, poff, psc | PSC_PR);
+            let pr_deadline = ostd::time::now() + RESET_BUDGET;
+            while ostd::time::now() < pr_deadline {
+                psc = rd32(dev.op, poff);
+                if psc & PSC_PRC != 0 || psc & PSC_PED != 0 {
+                    break;
+                }
+                core::hint::spin_loop();
+            }
+            wr32(dev.op, poff, rd32(dev.op, poff) | PSC_PRC | PSC_CSC);
+            psc = rd32(dev.op, poff);
+        }
+        if psc & PSC_PED != 0 {
+            nport = Some((p, (psc >> PSC_SPEED_SHIFT) & 0xF));
+            break;
+        }
+    }
+    let Some((p, nspeed)) = nport else {
+        // 器件缺席——soft 域零扰（rtl8152_slot = 0，车道缺席如实记账）。
+        crate::console::serial_log_bytes(b"xhci-rtl8152: absent, soft skip\n");
+        return true;
+    };
+    dev.rtl8152_port = p;
+    // (n2) Enable Slot → rtl8152 slot 兑现。
+    let Some((nslot, _trb)) = cmd_submit(dev, 0, 0, 0, TRB_ENABLE_SLOT, 0) else {
+        return false;
+    };
+    if nslot == 0 || nslot == dev.slot {
+        return false; // 零槽/重复槽——fail-visible
+    }
+    dev.rtl8152_slot = nslot;
+    // (n3) 输出上下文 + DCBAA 预布点 + EP0/rx/tx 传输环 + rx 数据帧。
+    let Some(n_octx) = frames.alloc() else {
+        return false;
+    };
+    frame_zero(n_octx, 1024);
+    dev.rtl8152_octx = n_octx;
+    frame_wr64(dev.dcbaa, nslot as usize * 8, n_octx);
+    let Some(n_ep0) = frames.alloc() else {
+        return false;
+    };
+    frame_zero(n_ep0, RING_N * TRB_BYTES);
+    dev.rtl8152_ep0 = RingState::new(n_ep0);
+    let Some(n_rx) = frames.alloc() else {
+        return false;
+    };
+    frame_zero(n_rx, RING_N * TRB_BYTES);
+    dev.rtl8152_rx = RingState::new(n_rx);
+    let Some(n_tx) = frames.alloc() else {
+        return false;
+    };
+    frame_zero(n_tx, RING_N * TRB_BYTES);
+    dev.rtl8152_tx = RingState::new(n_tx);
+    let Some(n_rx_data) = frames.alloc() else {
+        return false;
+    };
+    frame_zero(n_rx_data, RTL8152_RX_BUF);
+    dev.rtl8152_rx_data = n_rx_data;
+    // (n4) Address Device（RouteString 0——直连根口 p；EP0 maxpkt 速度
+    //      域：HS(3)=64 / 其余=8——r8152 为 USB2 高速器件真机谱）。
+    let ictx = dev.ictx;
+    let slot_off = 32usize;
+    let ep0_maxpkt: u32 = if nspeed == 3 { 64 } else { 8 };
+    frame_zero(ictx, 32 + EP_CTX_STRIDE * (EP2OUT_IDX + 1));
+    frame_wr32(ictx, 4, ADD_SLOT | ADD_EP0);
+    frame_wr32(ictx, slot_off, nspeed << SL_SPEED_SHIFT);
+    frame_wr32(
+        ictx,
+        slot_off + 4,
+        1u32 << SL_ENTRIES_SHIFT | (p as u32) << SL_PORT_SHIFT,
+    );
+    frame_wr32(ictx, slot_off + 8, (p as u32) << SL_ROOT_SHIFT);
+    let ep0_off = 32 + EP_CTX_STRIDE;
+    frame_wr32(
+        ictx,
+        ep0_off + 4,
+        (3u32 << EP_CERR_SHIFT)
+            | (EP_TYPE_CONTROL << EP_TYPE_SHIFT)
+            | (ep0_maxpkt << EP_MAXPKT_SHIFT),
+    );
+    frame_wr64(ictx, ep0_off + 8, n_ep0 | u64::from(EP_DCS));
+    frame_wr32(ictx, ep0_off + 16, 8);
+    let Some(ictx_lo) = u32::try_from(ictx).ok() else {
+        return false;
+    };
+    let Some((aslot, _trb)) = cmd_submit(dev, ictx_lo, 0, 0, TRB_ADDRESS_DEVICE, nslot) else {
+        return false; // Address Device 失——fail-visible
+    };
+    if aslot != nslot {
+        return false; // slot 失配——fail-visible
+    }
+    let n_dev_ctx = frame_rd64(dev.dcbaa, nslot as usize * 8) & !0xF;
+    let slot_state = (frame_rd32(n_dev_ctx, 3 * 4) >> SL_STATE_SHIFT) & 0x7;
+    if slot_state != SL_STATE_ADDRESSED {
+        return false; // Addressed 未兑现——fail-visible
+    }
+    // (n5) 设备描述符 VID/PID 识别闸（非 Realtek = soft 退让零扰——
+    //      槽位挂账记档：v0 无 Disable Slot 命令面）。
+    let Some(da) = frames.alloc() else {
+        return false;
+    };
+    let mut n_ep0s = dev.rtl8152_ep0;
+    let (_pa, _sa, desc_ok) = ctl_data_status(
+        dev,
+        nslot,
+        &mut n_ep0s,
+        GET_DESCRIPTOR_RT,
+        GET_DESCRIPTOR_REQ,
+        0x0100,
+        0,
+        DEV_DESC_LEN,
+        &[(da, u32::from(DEV_DESC_LEN))],
+    );
+    dev.rtl8152_ep0 = n_ep0s;
+    if !desc_ok {
+        return false; // 描述符读失——fail-visible
+    }
+    let Some(dd) = desc_read(da, DEV_DESC_LEN as usize) else {
+        return false;
+    };
+    let Some(pid) = rtl8152_match_dev(&dd) else {
+        crate::console::serial_log_bytes(b"xhci-rtl8152: non-realtek, soft skip\n");
+        dev.rtl8152_slot = 0; // 未命中让渡（识别闸 fail-visible 记档）
+        return true;
+    };
+    dev.rtl8152_pid = pid;
+    // (n6) 配置描述符链宽读回（96 B——desc_read_ext 128 B 域承载）+
+    //      端点三元组走查（bulk IN=rx / bulk OUT=tx / intr IN=link）。
+    let Some(ca) = frames.alloc() else {
+        return false;
+    };
+    let mut n_ep0c = dev.rtl8152_ep0;
+    let (_pa2, _sa2, cfg_ok) = ctl_data_status(
+        dev,
+        nslot,
+        &mut n_ep0c,
+        GET_DESCRIPTOR_RT,
+        GET_DESCRIPTOR_REQ,
+        0x0200,
+        0,
+        HID_CFG_READ_LEN,
+        &[(ca, u32::from(HID_CFG_READ_LEN))],
+    );
+    dev.rtl8152_ep0 = n_ep0c;
+    let iface = if cfg_ok {
+        desc_read_ext(ca, HID_CFG_READ_LEN as usize)
+            .and_then(|cd| rtl8152_find_iface(&cd[..HID_CFG_READ_LEN as usize]))
+    } else {
+        None
+    };
+    let Some(iface) = iface else {
+        crate::console::serial_log_bytes(b"xhci-rtl8152: no bulk ifaces, soft skip\n");
+        dev.rtl8152_slot = 0; // 端点域不闭包——让渡（v0 记档）
+        return true;
+    };
+    // (n7) Configure Endpoint：EP1 IN bulk rx + EP2 OUT bulk tx（ADD 旗
+    //      标 bit3/bit4——EP 上下文索引算术 EP1IN=3/EP2OUT=4；ctx
+    //      entries=5 覆盖 EP2 OUT 域）。
+    frame_zero(ictx, 32 + EP_CTX_STRIDE * (EP2OUT_IDX + 1));
+    frame_wr32(ictx, 4, ADD_SLOT | ADD_EP0 | ADD_EP1 | ADD_EP2);
+    frame_wr32(
+        ictx,
+        slot_off + 4,
+        5u32 << SL_ENTRIES_SHIFT | (p as u32) << SL_PORT_SHIFT,
+    );
+    frame_wr32(
+        ictx,
+        ep0_off + 4,
+        (3u32 << EP_CERR_SHIFT)
+            | (EP_TYPE_CONTROL << EP_TYPE_SHIFT)
+            | (ep0_maxpkt << EP_MAXPKT_SHIFT),
+    );
+    frame_wr64(ictx, ep0_off + 8, n_ep0 | u64::from(EP_DCS));
+    frame_wr32(ictx, ep0_off + 16, 8);
+    let ep1_off = 32 + EP_CTX_STRIDE * EP1IN_IDX;
+    frame_wr32(ictx, ep1_off, 0); // bulk 无 interval 域
+    frame_wr32(
+        ictx,
+        ep1_off + 4,
+        (EP_TYPE_BULK_IN << EP_TYPE_SHIFT) | (iface.rx_maxpkt << EP_MAXPKT_SHIFT),
+    );
+    frame_wr64(ictx, ep1_off + 8, n_rx | u64::from(EP_DCS));
+    frame_wr32(ictx, ep1_off + 16, 64); // Average TRB Length（bulk 域估值）
+    let ep2_off = 32 + EP_CTX_STRIDE * EP2OUT_IDX;
+    frame_wr32(ictx, ep2_off, 0);
+    frame_wr32(
+        ictx,
+        ep2_off + 4,
+        (EP_TYPE_BULK_OUT << EP_TYPE_SHIFT) | (iface.tx_maxpkt << EP_MAXPKT_SHIFT),
+    );
+    frame_wr64(ictx, ep2_off + 8, n_tx | u64::from(EP_DCS));
+    frame_wr32(ictx, ep2_off + 16, 64);
+    let Some((cslot, _trb)) = cmd_submit(dev, ictx_lo, 0, 0, TRB_CONFIGURE_EP, nslot) else {
+        return false; // Configure Endpoint 失——fail-visible
+    };
+    if cslot != nslot {
+        return false; // slot 失配——fail-visible
+    }
+    dev.rtl8152_slot_state = (frame_rd32(n_dev_ctx, 3 * 4) >> SL_STATE_SHIFT) & 0x7;
+    if dev.rtl8152_slot_state != SL_STATE_CONFIGURED {
+        return false; // Configured 未兑现——fail-visible
+    }
+    // (n8) SET_CONFIGURATION(1)——真机配置态使能（厂商寄存器访问前置
+    //      域；QEMU 类/标准请求不门控配置态——冗余 no-data 零扰）。
+    let mut n_ep0cfg = dev.rtl8152_ep0;
+    let _ = ctl_nodata_on(
+        dev,
+        nslot,
+        &mut n_ep0cfg,
+        0x00, // bmRequestType：宿主到设备 + 标准 + 设备域
+        0x09, // bRequest：SET_CONFIGURATION
+        1,
+        0,
+    );
+    dev.rtl8152_ep0 = n_ep0cfg;
+    // (n9) PLA_IDR MAC 读回（厂商寄存器读——r8152.c get_registers 语义：
+    //      wValue=寄存器偏移 / wIndex=MCU 类型 / wLength=8；识别兑现
+    //      取证面）。全零 = PLA_BACKUP 回退域（v0 记档——数据面批次
+    //      承接）。
+    let mut mac = [0u8; 6];
+    if let Some((wv, wi, wl)) = rtl8152_read_req(PLA_IDR, 8, MCU_TYPE_PLA) {
+        if let Some(ma) = frames.alloc() {
+            frame_zero(ma, 8);
+            let mut n_ep0m = dev.rtl8152_ep0;
+            let (_pm, _sm, mac_ok) = ctl_data_status(
+                dev,
+                nslot,
+                &mut n_ep0m,
+                RTL8152_REQT_READ,
+                RTL8152_REQ_REGS,
+                wv,
+                wi,
+                wl,
+                &[(ma, 8)],
+            );
+            dev.rtl8152_ep0 = n_ep0m;
+            if mac_ok {
+                if let Some(mb) = desc_read(ma, 8) {
+                    if let Some(m) = rtl8152_mac_from_pla(&mb) {
+                        mac = m;
+                    }
+                }
+            }
+        }
+    }
+    dev.rtl8152_mac = mac;
+    crate::console::serial_log_bytes(b"xhci-rtl8152: attach ok\n");
+    true
+}
+
+/// RTL8152 在位读面（自检显形域——缺席 None / 在位 Some((pid, mac))；
+/// `STATE_LOCKED` 登记面单读点）。
+pub fn rtl8152_live() -> Option<(u16, [u8; 6])> {
+    let g = STATE_LOCKED.lock();
+    let d = g.as_ref()?;
+    if d.rtl8152_slot == 0 {
+        return None;
+    }
+    Some((d.rtl8152_pid, d.rtl8152_mac))
+}
+
 /// tablet EP1 真件字节流有界轮询（M74-USBPTR——自检域拉取语义：Normal
 /// TRB 击发 + Transfer Event 有界预算轮询〔`XFER_BUDGET` 拍窗〕+ 8 B 帧
 /// 回读 → 首 6 B report 协议报告出域）。**自检窗口专用**——桌面常驻
@@ -2874,6 +3415,23 @@ pub fn desc_read(buf: u64, n: usize) -> Option<[u8; 34]> {
         return None;
     }
     let mut out = [0u8; 34];
+    for (i, b) in out.iter_mut().enumerate().take(n) {
+        // SAFETY: 数据帧域内 1 B volatile 读。
+        *b = unsafe { read_volatile((buf + i as u64) as *const u8) };
+    }
+    Some(out)
+}
+
+/// 描述符帧宽读回（128 B 域——**配置描述符链走查专用**：
+/// `desc_read` 定长 34 B 界外的复合链/厂商扩展描述符域承载；M82-
+/// HWFIX 硬件批 c 揭雷：mouse m6.5 以 96 B 调 `desc_read` 恒 None
+/// ——配置链读回死域，实机复合 dongle/报告谱器件判读永不兑现〔QEMU
+/// boot mouse 回退谱字节同一故 S8 零显形〕——本面收口）。
+pub fn desc_read_ext(buf: u64, n: usize) -> Option<[u8; 128]> {
+    if n == 0 || n > 128 {
+        return None;
+    }
+    let mut out = [0u8; 128];
     for (i, b) in out.iter_mut().enumerate().take(n) {
         // SAFETY: 数据帧域内 1 B volatile 读。
         *b = unsafe { read_volatile((buf + i as u64) as *const u8) };
