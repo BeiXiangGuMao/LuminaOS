@@ -25,9 +25,12 @@
 /// 残窗族既录名单（M64-ANNOUNCE 笔147 名单延续 16→18——M74 vecfont-raster
 /// 入池 18→19；M82 笔1 入池 19→21〔环境域定性：沙箱回收后 QEMU 闭包
 /// 重装 TCG 时序漂移——基线 94579c8 同轮同败实证 + M80/M81 定版域
-/// 绿在案 + 笔1 码域（vgpu/dirty）与两员输入域零交叠〕；轮换域逐轮
-/// 互异判据的名单事实源，smoke/attribute 双消费）。
-pub const ROTATION_POOL: [&str; 21] = [
+/// 绿在案 + 笔1 码域（vgpu/dirty）与两员输入域零交叠〕；M82 笔6 入池
+/// 21→22〔usb-tablet-ep1-real——QMP 注入时敏单发族：M80 定版批 S8 首轮
+/// 单发 + M82 补挂批复跑翻绿在案 + M82 批 c r1 在场/r2-r4 不在场——
+/// 逐轮互异判据 + tablet 码域（M74 USB-PTR）与各批码域零交叠〕；轮换
+/// 域逐轮互异判据的名单事实源，smoke/attribute 双消费）。
+pub const ROTATION_POOL: [&str; 22] = [
     "net-backpressure-icmp",
     "tcp-loop",
     "tcp-retx",
@@ -60,6 +63,12 @@ pub const ROTATION_POOL: [&str; 21] = [
     // 注入时敏单发同谱——真机窗口/环境域挂账谱）。
     "xhci-irq",
     "echo-ghost-verdict",
+    // M82 笔6 入池（21→22）：usb-tablet-ep1-real（QMP input-send-event
+    // 注入时敏单发族——M80 定版批 S8 首轮单发〔复跑翻绿在案〕+ M82
+    // Release 资产补挂批同谱复跑翻绿 + M82 批 c 首轮在场/后三轮不在
+    // 场实录；判据：①M80/M81/M82 定版与批次域多轮绿在案 ②注入臂
+    // QMP 时序窗竞态域（非码域回归）③tablet EP1 车道码域零交叠）。
+    "usb-tablet-ep1-real",
 ];
 
 /// 分级标签（四级——与 M61-LOGATTR 既有 serial-arc 串口径逐字节同谱；
@@ -287,7 +296,7 @@ LUMINA-FAIL-EXIT code=1
 
     #[test]
     fn rotation_pool_shape() {
-        assert_eq!(ROTATION_POOL.len(), 21);
+        assert_eq!(ROTATION_POOL.len(), 22);
         let mut sorted = ROTATION_POOL;
         sorted.sort_unstable();
         let uniq = sorted.windows(2).all(|w| w[0] != w[1]);
@@ -307,7 +316,7 @@ LUMINA-FAIL-EXIT code=1
         let (fails, _) = scan_serial(SERIAL);
         let ev = evidence(SERIAL, &fails);
         let joined = ev.join("\n");
-        assert!(joined.contains("fail=hygiene-batch pool[4]21"));
+        assert!(joined.contains("fail=hygiene-batch pool[4]22"));
         assert!(joined.contains("[FAIL] hygiene-batch")); // ①本体
         assert!(joined.contains("LUMINA-T112-WAKE")); // ②最近前驱标记
         assert!(joined.contains("LUMINA-CENSUS n8")); // ③夹逼窗
@@ -322,6 +331,6 @@ LUMINA-FAIL-EXIT code=1
             pool_verdict("brand-new-item"),
             "NEW（既录名单外——首割候选）"
         );
-        assert_eq!(pool_verdict("tcp-loop"), "pool[1]21");
+        assert_eq!(pool_verdict("tcp-loop"), "pool[1]22");
     }
 }

@@ -4373,26 +4373,34 @@ fn build_bootx64(kit: &EfiKit, workdir: &str, out_efi: &str, grub_cfg: &str) -> 
 
 /// efiboot.img 构建体：FAT ESP 镜像（El Torito EFI 入口 + GPT/ESP USB 域
 /// 承载——mtools mformat/mmd/mcopy 用户态域，4 MiB 容量预算）。
-fn build_efiboot_img(kit: &EfiKit, bootx64: &str, out_img: &str) -> bool {
+/// **M82 笔6 可复现性**：mformat `-N` 确定性卷序列号（缺省随机数域）
+/// 与 SOURCE_DATE_EPOCH 显式传递三命令双承载（mtools 4.0.48 时间戳域
+/// 完整响应实录——目录项/文件项双时戳 + 卷 ID 全域确定性；双构建零差
+/// 异实证）。
+fn build_efiboot_img(kit: &EfiKit, bootx64: &str, out_img: &str, epoch: u64) -> bool {
     let _ = std::fs::remove_file(out_img);
     if std::fs::write(out_img, vec![0u8; 4 * 1024 * 1024]).is_err() {
         eprintln!("[FAIL] iso：efiboot.img 写盘失败：{out_img}");
         return false;
     }
+    let serial = format!("0x{:08X}", epoch & 0xFFFF_FFFF);
     let mut fmt = Command::new(&kit.mformat);
-    fmt.args(["-i", out_img, "::"]);
+    fmt.args(["-i", out_img, "-N", &serial, "::"]);
+    fmt.env("SOURCE_DATE_EPOCH", epoch.to_string());
     if run_logged_cmd("iso-build", &mut fmt) != Some(0) {
         return false;
     }
     for dir in ["::/EFI", "::/EFI/BOOT"] {
         let mut mmd = Command::new(&kit.mmd);
         mmd.args(["-i", out_img, dir]);
+        mmd.env("SOURCE_DATE_EPOCH", epoch.to_string());
         if run_logged_cmd("iso-build", &mut mmd) != Some(0) {
             return false;
         }
     }
     let mut cp = Command::new(&kit.mcopy);
     cp.args(["-i", out_img, bootx64, "::/EFI/BOOT/BOOTX64.EFI"]);
+    cp.env("SOURCE_DATE_EPOCH", epoch.to_string());
     run_logged_cmd("iso-build", &mut cp) == Some(0)
 }
 
@@ -4433,10 +4441,56 @@ fn iso_boot_test(iso_path: &str, domain: &BootDomain) -> bool {
 /// 双固件引导实测（SeaBIOS BIOS / OVMF UEFI 双域——判据三阶
 /// census、BOOTPERF、DESKTOP-BEAT×2 GUI 活体）+ 性能/运行参数落
 /// iso-bootperf-{bios,efi}.log。
+/// **M82 笔6 ISO 可复现性**——时间戳单一事实源（三级：`SOURCE_DATE_
+/// EPOCH` env 显式位〔repro-builds 标准位〕> git HEAD 提交时刻〔同树
+/// 同 commit 恒等〕> 固定基线 1798464000 = 2026-12-28 00:00 UTC〔v0.63.0
+/// 定版日——git 缺席域兜底〕）。
+fn repro_epoch() -> u64 {
+    if let Some(v) = std::env::var("SOURCE_DATE_EPOCH")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+    {
+        return v;
+    }
+    if let Ok(out) = std::process::Command::new("git")
+        .args(["log", "-1", "--format=%ct"])
+        .current_dir(workspace_root())
+        .output()
+    {
+        if out.status.success() {
+            if let Ok(v) = String::from_utf8_lossy(&out.stdout).trim().parse::<u64>() {
+                return v;
+            }
+        }
+    }
+    1_798_464_000 // 2026-12-28 00:00 UTC——v0.63.0 定版基线
+}
+
+/// **M82 笔6 ISO 可复现性**——staging 树 mtime 归一（`std::fs::copy`
+/// 每次刷新 mtime，xorriso `-r -J` 以盘上 mtime 写 ISO9660 目录记录
+/// → 同树重建时间戳域漂移；逐文件/逐目录 set_modified 到 epoch 后双
+/// 构建逐字节对账成立——子树先行 + 目录后置〔目录 mtime 仅在项增删
+/// 时变动的 POSIX 语义——设子项不改父〕）。
+fn normalize_tree_mtime(path: &std::path::Path, t: std::time::SystemTime) {
+    if path.is_dir() {
+        if let Ok(rd) = std::fs::read_dir(path) {
+            for e in rd.flatten() {
+                normalize_tree_mtime(&e.path(), t);
+            }
+        }
+    }
+    if let Ok(f) = std::fs::File::open(path) {
+        let _ = f.set_modified(t); // 目录/文件同域（futimens——Linux 域）
+    }
+}
+
 fn run_iso(boot_test: bool) -> bool {
     let t0 = Instant::now();
     println!("Lumina OS xtask iso —— 可引导 ISO 镜像一键打包");
     let build = build_root();
+    // M82 笔6 可复现时间戳域（单一事实源——EFI 介质构建 + staging 归一
+    // + xorriso 卷时戳三消费点同源）。
+    let epoch = repro_epoch();
     let elf = format!("{build}/target/x86_64-unknown-none/release/lumina-kernel");
     // ① 内核 ELF：缺位则按 S7 同谱构建。
     if !std::path::Path::new(&elf).is_file() {
@@ -4684,7 +4738,7 @@ module2 /boot/DejaVuSansMono.ttf\n\
         println!("[iso] EFI 引导件：BOOTX64.EFI（{bx_size} bytes，memdisk cfg 内嵌 desktop 旗标）");
         // efiboot.img：FAT ESP 镜像（El Torito EFI 入口 + GPT/ESP USB 域）。
         let efiboot = format!("{efi_dir}/efiboot.img");
-        if !build_efiboot_img(kit, &bootx64, &efiboot) {
+        if !build_efiboot_img(kit, &bootx64, &efiboot, epoch) {
             eprintln!("[FAIL] iso：efiboot.img 构建失败（mtools），详见 logs/iso-build.log");
             return false;
         }
@@ -4709,6 +4763,18 @@ module2 /boot/DejaVuSansMono.ttf\n\
             return false;
         }
     }
+    // ⑥-0 **M82 笔6 ISO 可复现性**（承 v0.62.0 挂账「xorriso 卷时间戳域
+    //     差异 → 同树重建 sha 漂移」）：①staging mtime 归一——std::fs::
+    //     copy 每次刷新 mtime，ISO9660 目录记录以盘上 mtime 入卷（-r -J
+    //     域）→ 逐文件 set_modified 到 epoch；②SOURCE_DATE_EPOCH 显式
+    //     传递 xorriso（卷创建/修改时戳域）——双承载后同树双构建 sha256
+    //     逐字节对账成立。epoch 三级事实源：env 显式位 > git HEAD 提交
+    //     时刻 > 固定基线（同树同 commit 恒等——repro-builds 标准位）。
+    let epoch_time = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(epoch);
+    normalize_tree_mtime(std::path::Path::new(&staging), epoch_time);
+    println!(
+        "[iso] 可复现时间戳域：epoch={epoch}（staging mtime 归一 + SOURCE_DATE_EPOCH 双承载）"
+    );
     // ⑥ ISO 构建：xorriso 单一构建器（BIOS El Torito 加 EFI El Torito 双域
     // 随 EFI 套件在位域；isohdpfx 在位即随行 USB BIOS 与 UEFI 双引导形态）。
     let iso_out = format!("{art_dir}/lumina-os-v{ver}.iso");
@@ -4719,6 +4785,9 @@ module2 /boot/DejaVuSansMono.ttf\n\
         iso_cmd.env("LD_LIBRARY_PATH", &clos_lib);
     }
     iso_cmd.args(["-as", "mkisofs"]);
+    // M82 笔6：可复现时间戳域显式传递（Command 缺省继承环境——显式位
+    // 防 env_clear 演化域静默失效；xorriso 1.5.6 卷时戳域消费实录）。
+    iso_cmd.env("SOURCE_DATE_EPOCH", epoch.to_string());
     let isohdpfx = first_existing(&[
         format!("{clos}/usr/lib/ISOLINUX/isohdpfx.bin"),
         "/usr/lib/ISOLINUX/isohdpfx.bin".to_string(),

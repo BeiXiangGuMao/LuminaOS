@@ -1,10 +1,10 @@
 # Lumina OS · 曜光系统
 
 > **100% Rust 打造的桌面操作系统，从裸机引导到 Wayland 桌面，一条工具链直达。**
-> 无 Linux 内核、无 C 运行时依赖、无第三方 OS 组件——234 项裸机自检逐项验尸，
+> 无 Linux 内核、无 C 运行时依赖、无第三方 OS 组件——253 项裸机自检逐项验尸，
 > 每一行金值都有串口证据可查。
 
-[![selftest](https://img.shields.io/badge/selftest-234%2F234-brightgreen)](docs/MATURITY.md)
+[![selftest](https://img.shields.io/badge/selftest-253%2F253-brightgreen)](docs/MATURITY.md)
 [![abi](https://img.shields.io/badge/ABI-v0.27-blue)](crates/bedrock/src/abi.rs)
 [![rust](https://img.shields.io/badge/rust-1.99.0%20%2B%20no__std-orange)](rust-toolchain.toml)
 [![qemu](https://img.shields.io/badge/boot-QEMU%20%7C%20multiboot1-9cf)](#快速开始)
@@ -45,14 +45,14 @@ PLT-GOT 全链）。存储走 AHCI NCQ、网络走 e1000 真件、输入走 xHCI
 
 | 指标 | 值 | 证据面 |
 |---|---|---|
-| 裸机自检 | **244/244**（QEMU 退出码 33 自动验收） | census 逐件账单 + 串口短行内化 |
-| CI 冒烟标记 | S8 required **613** + longrun **621** 双面板 | xtask 逐标记串口断言 |
+| 裸机自检 | **253/253**（QEMU 退出码 33 自动验收） | census 逐件账单 + 串口短行内化 |
+| CI 冒烟标记 | S8 required **656** + longrun **664** 双面板 | xtask 逐标记串口断言 |
 | 宿主单元测试 | 全 workspace 绿（prism 76 / kernel 108 / …） | `cargo test` S4 门禁 |
 | 系统调用 ABI | v0.27 | bedrock::abi 契约表 |
 | 一轮冒烟 | 约 7 分钟（11 阶段 fail-fast） | `cargo run -p xtask -- smoke` |
 | 真机窗口批次 | **R1-R8 实测回填在环**（协议档 v1.4） | docs/REALHW-WINDOW-M48.md |
 
-少数时序敏感自检在宿主高负载下会轮换摆动（残窗族 18 成员既录名单，冷却复跑
+少数时序敏感自检在宿主高负载下会轮换摆动（残窗族 22 成员既录名单，冷却复跑
 口径在案，机器归因分级 ROTATION-POOL——非内核缺陷）。
 
 ## 功能状态
@@ -61,10 +61,10 @@ PLT-GOT 全链）。存储走 AHCI NCQ、网络走 e1000 真件、输入走 xHCI
 |---|---|---|
 | 内核基座 | ✅ 可用 | 内存/进程/SMP/IPC/syscall；swap 换页、进程组/会话、权限与 exec 记账 |
 | 显示与绘制序 | ✅ 可用 | 1080p LFB；堆叠序 zorder 环 → 像素绘制 z 单事实源接线（点谁谁在顶）；**lumina_window v1 常驻真公告**（registry 六目 192 B）+ 客户端域显式堆叠序请求面（registry bind 真车道 + raise/lower/activate + 焦点跟随）；布局政策 Cascade/Tiled 金值；光标 sprite 顶层平面；**物理机专属窗像素级渲染接线**（pmwin 窗槽 → fb 合成执行器窗格：标题带/边框像素面 + 内域透明 HUD，t223 屏域读回金值）|
-| USB（xHCI） | ✅ 可用 | 链式 TRB、中断化、三级集线器级联；HID 键盘/鼠标真件车道；**HID report descriptor 真件解析 + usage 键控精判**（X@1/Y@2/Wheel@3 精确偏移——真件 64 B 五钮三轴对账） |
+| USB（xHCI） | ✅ 可用 | 链式 TRB、中断化、三级集线器级联；HID 键盘/鼠标真件车道；**HID 通用描述符链走查**（复合 dongle/报告谱器件承载——固定偏移雷收口）+ **report descriptor 真件解析 + usage 键控精判**（X@1/Y@2/Wheel@3 精确偏移——真件 64 B 五钮三轴对账）；**RTL8152 USB 网卡识别域**（VID/PID 识别闸 0x0BDA:8152/8153 + bulk IN/OUT 端点三元组走查 + 厂商寄存器访问语义〔OCP 4 B 对齐/64 B 分块〕+ 真件挂载臂〔Address→Configure EP1/EP2→SET_CONFIGURATION→PLA_IDR MAC 读回〕——数据面挂账） |
 | 块设备（AHCI） | ✅ 可用 | 读写扇区、multi-PRDT、FLUSH；NCQ/FPDMA 深度队列与错误恢复；**64 扇区齐宽满额批车道**（8 目×4 KiB 单命令 DMA + 盘外 OOB 探针 fail-visible）；双盘并行车道 |
 | 文件系统 | ✅ 可用 | crystal 格式 v1：WAL、快照、校验和 |
-| shell 与用户程序 | ✅ 可用 | ash 交互 shell；busybox 静态运行；musl 动态程序真执行（自研 ld-lumina.so）；**桌面控制台 26 命令面**（文件族 pwd/cd/ls/cat/mkdir/rm/ren/touch/cp/mv + 历史环/Tab 补全 + **disk/mkfs 挂载链** + **ping/ifconfig 网络面**）；**文本编辑器 v5**（自由滚动 + 增量写 + 查找〔Ctrl+F 步进环绕高亮〕 + 查找替换〔Ctrl+R 双字段/Tab 切换/Enter 单发/Ctrl+A 全量——选区作用域〕 + 选区〔Shift 键族扩展/锚保持/Ctrl+A 全选/Esc 三层分层〕 + 行级剪贴板〔无选区谱〕 + 字符级剪贴板〔选区 Ctrl+C/X/V——跨行序列化/切接/多行原子插入〕 + 撤销栈〔Ctrl+Z 16 拍回滚——堆域快照环〕 + **重做〔Ctrl+Y 前滚——undo/redo 互逆对拍 + 分支退役〕** + 行号栏〔右对齐两列 + 滚动同步〕 + **行跳转〔Ctrl+G 行域——1 基行号/钳末行/视口跟随〕**）+ **文件管理器 v5**（滚动/重命名/右键新建/cp 复制〔目录树递归 + force/skip/keep 覆盖谱〕/mv 移动〔force/skip/keep 覆盖谱〕 + 多选〔Ctrl+点击/Ctrl+A 全选/Ctrl+C/V 跨目录漫游粘贴〕 + 范围选〔Shift+点击锚区间〕 + 拖放〔行拖至目录/上溯行 + **目录源递归搬移** + **Ask 覆盖确认通道〔overwrite y/n〕**〕）on LFS1〔**多源探测链——实机硬盘/AHCI/IDE/ramdisk 兜底**〕 |
+| shell 与用户程序 | ✅ 可用 | ash 交互 shell；busybox 静态运行；musl 动态程序真执行（自研 ld-lumina.so）；**桌面控制台 26 命令面**（文件族 pwd/cd/ls/cat/mkdir/rm/ren/touch/cp/mv + 历史环/Tab 补全 + **disk/mkfs 挂载链** + **ping/ifconfig 网络面**）；**文本编辑器 v6**（**语法高亮底纹**〔Rust 词法 26 词关键词谱 + 字符串/数字/注释四词类——同类段聚合 13 段容量闸 + 底纹带低浓度先绘 + Ctrl+L 开关〕 + 自由滚动 + 增量写 + 查找〔Ctrl+F 步进环绕高亮〕 + 查找替换〔Ctrl+R 双字段/Tab 切换/Enter 单发/Ctrl+A 全量——选区作用域〕 + 选区〔Shift 键族扩展/锚保持/Ctrl+A 全选/Esc 三层分层〕 + 行级剪贴板〔无选区谱〕 + 字符级剪贴板〔选区 Ctrl+C/X/V——跨行序列化/切接/多行原子插入〕 + 撤销栈〔Ctrl+Z 16 拍回滚——堆域快照环〕 + **重做〔Ctrl+Y 前滚——undo/redo 互逆对拍 + 分支退役〕** + 行号栏〔右对齐两列 + 滚动同步〕 + **行跳转〔Ctrl+G 行域——1 基行号/钳末行/视口跟随〕**）+ **文件管理器 v6**（**双窗格**〔Tab 开/切/Esc 分层 + A/B 并列独立目录域〕 + **属性面板**〔右列 168px 玻璃卡——目录聚合/选区聚合/首名项详查〕 + **跨窗格拖放**〔源/目标目录显参 + 同窗格原谱维持〕 + 滚动/重命名/右键新建/cp 复制〔目录树递归 + force/skip/keep 覆盖谱〕/mv 移动〔force/skip/keep 覆盖谱〕 + 多选〔Ctrl+点击/Ctrl+A 全选/Ctrl+C/V 跨目录漫游粘贴〕 + 范围选〔Shift+点击锚区间〕 + 拖放〔行拖至目录/上溯行 + **目录源递归搬移** + **Ask 覆盖确认通道〔overwrite y/n〕**〕）on LFS1〔**多源探测链——实机硬盘/AHCI/IDE/ramdisk 兜底**〕 |
 | 网络 | ✅ 可用 | e1000 真件（**fastboot 桌面域武装——ping/ifconfig 实机即用**）；TCP 全谱（握手/重传/零窗探测/被动关闭/快速重传/SACK/连接表拥塞面）；内核 TCP 回显服务（大载荷 + RTO 重传臂 + 幽灵 SYN 硬化域四件）；DNS（CNAME/缓存）；**ping ICMP 回声命令面 + ifconfig 四元** |
 | GPU 加速车道 | ✅ 可用（实验） | Fill/Blit/Blend 命令面；**桌面渲染接线〔Fill/Blend 批量执行核——与逐像素谱逐位恒等 + GPUDESK 周期证据行〕**；ICD 清单扫描（真机 ICD 收口挂账） |
 | 物理真机 | 🔜 挂账 | R1-R8 真机窗口域实测已回填（v1.4）；物理机专属窗窗面成像 + 像素级渲染接线已落域（真机窗 bit24=1 六窗齐现即像素面上屏）；物理值随物理窗口批次清账 |
