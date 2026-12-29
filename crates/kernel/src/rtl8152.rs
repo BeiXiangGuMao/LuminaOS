@@ -329,6 +329,9 @@ struct DpState {
     pid: u16,
     /// up 兑现旗。
     up: bool,
+    /// 聚合缓冲（堆域——16 KiB：硬件域四帧拼接 / 模拟域器件侧包装；
+    /// 笔1 揭雷：栈上 16 KiB 数组 → 堆域迁移〔内核栈守卫纪律〕）。
+    agg: [u8; AGG_BUF_SZ],
     /// RX 队列（单 URB 多包域——定容 8 槽）。
     q: [[u8; RX_Q_FRAME]; RX_Q_LEN],
     qlen: [u16; RX_Q_LEN],
@@ -573,6 +576,7 @@ pub fn bring_up() -> bool {
         mac: live.1,
         pid: live.0,
         up: false,
+        agg: [0u8; AGG_BUF_SZ],
         q: [[0u8; RX_Q_FRAME]; RX_Q_LEN],
         qlen: [0u16; RX_Q_LEN],
         qhead: 0,
@@ -598,15 +602,23 @@ pub fn tx_frame(data: &[u8]) -> bool {
     let Some(n) = tx_agg_build(data, &mut agg) else {
         return false;
     };
-    // SAFETY: TX 帧域内界内写（n ≤ 8 + 1522 < 4096 帧容）。
-    unsafe {
-        let dst = s.txf as *mut u8;
-        for (k, b) in agg[..n].iter().enumerate() {
-            core::ptr::write_volatile(dst.add(k), *b);
+    if sim_enabled() {
+        // 模拟域：器件侧 tx 聚合解包行为——8 B desc 不上线，帧本体经
+        // e1000 线路替身直发（路由零介入防递归）。
+        if !crate::e1k::tx_frame_hw(&agg[TX_DESC_LEN..n]).is_ok() {
+            return false;
         }
-    }
-    if !crate::xhci::rtl8152_bulk_tx(s.txf, n) {
-        return false;
+    } else {
+        // SAFETY: TX 帧域内界内写（n ≤ 8 + 1522 < 4096 帧容）。
+        unsafe {
+            let dst = s.txf as *mut u8;
+            for (k, b) in agg[..n].iter().enumerate() {
+                core::ptr::write_volatile(dst.add(k), *b);
+            }
+        }
+        if !crate::xhci::rtl8152_bulk_tx(s.txf, n) {
+            return false;
+        }
     }
     TX_FRAMES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     true
@@ -618,33 +630,52 @@ pub fn rx_frame(out: &mut [u8; RX_Q_FRAME]) -> Option<usize> {
     let mut g = DP.lock();
     let s = g.as_mut().filter(|s| s.up)?;
     if s.qcount == 0 {
-        let rxf = s.rxf;
-        let Some(n) = crate::xhci::rtl8152_bulk_rx(&rxf, AGG_BUF_SZ) else {
-            return None; // 零帧快径（NAK/短预算）
-        };
-        RX_URBS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-        // 聚合域读回（四帧拼接——帧内 volatile 读）。
-        let mut agg = [0u8; AGG_BUF_SZ];
-        let per = AGG_BUF_SZ / 4;
-        for (fi, &f) in rxf.iter().enumerate() {
-            let take = n.saturating_sub(fi * per).min(per);
-            // SAFETY: 帧域内界内读。
-            unsafe {
-                let src = f as *const u8;
-                for k in 0..take {
-                    agg[fi * per + k] = core::ptr::read_volatile(src.add(k));
+        let n: usize;
+        if sim_enabled() {
+            // 模拟域：e1000 线路替身直收 → 器件侧 rx 聚合包装（24 B
+            // rx_desc opts1 = 载荷+CRC；短帧补齐 ETH_ZLEN——真机 NIC 对
+            // 短帧的填充行为同谱；ARP 42 B 域承载）→ 解析入队。
+            let Some((f, rn)) = crate::e1k::rx_frame_hw() else {
+                return None; // 零帧快径
+            };
+            RX_URBS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            let plen = rn.clamp(ETH_ZLEN, RX_Q_FRAME);
+            // 器件侧包装含帧尾 CRC 4 B（解析记账 pkt_len 含 CRC——首割
+            // 揭雷：漏 CRC 占位即 used 越界截断 rx+=0 实录）。
+            n = RX_DESC_LEN + plen + CRC_SIZE;
+            s.agg[..n].fill(0);
+            let opts1 = (plen as u32) + CRC_SIZE as u32;
+            s.agg[..4].copy_from_slice(&opts1.to_le_bytes());
+            s.agg[RX_DESC_LEN..RX_DESC_LEN + rn].copy_from_slice(&f[..rn]);
+        } else {
+            let rxf = s.rxf;
+            let Some(got) = crate::xhci::rtl8152_bulk_rx(&rxf, AGG_BUF_SZ) else {
+                return None; // 零帧快径（NAK/短预算）
+            };
+            RX_URBS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            n = got;
+            // 聚合域读回（四帧拼接 → 堆域 agg——帧内 volatile 读）。
+            let per = AGG_BUF_SZ / 4;
+            for (fi, &f) in rxf.iter().enumerate() {
+                let take = n.saturating_sub(fi * per).min(per);
+                // SAFETY: 帧域内界内读。
+                unsafe {
+                    let src = f as *const u8;
+                    for k in 0..take {
+                        s.agg[fi * per + k] = core::ptr::read_volatile(src.add(k));
+                    }
                 }
             }
         }
         let mut pkts = [(0u32, 0u32); RX_Q_LEN];
-        let cnt = rx_agg_parse(&agg[..n], &mut pkts);
+        let cnt = rx_agg_parse(&s.agg[..n], &mut pkts);
         for &(off, len) in pkts.iter().take(cnt) {
             if s.qcount >= RX_Q_LEN {
                 break; // 队列满——fail-cosmetic 丢帧记账
             }
             let slot = (s.qhead + s.qcount) % RX_Q_LEN;
             let take = (len as usize).min(RX_Q_FRAME);
-            s.q[slot][..take].copy_from_slice(&agg[off as usize..off as usize + take]);
+            s.q[slot][..take].copy_from_slice(&s.agg[off as usize..off as usize + take]);
             s.qlen[slot] = take as u16;
             s.qcount += 1;
         }
@@ -659,6 +690,66 @@ pub fn rx_frame(out: &mut [u8; RX_Q_FRAME]) -> Option<usize> {
     s.qcount -= 1;
     RX_PKTS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     Some(n)
+}
+
+/// **M83-RTL8152DP 笔2 模拟域**：e1000 线路替身旗标（QEMU 无 rtl8152
+/// 仿真器件——聚合描述符格式/端口路由/队列逻辑全真，USB bulk 传输与
+/// OCP 寄存器域以 e1000 硬件环替身承载：tx = agg 构建 → 8 B desc 剥离
+/// 〔器件侧解包行为〕→ e1000 直发；rx = e1000 直收 → 24 B rx_desc 包装
+/// 〔opts1 = 载荷+CRC，短帧补齐 ETH_ZLEN——器件侧行为〕→ rx_agg_parse）。
+static SIM: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// 模拟域开关读面。
+pub fn sim_enabled() -> bool {
+    SIM.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+/// 端口在位判读（真件 attach ∨ 模拟域开启——[`crate::e1k::nic_port`]
+/// 消费面；首割揭雷：仅看 xhci 真件在位即把模拟域挡在门外〔T255-SIM
+/// port=0 实录〕）。
+pub fn attached_or_sim() -> bool {
+    crate::xhci::rtl8152_live().is_some() || sim_enabled()
+}
+
+/// 模拟域装配/退役（自检 t255 与引导旗标 `rtl8152sim` 消费面）：开启
+/// = MAC 与 e1000 硬件同源（ARP/IP 一致性锚）+ up 置位 → [`NicPort`]
+/// 接管；关闭 = up 清位 → 端口回 E1k。返回开启兑现（e1000 缺席 = false）。
+pub fn sim_enable(on: bool) -> bool {
+    if on {
+        let Some(hmac) = crate::e1k::mac_hw() else {
+            return false; // 线路替身缺席——模拟域无承载
+        };
+        let mut g = DP.lock();
+        if let Some(s) = g.as_mut() {
+            s.mac = hmac;
+            s.up = true;
+        } else {
+            *g = Some(Box::new(DpState {
+                rxf: [0; 4],
+                txf: 0,
+                scratch_w: 0,
+                scratch_r: 0,
+                mac: hmac,
+                pid: 0,
+                up: true,
+                agg: [0u8; AGG_BUF_SZ],
+                q: [[0u8; RX_Q_FRAME]; RX_Q_LEN],
+                qlen: [0u16; RX_Q_LEN],
+                qhead: 0,
+                qcount: 0,
+            }));
+        }
+        SIM.store(true, core::sync::atomic::Ordering::Relaxed);
+        true
+    } else {
+        SIM.store(false, core::sync::atomic::Ordering::Relaxed);
+        if let Some(s) = DP.lock().as_mut() {
+            s.up = false;
+            s.qcount = 0;
+            s.qhead = 0;
+        }
+        true
+    }
 }
 
 /// 数据面计数读面（取证面——up/TX/RX/URB 四元）。

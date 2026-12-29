@@ -635,10 +635,7 @@ pub fn bring_up(frames: &FrameAllocator) -> Option<E1kDev> {
 /// inet_fetch_http_body → 浏览器 browser_fetch 零改动承载〕；否则 e1000
 /// 缺省后端——QEMU 域字节谱零扰）。
 pub fn nic_port() -> crate::rtl8152::NicPort {
-    crate::rtl8152::port_select(
-        crate::xhci::rtl8152_live().is_some(),
-        crate::rtl8152::is_up(),
-    )
+    crate::rtl8152::port_select(crate::rtl8152::attached_or_sim(), crate::rtl8152::is_up())
 }
 
 pub fn tx_frame(data: &[u8]) -> Result<(), E1kError> {
@@ -646,7 +643,7 @@ pub fn tx_frame(data: &[u8]) -> Result<(), E1kError> {
         return Err(E1kError::BadLen);
     }
     // M83-RTL8152DP 笔1：帧级端口分流（RTL8152 up 域——tx 聚合构建 +
-    // bulk OUT EP2；失败 = LinkDown 同谱错误域）。
+    // bulk OUT EP2〔模拟域 = e1000 线路替身〕；失败 = LinkDown 同谱错误域）。
     if nic_port() == crate::rtl8152::NicPort::Rtl8152 {
         return if crate::rtl8152::tx_frame(data) {
             Ok(())
@@ -654,6 +651,12 @@ pub fn tx_frame(data: &[u8]) -> Result<(), E1kError> {
             Err(E1kError::LinkDown)
         };
     }
+    tx_frame_hw(data)
+}
+
+/// e1000 硬件环直发（**M83-RTL8152DP 笔2 模拟域**：rtl8152 sim 线路替
+/// 身消费面——路由零介入防递归；[`tx_frame`] = 路由 + 本面）。
+pub fn tx_frame_hw(data: &[u8]) -> Result<(), E1kError> {
     let Some(s) = state_mut() else {
         return Err(E1kError::NotUp);
     };
@@ -716,6 +719,12 @@ pub fn rx_frame() -> Option<(E1kFrame, usize)> {
         f[..take].copy_from_slice(&q[..take]);
         return Some((f, take));
     }
+    rx_frame_hw()
+}
+
+/// e1000 硬件环直收（**M83-RTL8152DP 笔2 模拟域**：rtl8152 sim 线路替
+/// 身消费面——路由零介入防递归；[`rx_frame`] = 路由 + 本面）。
+pub fn rx_frame_hw() -> Option<(E1kFrame, usize)> {
     let s = state_mut()?;
     if !s.up {
         return None;
@@ -749,6 +758,12 @@ pub fn mac() -> Option<[u8; 6]> {
     if nic_port() == crate::rtl8152::NicPort::Rtl8152 {
         return crate::rtl8152::mac();
     }
+    mac_hw()
+}
+
+/// e1000 硬件 MAC 直读（**M83-RTL8152DP 笔2 模拟域**：sim 装配时 MAC 同
+/// 源消费——ARP/IP 一致性锚；[`mac`] = 路由 + 本面）。
+pub fn mac_hw() -> Option<[u8; 6]> {
     state_mut().map(|s| s.mac)
 }
 

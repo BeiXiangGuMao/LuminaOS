@@ -114,11 +114,16 @@ const HEAP_SIZE: usize = 12 * 1024 * 1024;
 ///   八命令 + 回滚环覆写〕+ 笔154 FACEPERF t227 行段规划与等价性
 ///   〔段边界/位图 + 逐像素参考谱全区间对账 + 退化域〕，SELFTEST
 ///   225→227/227）。
-const SELFTEST_TOTAL: usize = 254;
+const SELFTEST_TOTAL: usize = 255;
 
 /// M60-SLIRPEXT 外部真会话承接引导旗标（multiboot1 cmdline 含
 /// "netecho" 置位——批跑收口域分流闸）。
 static NETECHO_BOOT: AtomicU64 = AtomicU64::new(0);
+
+/// **M83-RTL8152DP 笔2 模拟域**引导旗标（cmdline 含 "rtl8152sim" → 延后
+/// 服务谱步 9 装配 e1000 线路替身——QEMU/ISO 域「浏览器经 RTL8152 数据
+/// 面访问网址」实测口径；缺省零扰动）。
+static RTL8152_SIM_BOOT: AtomicU64 = AtomicU64::new(0);
 /// M67 桌面常驻域引导旗标：cmdline 含 "desktop" → census 全绿后不退场，
 /// 进桌面常驻环（合成拍 + 心跳显形——ISO 引导默认口径；S8/回归域
 /// 零 cmdline 零扰动）。
@@ -390,6 +395,11 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
         if has_flag {
             NETECHO_BOOT.store(1, Ordering::Release);
             let _ = writeln!(log, "boot: netecho flag armed (cmdline {} bytes)", n);
+        }
+        // M83-RTL8152DP 笔2：rtl8152sim 旗标（模拟域——e1000 线路替身）。
+        if n >= 11 && cmdline[..n].windows(11).any(|w| w == b"rtl8152sim") {
+            RTL8152_SIM_BOOT.store(1, Ordering::Release);
+            let _ = writeln!(log, "boot: rtl8152sim flag armed (cmdline {} bytes)", n);
         }
         // M67 桌面常驻域旗标（ISO 引导默认口径——grub/isolinux cfg 随行）。
         if n >= 7 && cmdline[..n].windows(7).any(|w| w == b"desktop") {
@@ -19917,6 +19927,99 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
     let t254 = t254_run(&mut log);
     report(&mut log, t254, "rtl8152-dataplane");
 
+    /// t255 RTL8152 模拟域 e2e（M83-RTL8152DP 笔2）：SIM/WIRE/BROWSER/
+    /// RESTORE 四段判据——承用户令「模拟，首要任务确保可正常通过浏览器
+    /// 访问网址」（e1000 线路替身：聚合描述符/端口路由/队列全真；ICMP
+    /// 全回环证 TX+RX 双向、浏览器取流证浏览器车道经 RTL8152 数据面）。
+    fn t255_run(log: &mut DualLog) -> bool {
+        let mut ok = true;
+        // ---- SIM 段：模拟域装配 → 端口接管 + MAC 与 e1000 同源 ----
+        let sim_on = rtl8152::sim_enable(true);
+        let port = e1k::nic_port();
+        let mac_same = e1k::mac().is_some() && e1k::mac() == e1k::mac_hw();
+        let (up0, _t0, _r0, _u0) = rtl8152::counters();
+        let sim_ok = sim_on && port == crate::rtl8152::NicPort::Rtl8152 && mac_same && up0;
+        ok &= sim_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T255-SIM on={} port={} mac={} up={}（e1000 线路替身装配：端口接管 Rtl8152 + MAC 同源 + up 兑现——聚合格式/路由/队列全真域）",
+            sim_on as u8,
+            (port == crate::rtl8152::NicPort::Rtl8152) as u8,
+            mac_same as u8,
+            up0 as u8
+        );
+        // ---- WIRE 段：ICMP 全回环（ARP who-has + echo request 经 tx 聚合
+        //      构建 → e1000 直发；应答经 e1000 直收 → rx 聚合包装/解析/
+        //      队列 → rx_dispatch——双向数据面穿透实证）----
+        let (_u1, tx0, rx0, _u2) = rtl8152::counters();
+        let ping = e1k::icmp_ping();
+        let (_u3, tx1, rx1, _u4) = rtl8152::counters();
+        let wire_ok = ping.is_ok() && tx1 > tx0 && rx1 > rx0;
+        ok &= wire_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T255-WIRE ping={} tx+={} rx+={}（ICMP 回环经 RTL8152 车道：TX 聚合构建→e1000 直发 + RX 直收→聚合包装/解析/队列→分派——双向帧流实证）",
+            ping.is_ok() as u8,
+            tx1 - tx0,
+            rx1 - rx0
+        );
+        // ---- BROWSER 段：浏览器取流经 RTL8152 车道（T253 同谱金值体：
+        //      /t255.html → 200 OK + 32 B 体 → 页装载；请求帧 TX 穿越计
+        //      数锚）----
+        {
+            let mut br = DESKBROWSE.lock();
+            br.url = [0; 64];
+            br.url[..10].copy_from_slice(b"/t255.html"); // 10 B（字面量长度雷收口——M78 家族续集）
+            br.ulen = 10;
+        }
+        let (_u5, tx2, _r5, _u6) = rtl8152::counters();
+        let fetched = browser_fetch();
+        let (code, bytes, body_ok, rows) = {
+            let br = DESKBROWSE.lock();
+            let t = br.plens[0].min(96).min(DESKBROWSE_BODY.len());
+            let b = br.nrows >= 1 && br.page[0][..t] == DESKBROWSE_BODY[..t];
+            (br.code, br.bytes, b, br.nrows)
+        };
+        let (_u7, tx3, _r7, _u8) = rtl8152::counters();
+        let browser_ok = fetched && code == 200 && bytes >= 67 && body_ok && rows >= 1 && tx3 > tx2;
+        ok &= browser_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T255-BROWSER fetched={} code={} bytes={} body={} rows={} tx+={}（浏览器经 RTL8152 数据面访问网址：URL→取流→200 OK→HTML 剥离→页装载，请求帧 TX 穿越聚合车道）",
+            fetched as u8,
+            code,
+            bytes,
+            body_ok as u8,
+            rows,
+            tx3 - tx2
+        );
+        // ---- RESTORE 段：模拟域退役 → 端口回 E1k + 硬件直发维持 ----
+        let off = rtl8152::sim_enable(false);
+        let port2 = e1k::nic_port();
+        let up_after = rtl8152::is_up();
+        let hw_tx = e1k::tx_frame(&[0u8; 64]).is_ok();
+        let restore_ok = off && port2 == crate::rtl8152::NicPort::E1k && !up_after && hw_tx;
+        ok &= restore_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T255-RESTORE off={} port={} up={} hw_tx={}（模拟域退役：端口回 E1k + up 清位 + e1000 直发维持——零残留）",
+            off as u8,
+            (port2 == crate::rtl8152::NicPort::E1k) as u8,
+            (!up_after) as u8,
+            hw_tx as u8
+        );
+        if ok {
+            let _ = writeln!(log, "LUMINA-T255-OK");
+        }
+        ok
+    }
+
+    // t255) M83-RTL8152DP 笔2（承用户令「模拟，首要任务确保可正常通过
+    //      浏览器访问网址」）：e1000 线路替身模拟域——ICMP 双向回环 +
+    //      浏览器取流经 RTL8152 数据面车道 + 退役零残留。
+    let t255 = t255_run(&mut log);
+    report(&mut log, t255, "rtl8152-sim-e2e");
+
     // t95) ash 启动链标本流程活体（M40-ASH2 备置 → **M41-笔① 转正**）
     //      ——栈 grow 缺陷族 × syscall entry 致命域修复落域（vmm.rs
     //      pf_hook 入口扩判「U 位 或 CR2 落增长栈窗口域」——CPL0 用户
@@ -30923,7 +31026,17 @@ fn desktop_fastboot_deferred_step(log: &mut DualLog, step: &mut u8) {
             // 补位——e1k/vgpu 同谱：识别域 attach 兑现 + up 序列（exit_
             // oob→first_init→enable→MAC）+ 帧级端口接管〔NicPort〕；器件
             // 缺席〔QEMU 域〕/up 失败 soft 退让零扰——brought=0 如实）。
-            let brought = rtl8152::bring_up();
+            let mut brought = rtl8152::bring_up();
+            if !brought && RTL8152_SIM_BOOT.load(Ordering::Acquire) == 1 {
+                // 模拟域回退（笔2）：真机 up 未兑现 + 引导旗标在位 →
+                // e1000 线路替身装配（QEMU/ISO 域浏览器实测口径）。
+                brought = rtl8152::sim_enable(true);
+                let _ = writeln!(
+                    log,
+                    "LUMINA-RTL8152-SIM armed={} (引导旗标 rtl8152sim——e1000 线路替身：聚合格式/路由/队列全真，USB/OCP 域替身)",
+                    brought as u8
+                );
+            }
             let _ = writeln!(
                 log,
                 "LUMINA-RTL8152-DP brought={} (fastboot 延后域——RTL8152 数据面桌面武装：up 序列 + 帧级端口接管〔浏览器/ping/ifconfig 全栈承载〕)",
