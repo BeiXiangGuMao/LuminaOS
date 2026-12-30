@@ -135,6 +135,78 @@ pub const BYTE_EN_WORD: u16 = 0x33;
 /// 字节使能：全双字（BYTE_EN_DWORD 0xFF——硬件批 c 同值复用）。
 pub const BYTE_EN_DWORD: u16 = 0xFF;
 
+// PHY/MDIO 域（M83-RTL8152DP 笔3——r8152.c ocp_reg_read/write 878-912 +
+// mmd_indirect 3008-3013 + set_speed 2700-2795 + rtl8152_get_speed 1960
+// + intr_callback 1120-1165 实录；MII 常量 = linux/mii.h 标准值）。
+/// PLA GPHY 基址寄存器（ocp_reg 域基址切换——addr & 0xF000 写入）。
+pub const PLA_OCP_GPHY_BASE: u16 = 0xE86C;
+/// OCP MII 基址（MDIO 寄存器 → OCP 地址 = BASE + reg × 2）。
+pub const OCP_BASE_MII: u16 = 0xA400;
+/// OCP EEE 地址寄存器（MMD 间接寻址——FUN_ADDR|dev / FUN_DATA|dev）。
+pub const OCP_EEE_AR: u16 = 0xA41A;
+/// OCP EEE 数据寄存器（MMD 间接数据窗）。
+pub const OCP_EEE_DATA: u16 = 0xA41C;
+/// MMD 寻址相（FUN_ADDR 0x0000）。
+pub const FUN_ADDR: u16 = 0x0000;
+/// MMD 数据相（FUN_DATA 0x4000）。
+pub const FUN_DATA: u16 = 0x4000;
+/// PLA PHY 状态寄存器（rtl8152_get_speed——LINK_STATUS/速度位域）。
+pub const PLA_PHYSTATUS: u16 = 0xE908;
+/// 中断端点链路变更位（INTR_LINK 0x0004——le16 d[0]）。
+pub const INTR_LINK: u16 = 0x0004;
+/// PHYSTATUS 链路在位（LINK_STATUS 0x02）。
+pub const LINK_STATUS: u8 = 0x02;
+/// PHYSTATUS 10 Mbps（_10bps 0x04）。
+pub const SPEED_10: u8 = 0x04;
+/// PHYSTATUS 100 Mbps（_100bps 0x08）。
+pub const SPEED_100: u8 = 0x08;
+/// PHYSTATUS 1000 Mbps（_1000bps 0x10）。
+pub const SPEED_1000: u8 = 0x10;
+/// MII BMCR 寄存器号。
+pub const MII_BMCR: u16 = 0;
+/// MII 广告寄存器号。
+pub const MII_ADVERTISE: u16 = 4;
+/// MII 千兆控制寄存器号。
+pub const MII_CTRL1000: u16 = 9;
+/// BMCR 复位（0x8000）。
+pub const BMCR_RESET: u16 = 0x8000;
+/// BMCR 100 Mbps（0x2000）。
+pub const BMCR_SPEED100: u16 = 0x2000;
+/// BMCR 自协商使能（0x1000）。
+pub const BMCR_ANENABLE: u16 = 0x1000;
+/// BMCR 掉电（0x0800——r8152b_hw_phy_cfg 清位域）。
+pub const BMCR_PDOWN: u16 = 0x0800;
+/// BMCR 自协商重启（0x0200）。
+pub const BMCR_ANRESTART: u16 = 0x0200;
+/// 广告 10 半双工（0x0020）。
+pub const ADVERTISE_10HALF: u16 = 0x0020;
+/// 广告 10 全双工（0x0040）。
+pub const ADVERTISE_10FULL: u16 = 0x0040;
+/// 广告 100 半双工（0x0080）。
+pub const ADVERTISE_100HALF: u16 = 0x0080;
+/// 广告 100 全双工（0x0100）。
+pub const ADVERTISE_100FULL: u16 = 0x0100;
+/// 广告 1000 半双工（0x0100——CTRL1000 域）。
+pub const ADVERTISE_1000HALF: u16 = 0x0100;
+/// 广告 1000 全双工（0x0200——CTRL1000 域）。
+pub const ADVERTISE_1000FULL: u16 = 0x0200;
+/// tx_desc opts1 长度域上限（TX_LEN_MAX 0x3FFFF——器件侧解包掩码）。
+pub const TX_LEN_MAX: u32 = 0x3FFFF;
+/// 10/100 全四相广告掩码（ADVERTISE 10HALF|10FULL|100HALF|100FULL）。
+pub const ADVERTISE_10_100_ALL: u16 =
+    ADVERTISE_10HALF | ADVERTISE_10FULL | ADVERTISE_100HALF | ADVERTISE_100FULL;
+/// TX 聚合队列深度（突发聚合域——定容 8 槽）。
+pub const TX_Q_LEN: usize = 8;
+/// TX 聚合冲刷字节阈（单 URB 4 KiB 帧界保守阈——bulk 单帧域）。
+pub const TX_FLUSH_BYTES: usize = 3072;
+/// 中断端点报告定长（INTBUFSIZE 2）。
+pub const INTR_LEN: usize = 2;
+/// USB RX 缓冲阈值高速谱（r8153_set_rx_agg——1000 Mbps 非 super 域同
+/// RX_THR_HIGH；EARLY_AGG_HIGH 0x0e837a12）。
+pub const EARLY_AGG_HIGH: u32 = 0x0E83_7A12;
+/// USB RX 早期聚合寄存器（USB_RX_EARLY_AGG 0xd42c）。
+pub const USB_RX_EARLY_AGG: u16 = 0xD42C;
+
 // ---------------------------------------------------------------------------
 // 纯函数域（OCP 访问器位移 / 聚合解析构建 / RMW / 路由——t254 判据面）
 // ---------------------------------------------------------------------------
@@ -283,6 +355,143 @@ pub fn up_plan_steps() -> (usize, u16, u16) {
 }
 
 // ---------------------------------------------------------------------------
+// M83-RTL8152DP 笔3 纯函数域：PHY/MDIO 寻址 + 自协商 + TX 多包聚合 +
+// EP3 链路判读（r8152.c 同源——t256 判据面）
+// ---------------------------------------------------------------------------
+
+/// OCP 寄存器地址分解（ocp_reg_read/write 878-912 实录：base = addr &
+/// 0xF000 → PLA_OCP_GPHY_BASE 切换；index = (addr & 0x0FFF) | 0xB000）。
+pub fn ocp_reg_split(addr: u16) -> (u16, u16) {
+    (addr & 0xF000, (addr & 0x0FFF) | 0xB000)
+}
+
+/// MDIO 寄存器 → OCP 地址（r8152_mdio_read/write 907-914：OCP_BASE_MII +
+/// reg × 2）。
+pub fn mdio_addr(reg: u16) -> u16 {
+    OCP_BASE_MII.wrapping_add(reg.wrapping_mul(2))
+}
+
+/// MMD 间接寻址三拍（r8152_mmd_indirect 3008-3013：AR=FUN_ADDR|dev →
+/// DATA=reg → AR=FUN_DATA|dev）——返回 `[(寄存器, 值); 3]` 有序写表。
+pub fn mmd_indirect(dev: u16, reg: u16) -> [(u16, u16); 3] {
+    [
+        (OCP_EEE_AR, FUN_ADDR | dev),
+        (OCP_EEE_DATA, reg),
+        (OCP_EEE_AR, FUN_DATA | dev),
+    ]
+}
+
+/// BMCR 掉电清位（r8152b_hw_phy_cfg 2337-2348：PDOWN 置位即清位回写，
+/// 否则零写——Option 语义）。
+pub fn phy_pdown_clear(bmcr: u16) -> Option<u16> {
+    if bmcr & BMCR_PDOWN != 0 {
+        Some(bmcr & !BMCR_PDOWN)
+    } else {
+        None
+    }
+}
+
+/// MII_ADVERTISE 10/100 四相广告（rtl8152_set_speed autoneg 域——旧广告
+/// 位清零后置位 10HALF|10FULL|100HALF|100FULL）。
+pub fn anar_set_100(anar: u16) -> u16 {
+    (anar & !ADVERTISE_10_100_ALL) | ADVERTISE_10_100_ALL
+}
+
+/// MII_CTRL1000 千兆广告（gmii 域——1000FULL|1000HALF 置位）。
+pub fn gbcr_set_1000(gbcr: u16) -> u16 {
+    (gbcr & !(ADVERTISE_1000HALF | ADVERTISE_1000FULL)) | ADVERTISE_1000HALF | ADVERTISE_1000FULL
+}
+
+/// 自协商重启 BMCR（ANENABLE|ANRESTART；PHY_RESET 旗在位叠加 RESET）。
+pub fn bmcr_an(phy_reset: bool) -> u16 {
+    let v = BMCR_ANENABLE | BMCR_ANRESTART;
+    if phy_reset {
+        v | BMCR_RESET
+    } else {
+        v
+    }
+}
+
+/// BMCR 复位完成判读（set_speed 尾段 50×20 ms 轮询——RESET 位清零）。
+pub fn bmcr_reset_done(bmcr: u16) -> bool {
+    bmcr & BMCR_RESET == 0
+}
+
+/// 中断端点链路变更判读（intr_callback 1154：INTR_LINK 位）。
+pub fn intr_link_change(intr: u16) -> bool {
+    intr & INTR_LINK != 0
+}
+
+/// PLA_PHYSTATUS 判读（rtl8152_get_speed：LINK_STATUS + 速度位域三元）。
+pub fn phy_status(b: u8) -> (bool, u8) {
+    (
+        b & LINK_STATUS != 0,
+        b & (SPEED_10 | SPEED_100 | SPEED_1000),
+    )
+}
+
+/// 速度域 RX 聚合阈值（r8153_set_rx_agg 2064-2095 实录：1000 Mbps 非
+/// super → (RX_THR_HIGH, EARLY_AGG_HIGH)；其余 → (RX_THR_HIGH, 0 零写)）。
+pub fn rx_agg_for(speed: u8, super_speed: bool) -> (u32, u32) {
+    if speed & SPEED_1000 != 0 && !super_speed {
+        (RX_THR_HIGH, EARLY_AGG_HIGH)
+    } else {
+        (RX_THR_HIGH, 0)
+    }
+}
+
+/// TX 多包聚合构建（r8152_tx_agg 1515-1600 全谱：逐包 TX_ALIGN 4 对齐 +
+/// 8 B tx_desc〔opts1 = len|FS|LS〕+ 帧本体；remain ≥ ETH_ZLEN + desc
+/// 界判——装不下的包留队）。返回 `(总字节, 包数)`；空队/首包越界 =
+/// None。
+pub fn tx_agg_build_multi(frames: &[&[u8]], out: &mut [u8]) -> Option<(usize, usize)> {
+    let mut cur = 0usize;
+    let mut n = 0usize;
+    for &f in frames {
+        if f.is_empty() || f.len() > RTL8152_RMS as usize {
+            return None; // 帧界违约——整拍拒收（fail-visible）
+        }
+        cur = (cur + TX_ALIGN - 1) & !(TX_ALIGN - 1);
+        let remain = out.len().saturating_sub(cur);
+        if remain < ETH_ZLEN + TX_DESC_LEN || TX_DESC_LEN + f.len() > remain {
+            break; // 聚合尾界——留队下拍
+        }
+        let opts1 = (f.len() as u32) | TX_FS | TX_LS;
+        out[cur..cur + 4].copy_from_slice(&opts1.to_le_bytes());
+        out[cur + 4..cur + 8].copy_from_slice(&0u32.to_le_bytes());
+        out[cur + TX_DESC_LEN..cur + TX_DESC_LEN + f.len()].copy_from_slice(f);
+        cur += TX_DESC_LEN + f.len();
+        n += 1;
+    }
+    if n == 0 {
+        return None;
+    }
+    Some((cur, n))
+}
+
+/// TX 聚合器件侧解包（模拟域线路替身消费面——真机由器件执行：opts1
+/// 长度域 TX_LEN_MAX 掩码 + align4 步进）。返回 `(帧偏移, 帧长)` 表与
+/// 包数；截断/零长终止。
+pub fn tx_agg_unwrap(agg: &[u8], out: &mut [(u32, u32); TX_Q_LEN]) -> usize {
+    let mut cur = 0usize;
+    let mut n = 0usize;
+    while cur + 4 <= agg.len() {
+        let opts1 = u32::from_le_bytes([agg[cur], agg[cur + 1], agg[cur + 2], agg[cur + 3]]);
+        let plen = (opts1 & TX_LEN_MAX) as usize;
+        if plen == 0 || cur + TX_DESC_LEN + plen > agg.len() {
+            break; // 零长/越界——截断防御
+        }
+        if n >= out.len() {
+            break;
+        }
+        out[n] = ((cur + TX_DESC_LEN) as u32, plen as u32);
+        n += 1;
+        cur = (cur + TX_DESC_LEN + plen + TX_ALIGN - 1) & !(TX_ALIGN - 1);
+    }
+    n
+}
+
+// ---------------------------------------------------------------------------
 // 帧级端口路由（e1k 栈分流——纯函数域）
 // ---------------------------------------------------------------------------
 
@@ -329,6 +538,14 @@ struct DpState {
     pid: u16,
     /// up 兑现旗。
     up: bool,
+    /// TX 聚合队列（**M83 笔3**——突发聚合域：定容 8 槽；≥2 帧即冲刷）。
+    txq: [[u8; RX_Q_FRAME]; TX_Q_LEN],
+    txqlen: [u16; TX_Q_LEN],
+    txqh: usize,
+    txqc: usize,
+    txbytes: usize,
+    /// OCP 寄存器域基址缓存（ocp_reg 基址切换判据——r8152.c tp->ocp_base）。
+    ocp_base: u16,
     /// 聚合缓冲（堆域——16 KiB：硬件域四帧拼接 / 模拟域器件侧包装；
     /// 笔1 揭雷：栈上 16 KiB 数组 → 堆域迁移〔内核栈守卫纪律〕）。
     agg: [u8; AGG_BUF_SZ],
@@ -346,6 +563,16 @@ pub static TX_FRAMES: core::sync::atomic::AtomicU64 = core::sync::atomic::Atomic
 pub static RX_PKTS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 /// 聚合 URB 读回计数（取证面）。
 pub static RX_URBS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+/// TX 聚合 URB 发出计数（**M83 笔3**——多包聚合取证面：URB 数 < 帧数
+/// 即聚合兑现）。
+pub static TX_URBS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+/// 链路缓存（bit0 = LINK_STATUS；bits7-4 = 速度位域——link_poll 更新）。
+static LINK_CACHE: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
+/// TX 聚合 URB 计数读面（t256 取证面）。
+pub fn tx_urbs() -> u64 {
+    TX_URBS.load(core::sync::atomic::Ordering::Relaxed)
+}
 
 /// up 兑现读面（端口路由判读——[`crate::e1k::nic_port`] 消费）。
 pub fn is_up() -> bool {
@@ -576,6 +803,12 @@ pub fn bring_up() -> bool {
         mac: live.1,
         pid: live.0,
         up: false,
+        txq: [[0u8; RX_Q_FRAME]; TX_Q_LEN],
+        txqlen: [0u16; TX_Q_LEN],
+        txqh: 0,
+        txqc: 0,
+        txbytes: 0,
+        ocp_base: 0,
         agg: [0u8; AGG_BUF_SZ],
         q: [[0u8; RX_Q_FRAME]; RX_Q_LEN],
         qlen: [0u16; RX_Q_LEN],
@@ -591,37 +824,110 @@ pub fn bring_up() -> bool {
 
 /// TX 单帧（e1k::tx_frame 分流域——tx 聚合构建 + bulk OUT EP2）。
 pub fn tx_frame(data: &[u8]) -> bool {
-    let g = DP.lock();
-    let Some(s) = g.as_ref().filter(|s| s.up) else {
+    let mut g = DP.lock();
+    let Some(s) = g.as_mut().filter(|s| s.up) else {
         return false;
     };
-    if !frame_fits(data.len()) {
-        return false;
+    if !frame_fits(data.len()) || txq_push(s, data) == 0 {
+        return false; // 帧界违约 / 队列满——fail-visible
     }
-    let mut agg = [0u8; TX_DESC_LEN + RTL8152_RMS as usize];
-    let Some(n) = tx_agg_build(data, &mut agg) else {
+    TX_FRAMES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    // **M83 笔3 聚合冲刷策略**：队列 ≥2 帧即冲刷（突发聚合——TCP
+    // SYN+ACK / DATA+FIN 等同拍簇一 URB 承载）或字节阈逼近单帧 4 KiB
+    // 界；单帧留队至下次 tx_frame/rx_frame 入口/显式 tx_flush（轮询模型
+    // 下毫秒级延迟——栈语义零扰）。
+    if s.txqc >= 2 || s.txbytes >= TX_FLUSH_BYTES {
+        return tx_flush_inner(s);
+    }
+    true
+}
+
+/// TX 队列入队（返回队列深度；0 = 满/帧界违约）。
+fn txq_push(s: &mut DpState, data: &[u8]) -> usize {
+    if s.txqc >= TX_Q_LEN || data.len() > RX_Q_FRAME {
+        return 0;
+    }
+    let slot = (s.txqh + s.txqc) % TX_Q_LEN;
+    s.txq[slot][..data.len()].copy_from_slice(data);
+    s.txqlen[slot] = data.len() as u16;
+    s.txqc += 1;
+    s.txbytes += data.len();
+    s.txqc
+}
+
+/// TX 聚合冲刷（**M83 笔3**：队列全量 → 多包聚合 URB；模拟域经器件侧
+/// 解包模型逐帧上线〔e1000 替身〕；硬件域整 URB bulk OUT EP2）。空队
+/// = true（幂等）。
+fn tx_flush_inner(s: &mut DpState) -> bool {
+    if s.txqc == 0 {
+        return true;
+    }
+    // 队列帧借用（字段分离借用——txq/txqlen 只读）。
+    let mut refs: [&[u8]; TX_Q_LEN] = [&[]; TX_Q_LEN];
+    let (qh, qc) = (s.txqh, s.txqc);
+    for (i, r) in refs.iter_mut().enumerate().take(qc) {
+        let slot = (qh + i) % TX_Q_LEN;
+        let n = s.txqlen[slot] as usize;
+        *r = &s.txq[slot][..n];
+    }
+    let mut agg = [0u8; 4096];
+    let Some((n, pkts)) = tx_agg_build_multi(&refs[..s.txqc], &mut agg) else {
+        // 首包即越界（理论不可达——入队闸已拦）——清队防堵死，记账。
+        s.txqh = 0;
+        s.txqc = 0;
+        s.txbytes = 0;
         return false;
     };
-    if sim_enabled() {
-        // 模拟域：器件侧 tx 聚合解包行为——8 B desc 不上线，帧本体经
-        // e1000 线路替身直发（路由零介入防递归）。
-        if !crate::e1k::tx_frame_hw(&agg[TX_DESC_LEN..n]).is_ok() {
-            return false;
+    let ok = if sim_enabled() {
+        // 模拟域：器件侧解包（opts1 长度域 + align4 步进）→ 逐帧 e1000
+        // 直发——与真机器件行为同构的线路替身。
+        let mut parts = [(0u32, 0u32); TX_Q_LEN];
+        let cnt = tx_agg_unwrap(&agg[..n], &mut parts);
+        let mut all = cnt == pkts;
+        for &(off, len) in parts.iter().take(cnt) {
+            if !crate::e1k::tx_frame_hw(&agg[off as usize..(off + len) as usize]).is_ok() {
+                all = false;
+            }
         }
+        all
     } else {
-        // SAFETY: TX 帧域内界内写（n ≤ 8 + 1522 < 4096 帧容）。
+        // SAFETY: TX 帧域内界内写（n ≤ 4 KiB 帧容——冲刷阈守卫）。
         unsafe {
             let dst = s.txf as *mut u8;
             for (k, b) in agg[..n].iter().enumerate() {
                 core::ptr::write_volatile(dst.add(k), *b);
             }
         }
-        if !crate::xhci::rtl8152_bulk_tx(s.txf, n) {
-            return false;
-        }
+        crate::xhci::rtl8152_bulk_tx(s.txf, n)
+    };
+    if ok {
+        TX_URBS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        s.txqh = (s.txqh + pkts) % TX_Q_LEN;
+        s.txqc = 0;
+        s.txbytes = 0;
+    }
+    ok
+}
+
+/// TX 延迟入队（**M83 笔3** 自检/聚合域消费面——仅入队不冲刷：多帧
+/// 一 URB 聚合实证面；正常栈路径走 [`tx_frame`] 冲刷策略）。
+pub fn tx_frame_deferred(data: &[u8]) -> bool {
+    let mut g = DP.lock();
+    let Some(s) = g.as_mut().filter(|s| s.up) else {
+        return false;
+    };
+    if !frame_fits(data.len()) || txq_push(s, data) == 0 {
+        return false;
     }
     TX_FRAMES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     true
+}
+
+/// TX 显式冲刷（服务谱/自检消费面——队列单帧出队）。
+pub fn tx_flush() -> bool {
+    let mut g = DP.lock();
+    let Some(s) = g.as_mut() else { return false };
+    tx_flush_inner(s)
 }
 
 /// RX 单帧轮询（e1k::rx_frame 分流域——队列空则击发一次 bulk IN
@@ -629,6 +935,9 @@ pub fn tx_frame(data: &[u8]) -> bool {
 pub fn rx_frame(out: &mut [u8; RX_Q_FRAME]) -> Option<usize> {
     let mut g = DP.lock();
     let s = g.as_mut().filter(|s| s.up)?;
+    if s.txqc > 0 {
+        tx_flush_inner(s); // 队列单帧出队（轮询模型 TX 延迟收口）
+    }
     if s.qcount == 0 {
         let n: usize;
         if sim_enabled() {
@@ -732,6 +1041,12 @@ pub fn sim_enable(on: bool) -> bool {
                 mac: hmac,
                 pid: 0,
                 up: true,
+                txq: [[0u8; RX_Q_FRAME]; TX_Q_LEN],
+                txqlen: [0u16; TX_Q_LEN],
+                txqh: 0,
+                txqc: 0,
+                txbytes: 0,
+                ocp_base: 0,
                 agg: [0u8; AGG_BUF_SZ],
                 q: [[0u8; RX_Q_FRAME]; RX_Q_LEN],
                 qlen: [0u16; RX_Q_LEN],
@@ -742,14 +1057,140 @@ pub fn sim_enable(on: bool) -> bool {
         SIM.store(true, core::sync::atomic::Ordering::Relaxed);
         true
     } else {
-        SIM.store(false, core::sync::atomic::Ordering::Relaxed);
         if let Some(s) = DP.lock().as_mut() {
+            if s.txqc > 0 {
+                tx_flush_inner(s); // 退役前队列清空（零帧丢失）
+            }
             s.up = false;
             s.qcount = 0;
             s.qhead = 0;
         }
+        SIM.store(false, core::sync::atomic::Ordering::Relaxed);
         true
     }
+}
+
+// ---------------------------------------------------------------------------
+// M83-RTL8152DP 笔3 活体域：PHY 自协商（MDIO/MMD）+ EP3 链路通知
+// ---------------------------------------------------------------------------
+
+/// OCP 寄存器域写（ocp_reg_write 905-912：GPHY 基址切换〔缓存判读〕+
+/// 0xB000 索引字写）。
+fn ocp_reg_write(addr: u16, data: u16) -> bool {
+    let (base, index) = ocp_reg_split(addr);
+    let cur = DP.lock().as_ref().map(|s| s.ocp_base);
+    if cur != Some(base) && !ocp_write_word(PLA_OCP_GPHY_BASE, base) {
+        return false;
+    }
+    if let Some(s) = DP.lock().as_mut() {
+        s.ocp_base = base;
+    }
+    ocp_write_word(index, data)
+}
+
+/// OCP 寄存器域读（ocp_reg_read 880-894 同谱）。
+fn ocp_reg_read(addr: u16) -> Option<u16> {
+    let (base, index) = ocp_reg_split(addr);
+    let cur = DP.lock().as_ref().map(|s| s.ocp_base);
+    if cur != Some(base) {
+        if !ocp_write_word(PLA_OCP_GPHY_BASE, base) {
+            return None;
+        }
+        if let Some(s) = DP.lock().as_mut() {
+            s.ocp_base = base;
+        }
+    }
+    ocp_read_word(index)
+}
+
+/// MDIO 寄存器读（r8152_mdio_read 912-915：OCP_BASE_MII + reg×2）。
+pub fn mdio_read(reg: u16) -> Option<u16> {
+    ocp_reg_read(mdio_addr(reg))
+}
+
+/// MDIO 寄存器写（r8152_mdio_write 906-910）。
+pub fn mdio_write(reg: u16, val: u16) -> bool {
+    ocp_reg_write(mdio_addr(reg), val)
+}
+
+/// MMD 间接写（r8152_mmd_write 3026-3031：indirect 三拍 + DATA + AR=0）。
+pub fn mmd_write(dev: u16, reg: u16, data: u16) -> bool {
+    for (r, v) in mmd_indirect(dev, reg) {
+        if !ocp_reg_write(r, v) {
+            return false;
+        }
+    }
+    ocp_reg_write(OCP_EEE_DATA, data) && ocp_reg_write(OCP_EEE_AR, 0)
+}
+
+/// PHY 自协商（r8152b_hw_phy_cfg 2337-2348 + rtl8152_set_speed autoneg
+/// 域 2700-2795：PDOWN 清位 → ADVERTISE 10/100 四相 → CTRL1000 千兆广告
+/// → BMCR ANENABLE|ANRESTART|RESET → 复位完成等待〔50×20 ms → 300 tick
+/// 预算〕）。真机域承载；模拟域无 OCP 寄存器 → false 如实。
+pub fn phy_an() -> bool {
+    let Some(bmcr0) = mdio_read(MII_BMCR) else {
+        return false;
+    };
+    if let Some(nb) = phy_pdown_clear(bmcr0) {
+        if !mdio_write(MII_BMCR, nb) {
+            return false;
+        }
+    }
+    let Some(anar0) = mdio_read(MII_ADVERTISE) else {
+        return false;
+    };
+    let Some(gbcr0) = mdio_read(MII_CTRL1000) else {
+        return false;
+    };
+    if !mdio_write(MII_CTRL1000, gbcr_set_1000(gbcr0)) {
+        return false;
+    }
+    if !mdio_write(MII_ADVERTISE, anar_set_100(anar0)) {
+        return false;
+    }
+    if !mdio_write(MII_BMCR, bmcr_an(true)) {
+        return false; // PHY_RESET 旗随行（hw_phy_cfg 置位谱）
+    }
+    let deadline = ostd::time::now() + 300;
+    while ostd::time::now() < deadline {
+        if mdio_read(MII_BMCR).is_some_and(bmcr_reset_done) {
+            return true;
+        }
+        core::hint::spin_loop();
+    }
+    false
+}
+
+/// EP3 链路通知轮询（intr_callback 1120-1165：INTR_LINK 位 → PLA_PHYSTATUS
+/// 速度/链路判读 → 链路缓存更新）。模拟域 = e1000 STATUS.LU 线路替身
+/// （速度域记 1000 Mbps——PCI 千兆 NIC 替身如实）；真机域 = EP3 2 B intr
+/// 轮询；无链路变更通知 = None（零缓存更新）。
+pub fn link_poll() -> Option<(bool, u8)> {
+    if sim_enabled() {
+        let (_ctrl, status) = crate::e1k::link_bits()?;
+        let up = status & 0x02 != 0; // e1000 STATUS.LU（bit1）
+        let st = if up { LINK_STATUS | SPEED_1000 } else { 0 };
+        LINK_CACHE.store(st, core::sync::atomic::Ordering::Relaxed);
+        return Some((up, st & (SPEED_10 | SPEED_100 | SPEED_1000)));
+    }
+    let intr = crate::xhci::rtl8152_intr_poll()?;
+    if !intr_link_change(intr) {
+        return None; // 非链路变更通知——缓存维持
+    }
+    let st = ocp_read_byte(PLA_PHYSTATUS)?;
+    let r = phy_status(st);
+    LINK_CACHE.store(st, core::sync::atomic::Ordering::Relaxed);
+    Some(r)
+}
+
+/// 链路在位读面（link_poll 缓存——LINK_STATUS 位）。
+pub fn link_up() -> bool {
+    LINK_CACHE.load(core::sync::atomic::Ordering::Relaxed) & LINK_STATUS != 0
+}
+
+/// 链路速度读面（缓存速度位域——0 = 未知/断链）。
+pub fn link_speed() -> u8 {
+    LINK_CACHE.load(core::sync::atomic::Ordering::Relaxed) & (SPEED_10 | SPEED_100 | SPEED_1000)
 }
 
 /// 数据面计数读面（取证面——up/TX/RX/URB 四元）。

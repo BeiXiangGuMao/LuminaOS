@@ -114,7 +114,7 @@ const HEAP_SIZE: usize = 12 * 1024 * 1024;
 ///   八命令 + 回滚环覆写〕+ 笔154 FACEPERF t227 行段规划与等价性
 ///   〔段边界/位图 + 逐像素参考谱全区间对账 + 退化域〕，SELFTEST
 ///   225→227/227）。
-const SELFTEST_TOTAL: usize = 255;
+const SELFTEST_TOTAL: usize = 256;
 
 /// M60-SLIRPEXT 外部真会话承接引导旗标（multiboot1 cmdline 含
 /// "netecho" 置位——批跑收口域分流闸）。
@@ -20019,6 +20019,162 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
     //      浏览器取流经 RTL8152 数据面车道 + 退役零残留。
     let t255 = t255_run(&mut log);
     report(&mut log, t255, "rtl8152-sim-e2e");
+
+    /// t256 RTL8152 PHY 自协商 + TX 多包聚合 + EP3 链路通知（M83-
+    /// RTL8152DP 笔3）：PHY/TXAGG/LINK/NEG 四段判据——承用户令「PHY
+    /// 自协商、TX 多包聚合、中断 EP3 通知开始」（r8152.c ocp_reg/mmd/
+    /// set_speed/r8152_tx_agg/intr_callback 同源）。
+    fn t256_run(log: &mut DualLog) -> bool {
+        let mut ok = true;
+        // ---- PHY 段：MDIO/MMD 寻址 + 自协商字值金值 + 速度聚合阈值 ----
+        let (b1, i1) = crate::rtl8152::ocp_reg_split(0xA400);
+        let (b2, i2) = crate::rtl8152::ocp_reg_split(0xB41A);
+        let mmd = crate::rtl8152::mmd_indirect(0x07, 0x3C);
+        let (thr_g, early_g) = crate::rtl8152::rx_agg_for(crate::rtl8152::SPEED_1000, false);
+        let (thr_s, early_s) = crate::rtl8152::rx_agg_for(crate::rtl8152::SPEED_100, false);
+        let phy_an_live = crate::rtl8152::phy_an(); // 模拟/QEMU 域无 OCP——false 如实
+        let mmd_live = crate::rtl8152::mmd_write(0x07, 0x3C, 0x0000); // MMD 写真调用——同域 false
+        let phy_ok = b1 == 0xA000
+            && i1 == 0xB400
+            && b2 == 0xB000
+            && i2 == 0xB41A
+            && crate::rtl8152::mdio_addr(0) == 0xA400
+            && crate::rtl8152::mdio_addr(4) == 0xA408
+            && crate::rtl8152::mdio_addr(9) == 0xA412
+            && mmd[0] == (0xA41A, 0x0007)
+            && mmd[1] == (0xA41C, 0x003C)
+            && mmd[2] == (0xA41A, 0x4007)
+            && crate::rtl8152::phy_pdown_clear(0x0800) == Some(0x0000)
+            && crate::rtl8152::phy_pdown_clear(0x1000).is_none()
+            && crate::rtl8152::anar_set_100(0x0001) == 0x01E1
+            && crate::rtl8152::gbcr_set_1000(0) == 0x0300
+            && crate::rtl8152::bmcr_an(true) == 0x9200
+            && crate::rtl8152::bmcr_an(false) == 0x1200
+            && crate::rtl8152::bmcr_reset_done(0x1200)
+            && !crate::rtl8152::bmcr_reset_done(0x9200)
+            && thr_g == crate::rtl8152::RX_THR_HIGH
+            && early_g == crate::rtl8152::EARLY_AGG_HIGH
+            && thr_s == crate::rtl8152::RX_THR_HIGH
+            && early_s == 0
+            && crate::rtl8152::BMCR_SPEED100 == 0x2000
+            && crate::rtl8152::INTR_LEN == 2
+            && crate::rtl8152::USB_RX_EARLY_AGG == 0xD42C;
+        ok &= phy_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T256-PHY ocp={} mmd={} an={} thr={} live={}/{}（OCP reg 分解 0xA400→(0xA000,0xB400) + MDIO reg×2 + MMD 间接三拍 + ADVERTISE/CTRL1000/BMCR 自协商字值 0x9200 + 速度域聚合阈值——r8152.c 同源；live 无 OCP 域 an/mmd 双 false 如实）",
+            (b1 == 0xA000 && i1 == 0xB400 && crate::rtl8152::mdio_addr(9) == 0xA412) as u8,
+            (mmd[0] == (0xA41A, 0x0007) && mmd[2] == (0xA41A, 0x4007)) as u8,
+            (crate::rtl8152::anar_set_100(0x0001) == 0x01E1
+                && crate::rtl8152::bmcr_an(true) == 0x9200) as u8,
+            (thr_g == crate::rtl8152::RX_THR_HIGH && early_g == crate::rtl8152::EARLY_AGG_HIGH) as u8,
+            phy_an_live as u8,
+            mmd_live as u8
+        );
+        // ---- TXAGG 段：多包聚合构建/器件侧解包金值 + 模拟域三帧一 URB
+        //      实证（TX_URBS +1 < TX_FRAMES +3）----
+        let f1 = [0xA5u8; 64];
+        let f2 = [0x5Au8; 61];
+        let f3 = [0xC3u8; 100];
+        let mut agg = [0u8; 4096];
+        let built = crate::rtl8152::tx_agg_build_multi(&[&f1, &f2, &f3], &mut agg);
+        let mut parts = [(0u32, 0u32); crate::rtl8152::TX_Q_LEN];
+        let unwrapped = built.map(|(n, _)| crate::rtl8152::tx_agg_unwrap(&agg[..n], &mut parts));
+        let o1 = u32::from_le_bytes([agg[0], agg[1], agg[2], agg[3]]);
+        let sim_on = crate::rtl8152::sim_enable(true);
+        let (u0, fr0) = (crate::rtl8152::tx_urbs(), crate::rtl8152::counters().1);
+        let d1 = crate::rtl8152::tx_frame_deferred(&f1);
+        let d2 = crate::rtl8152::tx_frame_deferred(&f2);
+        let d3 = crate::rtl8152::tx_frame_deferred(&f3);
+        let flushed = crate::rtl8152::tx_flush();
+        let (u1, fr1) = (crate::rtl8152::tx_urbs(), crate::rtl8152::counters().1);
+        let txagg_ok = built == Some((252, 3))
+            && unwrapped == Some(3)
+            && parts[0] == (8, 64)
+            && parts[1] == (80, 61)
+            && parts[2] == (152, 100)
+            && o1 == (64 | crate::rtl8152::TX_FS | crate::rtl8152::TX_LS)
+            && sim_on
+            && d1
+            && d2
+            && d3
+            && flushed
+            && u1 - u0 == 1
+            && fr1 - fr0 == 3;
+        ok &= txagg_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T256-TXAGG build={} unwrap={} one_urb={}（三帧 64/61/100 B 聚合 252 B〔align4 步进 (8,64)/(80,61)/(152,100)〕+ 器件侧解包逐位 + 模拟域三帧一 URB：URB +1 / 帧 +3——多包聚合兑现）",
+            (built == Some((252, 3))) as u8,
+            (unwrapped == Some(3) && parts[2] == (152, 100)) as u8,
+            (u1 - u0 == 1 && fr1 - fr0 == 3) as u8
+        );
+        // ---- LINK 段：中断位/PHYSTATUS 判读 + 模拟域 e1000 线路链路
+        //      状态映射（EP3 真机域 absent 如实）----
+        let lc =
+            crate::rtl8152::intr_link_change(0x0004) && !crate::rtl8152::intr_link_change(0x0002);
+        let ps1 = crate::rtl8152::phy_status(0x02 | 0x08);
+        let ps2 = crate::rtl8152::phy_status(0x10);
+        let polled = crate::rtl8152::link_poll();
+        let link_live = crate::rtl8152::link_up();
+        let speed_live = crate::rtl8152::link_speed();
+        let link_ok = lc
+            && ps1 == (true, 0x08)
+            && ps2 == (false, 0x10)
+            && polled == Some((true, crate::rtl8152::SPEED_1000))
+            && link_live
+            && speed_live == crate::rtl8152::SPEED_1000;
+        ok &= link_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T256-LINK intr={} phy={} polled={} speed={}（INTR_LINK 0x0004 + PHYSTATUS LINK/速度位判读 + 模拟域链路映射：e1000 STATUS.LU → link_up + 1000 Mbps 替身域；EP3 intr 真机域挂账）",
+            lc as u8,
+            (ps1 == (true, 0x08) && ps2 == (false, 0x10)) as u8,
+            (polled == Some((true, crate::rtl8152::SPEED_1000))) as u8,
+            speed_live
+        );
+        let _ = crate::rtl8152::sim_enable(false);
+        // ---- NEG 段：解包截断/垃圾/零长 + 构建拒收 + 留队语义 ----
+        let mut junk = [0u8; 16];
+        junk.fill(0xFF);
+        let mut parts_n = [(0u32, 0u32); crate::rtl8152::TX_Q_LEN];
+        let n_junk = crate::rtl8152::tx_agg_unwrap(&junk, &mut parts_n);
+        let n_trunc = crate::rtl8152::tx_agg_unwrap(&[0x40, 0x00, 0x00], &mut parts_n);
+        let n_zero = crate::rtl8152::tx_agg_unwrap(&[0u8; 8], &mut parts_n);
+        let big = [0u8; 1523];
+        let mut small = [0u8; 128]; // 容 1 帧 64 B + desc，不容第 2 帧 61 B
+        let partial = crate::rtl8152::tx_agg_build_multi(&[&f1, &f2], &mut small);
+        let (b3, i3) = crate::rtl8152::ocp_reg_split(0xFFFF);
+        let neg_ok = n_junk == 0
+            && n_trunc == 0
+            && n_zero == 0
+            && crate::rtl8152::tx_agg_build_multi(&[], &mut agg).is_none()
+            && crate::rtl8152::tx_agg_build_multi(&[&big], &mut agg).is_none()
+            && partial == Some((72, 1))
+            && b3 == 0xF000
+            && i3 == 0xBFFF // (0xFFFF & 0x0FFF) | 0xB000——首割期望值雷收口
+            && crate::rtl8152::link_poll().is_none(); // 退役后 EP3 真机域 absent——None 如实
+        ok &= neg_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T256-NEG unwrap={} build_neg={} partial={} ocp_hi={}（器件侧解包垃圾/截断/零长三拒收 + 空队/越界构建拒收 + 128 B 容 1 帧留队语义 (72,1) + OCP 0xFFFF 分解上界 (0xF000,0xBFFF)——fail-visible）",
+            (n_junk == 0 && n_trunc == 0 && n_zero == 0) as u8,
+            (crate::rtl8152::tx_agg_build_multi(&[], &mut agg).is_none()
+                && crate::rtl8152::tx_agg_build_multi(&[&big], &mut agg).is_none()) as u8,
+            (partial == Some((72, 1))) as u8,
+            (b3 == 0xF000 && i3 == 0xBFFF) as u8
+        );
+        if ok {
+            let _ = writeln!(log, "LUMINA-T256-OK");
+        }
+        ok
+    }
+
+    // t256) M83-RTL8152DP 笔3（承用户令「PHY 自协商、TX 多包聚合、中断
+    //      EP3 通知开始」）：MDIO/MMD 寻址 + 自协商 + TX 多包聚合队列 +
+    //      EP3 链路通知。
+    let t256 = t256_run(&mut log);
+    report(&mut log, t256, "rtl8152-phy-txagg-intr");
 
     // t95) ash 启动链标本流程活体（M40-ASH2 备置 → **M41-笔① 转正**）
     //      ——栈 grow 缺陷族 × syscall entry 致命域修复落域（vmm.rs

@@ -241,6 +241,18 @@ pub const ADD_EP1: u32 = 1 << 3;
 /// 输入上下文 ADD 旗标：EP2 OUT（bit4——EP 上下文索引 EP2OUT_IDX=4；
 /// RTL8152 bulk tx 端点域——M82-HWFIX 硬件批 c）。
 pub const ADD_EP2: u32 = 1 << 4;
+/// 输入上下文 ADD 旗标：EP3 IN（bit6——EP 上下文索引 EP3IN_IDX=6；RTL8152
+/// intr link 通知端点域——M83-RTL8152DP 笔3）。
+pub const ADD_EP3: u32 = 1 << 6;
+/// EP 上下文索引：EP3 IN（epid 算术——2×3=6；QEMU `pctx = slot->ctx +
+/// 32*epid` 实录）。
+pub const EP3IN_IDX: usize = 6;
+/// 门铃目标：EP3 IN（epid 同值域）。
+pub const DB_EP3_IN: u32 = 6;
+/// EP 类型：Interrupt IN 真谱（QEMU ET_INTR_IN=7——timed_xfer 域；与既有
+/// EP_TYPE_INTR_IN=6〔QEMU 实为 ET_BULK_IN 即时轮询〕区分：link 通知端
+/// 点取 bInterval 真语义）。
+pub const EP_TYPE_INTR_IN_TRUE: u32 = 7;
 
 // ---------------------------------------------------------------------------
 // 链式 TRB TD 事实源（M59-XHICHD 笔111——QEMU hcd-xhci.c TRB type 枚举实录）
@@ -813,6 +825,17 @@ pub struct XhciDev {
     pub rtl8152_mac: [u8; 6],
     /// RTL8152 Slot State 回读（Configured = 3——取证面）。
     pub rtl8152_slot_state: u32,
+    /// **M83-RTL8152DP 笔3**：RTL8152 EP3 IN intr 传输环产者态（link
+    /// 变更通知域——INTBUFSIZE 2 B）。
+    pub rtl8152_intr: RingState,
+    /// RTL8152 EP3 IN intr 数据缓冲帧基址（2 B 报告域）。
+    pub rtl8152_intr_data: u64,
+    /// RTL8152 intr 端点号（配置描述符走查——0 = 缺席即 EP3 零配置）。
+    pub rtl8152_intr_ep: u8,
+    /// RTL8152 intr wMaxPacketSize（描述符驱动）。
+    pub rtl8152_intr_maxpkt: u32,
+    /// RTL8152 intr bInterval（描述符驱动）。
+    pub rtl8152_intr_interval: u32,
 }
 
 static STATE_LOCKED: ostd::sync::SpinLock<Option<XhciDev>> = ostd::sync::SpinLock::new(None);
@@ -1178,6 +1201,11 @@ pub fn bring_up(frames: &FrameAllocator) -> Option<XhciDev> {
         rtl8152_pid: 0,
         rtl8152_mac: [0; 6],
         rtl8152_slot_state: 0,
+        rtl8152_intr: RingState::new(0),
+        rtl8152_intr_data: 0,
+        rtl8152_intr_ep: 0,
+        rtl8152_intr_maxpkt: 0,
+        rtl8152_intr_interval: 0,
     };
     // (13) EP0/EP1 传输环 + EP1 数据帧 + 输入上下文装配。
     let ep0_ring = frames.alloc()?;
@@ -3175,15 +3203,37 @@ fn rtl8152_attach(dev: &mut XhciDev, frames: &FrameAllocator) -> bool {
         dev.rtl8152_slot = 0; // 端点域不闭包——让渡（v0 记档）
         return true;
     };
+    // (n6.1) **M83-RTL8152DP 笔3**：EP3 IN intr 端点三元组落账 + 环/帧
+    //        装配（link 变更通知域——描述符缺席〔intr_ep=0〕即 EP3 零
+    //        配置轮询面 soft 退让）。
+    if iface.intr_ep != 0 {
+        dev.rtl8152_intr_ep = iface.intr_ep;
+        dev.rtl8152_intr_maxpkt = iface.intr_maxpkt;
+        dev.rtl8152_intr_interval = 10;
+        if let Some(n_intr) = frames.alloc() {
+            frame_zero(n_intr, RING_N * TRB_BYTES);
+            dev.rtl8152_intr = RingState::new(n_intr);
+        }
+        if let Some(n_intr_data) = frames.alloc() {
+            frame_zero(n_intr_data, 8);
+            dev.rtl8152_intr_data = n_intr_data;
+        }
+    }
     // (n7) Configure Endpoint：EP1 IN bulk rx + EP2 OUT bulk tx（ADD 旗
     //      标 bit3/bit4——EP 上下文索引算术 EP1IN=3/EP2OUT=4；ctx
     //      entries=5 覆盖 EP2 OUT 域）。
-    frame_zero(ictx, 32 + EP_CTX_STRIDE * (EP2OUT_IDX + 1));
-    frame_wr32(ictx, 4, ADD_SLOT | ADD_EP0 | ADD_EP1 | ADD_EP2);
+    let has_intr = dev.rtl8152_intr_ep != 0 && dev.rtl8152_intr.base != 0;
+    let ctx_entries: u32 = if has_intr { 7 } else { 5 };
+    frame_zero(ictx, 32 + EP_CTX_STRIDE * (EP3IN_IDX + 1));
+    frame_wr32(
+        ictx,
+        4,
+        ADD_SLOT | ADD_EP0 | ADD_EP1 | ADD_EP2 | if has_intr { ADD_EP3 } else { 0 },
+    );
     frame_wr32(
         ictx,
         slot_off + 4,
-        5u32 << SL_ENTRIES_SHIFT | (p as u32) << SL_PORT_SHIFT,
+        ctx_entries << SL_ENTRIES_SHIFT | (p as u32) << SL_PORT_SHIFT,
     );
     frame_wr32(
         ictx,
@@ -3212,6 +3262,24 @@ fn rtl8152_attach(dev: &mut XhciDev, frames: &FrameAllocator) -> bool {
     );
     frame_wr64(ictx, ep2_off + 8, n_tx | u64::from(EP_DCS));
     frame_wr32(ictx, ep2_off + 16, 64);
+    if has_intr {
+        // **M83-RTL8152DP 笔3**：EP3 IN intr 上下文（link 通知端点——
+        // type 7〔QEMU ET_INTR_IN 真谱〕+ 描述符驱动 maxpkt/interval）。
+        let ep3_off = 32 + EP_CTX_STRIDE * EP3IN_IDX;
+        frame_wr32(
+            ictx,
+            ep3_off,
+            dev.rtl8152_intr_interval << EP_INTERVAL_SHIFT,
+        );
+        frame_wr32(
+            ictx,
+            ep3_off + 4,
+            (EP_TYPE_INTR_IN_TRUE << EP_TYPE_SHIFT)
+                | (dev.rtl8152_intr_maxpkt.clamp(1, 64) << EP_MAXPKT_SHIFT),
+        );
+        frame_wr64(ictx, ep3_off + 8, dev.rtl8152_intr.base | u64::from(EP_DCS));
+        frame_wr32(ictx, ep3_off + 16, 4); // Average TRB Length（2 B 报告域）
+    }
     let Some((cslot, _trb)) = cmd_submit(dev, ictx_lo, 0, 0, TRB_CONFIGURE_EP, nslot) else {
         return false; // Configure Endpoint 失——fail-visible
     };
@@ -3479,6 +3547,41 @@ pub fn rtl8152_bulk_rx(bufs: &[u64; 4], len: usize) -> Option<usize> {
         core::hint::spin_loop();
     }
     None // 预算耗尽（NAK 域——零帧快径）
+}
+
+/// RTL8152 EP3 IN intr 轮询（**M83-RTL8152DP 笔3**——INTBUFSIZE 2 B：Normal
+/// TRB + 门铃 DB_EP3_IN + Transfer Event〔SUCCESS/SHORT_PACKET 双码〕→ 2 B
+/// 小端读回；器件无链路变更即 NAK → 预算耗尽 None〔零通知快径〕）。
+pub fn rtl8152_intr_poll() -> Option<u16> {
+    let mut g = STATE_LOCKED.lock();
+    let dev = g.as_mut()?;
+    if dev.rtl8152_slot == 0 || dev.rtl8152_intr_ep == 0 || dev.rtl8152_intr.base == 0 {
+        return None; // 器件/intr 端点缺席——soft 域
+    }
+    if !dev.rtl8152_intr.has_room(1) {
+        return None;
+    }
+    let _ = dev.rtl8152_intr.post(
+        u32::try_from(dev.rtl8152_intr_data).unwrap_or(0),
+        0,
+        2,
+        (TRB_NORMAL << TRB_TYPE_SHIFT) | TRB_IOC,
+    );
+    doorbell(dev, dev.rtl8152_slot, DB_EP3_IN);
+    let deadline = ostd::time::now() + XFER_BUDGET;
+    while ostd::time::now() < deadline {
+        if let Some((ty, cc, slot, ep, _param)) = ev_pop(dev) {
+            if ty == TRB_TRANSFER_EVENT && slot == dev.rtl8152_slot && ep == DB_EP3_IN {
+                if cc != CC_SUCCESS && cc != CC_SHORT_PACKET {
+                    return None; // 完成码失配 fail-visible
+                }
+                let lo = frame_rd32(dev.rtl8152_intr_data, 0);
+                return Some((lo & 0xFFFF) as u16);
+            }
+        }
+        core::hint::spin_loop();
+    }
+    None // NAK 域——零链路变更通知
 }
 
 /// tablet EP1 真件字节流有界轮询（M74-USBPTR——自检域拉取语义：Normal
