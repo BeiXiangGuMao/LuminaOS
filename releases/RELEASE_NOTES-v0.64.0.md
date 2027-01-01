@@ -1,0 +1,78 @@
+# Lumina OS v0.64.0 发布说明
+
+**M83 开发批——RTL8152 USB 网卡全栈：数据面（rx/tx 聚合 + up 序列 + e1k 帧级端口分流）+ e1000 线路替身模拟域（浏览器经 RTL8152 访问网址 e2e 实证）+ PHY 自协商（MDIO/MMD + 十二拍补丁表）+ TX 多包聚合 + EP3 中断驱动化**
+
+- 发布日期：2026-01-01
+- 前序版本：v0.63.0（tag `v0.63.0`）
+- 本轮 tag：`v0.64.0`
+- ABI：v0.27 维持（零新号）
+- 自检基线：**257/257**（M83 四件入列：t254 `rtl8152-dataplane` + t255 `rtl8152-sim-e2e` + t256 `rtl8152-phy-txagg-intr` + t257 `rtl8152-phy-patch-intr`）；CI 双面板 S8 required **675** + longrun **683**；自检账本容量 256→512 件
+- ISO：`lumina-os-v0.64.0.iso`（14,336 KiB 双固件 BIOS+UEFI x64 + isohybrid USB 形态）sha256 `6f02623a072d5ec9f186a60aacb23fbf462cedf1ac626d8f4f1d4b8a4984c3f9`（构建行 = 实文件 = .iso.sha256 三方逐位对账；同树双构建逐字节一致）
+
+## 一、本轮主旨
+
+承用户令的 M83 开发批：**RTL8152 数据面（rx 聚合与 pulse 接线），要
+求可正常通过浏览器访问网址；模拟，首要任务确保浏览器可访问网址；
+PHY 自协商、TX 多包聚合、中断 EP3 通知；完整 PHY 补丁表与中断驱动
+化；完成 ISO 打包**——RTL8152 从“识别”升格“全栈数据面”：RX/TX 聚
+合描述符、up 寄存器序列、帧级端口分流承载现有协议栈与浏览器；在
+QEMU 域以 e1000 作线路替身建立模拟域，浏览器经 RTL8152 车道访问网
+址 e2e 实证；PHY 自协商与十二拍补丁表、TX 多包聚合、EP3 中断驱动
+化逐笔落地。
+
+## 二、笔1：RTL8152 数据面（t254）
+
+- **RX 聚合解析**：24 B rx_desc + 长度域掩码 + ETH_ZLEN 短包终止 +
+  CRC 剥除 + 8 字节对齐步进 + 越界截断防御（r8152.c rx_bottom 同源）；
+- **TX 聚合构建**：8 B tx_desc（opts1 = len|FS|LS）+ 帧本体；
+- **OCP 访问器**：4 B 对齐 dword + 位移 + 字节使能 0x11/0x33/0xFF；
+- **up 序列**：exit_oob → nic 复位 → FIFO 阈值 → RMS/TCR0 → RX 聚合
+  使能 → RE|TE → MAC 落盘（19 拍）；
+- **e1k 帧级端口分流**：NicPort——RTL8152 up 即接管 ARP/DHCP/ICMP/
+  TCP/pulse/ConnTable/inet_fetch_http_body，浏览器 browser_fetch 零改
+  动承载；e1000 缺省域字节谱零扰。
+
+## 三、笔2：模拟域（t255）
+
+- **e1000 线路替身**：聚合描述符格式/端口路由/队列逻辑全真，USB
+  bulk 与 OCP 寄存器域由替身承载（tx 剥离描述符直发；rx 包装 rx_desc
+  含 CRC 与短帧填充后解析）；
+- **e1k 硬件直发/直收/MAC 三面拆分**：路由零介入防递归；
+- **引导旗标 `rtl8152sim`**：ISO/QEMU 引导命令行加该旗标，桌面浏览器
+  即经模拟的 RTL8152 车道访问网址；
+- **浏览器 e2e 实证**：URL → 取流 → 200 OK → HTML 剥离 → 页装载
+  rows=1，请求帧 13 个穿越聚合车道；ICMP 双向 rx+=12 证 RX 聚合路径。
+
+## 四、笔3：PHY 自协商 + TX 多包聚合 + EP3 链路通知（t256）
+
+- **MDIO/MMD 寻址**与自协商序列（PDOWN 清位 → 10/100 四相广告 → 千
+  比特广告 → BMCR ANENABLE|ANRESTART|RESET → 复位等待）；
+- **TX 多包聚合**：align4 步进 + 留队语义 + 器件侧解包模型 + 8 槽队列
+  与冲刷策略（≥2 帧合并一个 URB——模拟域三帧一 URB 实证）；
+- **EP3 链路通知**：端点装配 + INTR_LINK → PLA_PHYSTATUS 链路/速度
+  判读 + 模拟域 e1000 链路状态映射。
+
+## 五、笔4：完整 PHY 补丁表 + EP3 中断驱动化（t257）
+
+- **r8153_hw_phy_cfg 十二拍逐行转写**：ADC 配置 → PDOWN 清位 → V03
+  门控 EEE → 电源/降速三 RMW → SRAM 阻抗 → PHY 电源 → SRAM LPF/幅度
+  ×3 → RESET 旗；类型化步骤表 + 影子寄存器模拟器 + 真机执行器；
+- **EP3 中断驱动化**：阻塞轮询退役，改武装一次 + 事件环单目收割
+  （xHCI 中断通知触发、零忙等、ISR 零锁纪律）；
+- **自检账本 512 件扩容**（总数 257 越过旧 256 界——首割揭雷翻账）。
+
+## 六、测试实录
+
+- 宿主门禁 check 七段 **7/7 PASS** + clippy 零告警 + xtask 12/12；
+- S8 冒烟多轮：T254-T257 四自检标记恒绿 + T253 浏览器车道恒绿 +
+  败件全既录池内零 NEW-FAIL（残窗族轮转谱——机器归因 ROTATION-POOL）；
+- ISO v0.64.0 双域 boot-test：BIOS 与 EFI 域判据三阶（census /
+  BOOTPERF / DESKTOP-BEAT×2）见 download/ 日志；
+- 可复现性：同树双构建 sha256 逐字节一致。
+
+## 七、挂账
+
+- 真机域 RTL8152 四面实测（up 序列 OCP / 数据面 bulk URB / 十二拍
+  PHY 补丁 / EP3 中断通知）——QEMU 零覆盖，真机窗口复核；
+- RTL_VER 版本判读面（V03 门控 v0 以参数承载）；
+- 承前挂账不变（GPU 硬件队列 / 实机域复核 / S8 严格绿轮域）。
