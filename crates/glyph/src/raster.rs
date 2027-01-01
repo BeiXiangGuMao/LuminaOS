@@ -161,6 +161,89 @@ pub const ICONS: &[IconDef] = &[
         ],
     },
     // network：三点拓扑（中顶点 + 双叶 + 两条连线）
+    // tasks：任务清单（三行递减 + 行首方点——M83 排障批 Dock 入坞）
+    IconDef {
+        name: "tasks",
+        prims: &[
+            Prim::Rect {
+                x: 4.0,
+                y: 6.0,
+                w: 3.0,
+                h: 3.0,
+            },
+            Prim::Line {
+                x1: 10.0,
+                y1: 7.0,
+                x2: 20.0,
+                y2: 7.0,
+            },
+            Prim::Rect {
+                x: 4.0,
+                y: 11.0,
+                w: 3.0,
+                h: 3.0,
+            },
+            Prim::Line {
+                x1: 10.0,
+                y1: 12.0,
+                x2: 18.0,
+                y2: 12.0,
+            },
+            Prim::Rect {
+                x: 4.0,
+                y: 16.0,
+                w: 3.0,
+                h: 3.0,
+            },
+            Prim::Line {
+                x1: 10.0,
+                y1: 17.0,
+                x2: 16.0,
+                y2: 17.0,
+            },
+        ],
+    },
+    // browser：浏览器窗（外框 + 标题栏 + 地址点——M83 排障批 Dock 入坞）
+    IconDef {
+        name: "browser",
+        prims: &[
+            Prim::Rect {
+                x: 4.0,
+                y: 5.0,
+                w: 16.0,
+                h: 14.0,
+            },
+            Prim::Line {
+                x1: 4.0,
+                y1: 9.0,
+                x2: 20.0,
+                y2: 9.0,
+            },
+            Prim::Circle {
+                cx: 7.0,
+                cy: 7.0,
+                r: 1.0,
+            },
+            Prim::Line {
+                x1: 10.0,
+                y1: 7.0,
+                x2: 17.0,
+                y2: 7.0,
+            },
+            Prim::Line {
+                x1: 8.0,
+                y1: 13.0,
+                x2: 16.0,
+                y2: 13.0,
+            },
+            Prim::Line {
+                x1: 8.0,
+                y1: 16.0,
+                x2: 13.0,
+                y2: 16.0,
+            },
+        ],
+    },
     IconDef {
         name: "network",
         prims: &[

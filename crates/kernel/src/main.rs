@@ -14590,14 +14590,14 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
         let icon_ok = ["search", "network", "power", "home"]
             .iter()
             .all(|n| glyph::raster::find(n).is_some())
-            && FLUID_DOCK_ICONS.len() == 5
+            && FLUID_DOCK_ICONS.len() == 7
             && FLUID_DOCK_ICONS
                 .iter()
                 .all(|n| glyph::raster::find(n).is_some())
-            && FLUID_DOCK_TIPS.len() == 5;
+            && FLUID_DOCK_TIPS.len() == 7;
         let _ = writeln!(
             log,
-            "LUMINA-T225-ICON icons={icon_ok} dock_slots=5（icon 段——glyph 注册表扩容 search/network/power/home 四枚 + Dock 名册五槽全在册〔24 源网格同源缩放纪律——宿主锚点测试双面随改〕）"
+            "LUMINA-T225-ICON icons={icon_ok} dock_slots=7（icon 段——glyph 注册表扩容 search/network/power/home/tasks/browser 六枚 + Dock 名册七槽全在册〔M83 排障批 Tasks/Browser 入坞〕〔24 源网格同源缩放纪律——宿主锚点测试双面随改〕）"
         );
         ok &= icon_ok;
         // (d) SEMANTIC——Dock 三态语义核全谱（启动器语义单源）。
@@ -21615,24 +21615,41 @@ fn desktop_face_paint_card() {
 /// Dock 图标槽几何（M72 流曜 3.4/5.1 + M74-STREAM 语义联动扩容：五槽
 /// terminal/folder/record/network/close——四 app + close-all，48 档同源
 /// 网格；返回 (dock_x, dock_y, dock_w, slot_x[i])）。
-fn fluid_dock_geometry() -> (i32, i32, i32, [i32; 5]) {
+fn fluid_dock_geometry() -> (i32, i32, i32, [i32; 7]) {
     let w = crate::fb::width() as i32;
     let h = crate::fb::height() as i32;
-    let dock_w = 24 * 2 + FLUID_ICON_PITCH * 5;
+    let dock_w = 24 * 2 + FLUID_ICON_PITCH * FLUID_DOCK_ICONS.len() as i32; // 七槽随名册（M83 排障批）
     let dock_x = (w - dock_w) / 2;
     let dock_y = h - FLUID_DOCK_H - FLUID_DOCK_LIFT;
-    let mut slots = [0i32; 5];
+    let mut slots = [0i32; 7];
     for (i, s) in slots.iter_mut().enumerate() {
         *s = dock_x + 24 + i as i32 * FLUID_ICON_PITCH;
     }
     (dock_x, dock_y, dock_w, slots)
 }
 
-/// Dock 图标名册（glyph 注册表键序——5.1 48 档；M74 第四 app = network）。
-const FLUID_DOCK_ICONS: [&str; 5] = ["terminal", "folder", "record", "network", "close"];
+/// Dock 图标名册（glyph 注册表键序——5.1 48 档；M74 第四 app = network；
+/// **M83 排障批 5→7 槽**：Tasks/Browser 两窗入坞〔承用户令「有些软件并
+/// 没有在桌面或者下栏出现」——原谱 Editor/Tasks 不入 Dock、Browser 仅出
+/// 厂级联位无坞槽〕）。
+const FLUID_DOCK_ICONS: [&str; 7] = [
+    "terminal", "folder", "record", "network", "tasks", "browser", "close",
+];
 
 /// Dock 悬停标签文案（M74-STREAM 语义联动——hover tooltip 域）。
-const FLUID_DOCK_TIPS: [&str; 5] = ["Terminal", "Files", "System", "Network", "Close all"];
+const FLUID_DOCK_TIPS: [&str; 7] = [
+    "Terminal",
+    "Files",
+    "System",
+    "Network",
+    "Tasks",
+    "Browser",
+    "Close all",
+];
+
+/// Dock app 槽 → 窗口索引映射（Tasks = 第五窗〔索引 5〕/ Browser = 第
+/// 六窗〔索引 6〕——Editor 第四窗仍走控制台 `open editor` 域）。
+const DOCK_SLOT_WIN: [usize; FLUID_DOCK_APP_SLOTS] = [0, 1, 2, 3, 5, 6];
 
 /// 相对亮度（0..255 快速域——BT.601 权重整数近似：77/150/28 >> 8）。
 fn fluid_luma(c: u32) -> u32 {
@@ -21937,7 +21954,7 @@ const DESKWIN_TITLES: [&str; DESKWIN_N] = [
 /// Dock 槽位数（M74 五槽谱保持：terminal/folder/record/network/close
 /// ——前三槽 + network 槽 = app 窗 0..3；末槽 = close-all。M76 Editor
 /// 第五 app 不入 Dock〔入口 = 控制台/Files 窗〕——几何零扰动谱）。
-const FLUID_DOCK_APP_SLOTS: usize = 4;
+const FLUID_DOCK_APP_SLOTS: usize = 6; // M83 排障批 4→6（+Tasks +Browser；末槽 close-all 不计）
 
 /// 桌面窗口状态（单写者 = kmain 桌面常驻环——子拍轮询 + 中拍刷新同
 /// 任务语境串行；SpinLock 承载借用窗纪律与既有 statics 同族）。
@@ -25080,8 +25097,11 @@ impl DeskConState {
         if do_shutdown {
             // M82-HWFIX 硬件批 a：ACPI S5 终态（表缺位 fail-visible
             // 回显——证据行已落地）。
-            if !acpi_poweroff_s5() {
-                self.append(b"shutdown: no acpi (fadt/pm1 absent)");
+            // M83 排障批：三态回显（None = 表缺位 / Some = 已写入但仍
+            // 在运行 = S5 未应答〔传统端口回退已发〕——取代静默）。
+            match acpi_poweroff_s5() {
+                None => self.append(b"shutdown: no acpi (fadt/pm1 absent)"),
+                Some(()) => self.append(b"shutdown: S5 not honored (legacy fallback issued)"),
             }
         }
     }
@@ -27028,7 +27048,7 @@ fn deskcon_reboot_pulse() {
 /// \_S5 包解析（缺省回退 (0,0)——QEMU piix4/q35 S5 SLP_TYP=0 域）→
 /// PM1a/PM1b 控制块 SLP_EN(bit13) | SLP_TYP(bits10-12) 写入 → 关机
 /// 终态。表缺位返回 false（调用方 fail-visible 回显域承载）。
-fn acpi_poweroff_s5() -> bool {
+fn acpi_poweroff_s5() -> Option<()> {
     // 双域表源（QEMU fw_cfg blob / 真机 RAM 链——S5 扫描面与 PM1 控制
     // 块域双承载）。
     let (pm1a_cnt, pm1b_cnt, typa, typb) = match ostd::acpi::poweroff_tables() {
@@ -27052,10 +27072,10 @@ fn acpi_poweroff_s5() -> bool {
             let (a, b) = ostd::acpi::s5_parse(&buf).unwrap_or((0, 0));
             (f.pm1a_cnt, f.pm1b_cnt, a, b)
         }
-        None => return false,
+        None => return None,
     };
     if pm1a_cnt == 0 && pm1b_cnt == 0 {
-        return false; // 双控块缺位——fail-visible
+        return None; // 双控块缺位——fail-visible
     }
     // PM1a 先写（主控域）；PM1b 在位随行（部分双控块平台谱）。
     if pm1a_cnt != 0 {
@@ -27066,7 +27086,24 @@ fn acpi_poweroff_s5() -> bool {
         let v = ((typb as u16) << 10) | (1 << 13);
         ostd::hw::ports::write_u16(pm1b_cnt, v);
     }
-    true
+    // **M83 排障批：S5 未应答回退域**（实机〔VMware 等〕SLP_TYP 失配即
+    // 写入无效——旧谱返回 true 后桌面照常 = 用户观感「命令无反应/卡
+    // 死」）。有界等待（~50 tick）：仍在运行即走传统电源端口三谱
+    // （PIIX4 0x604←0x2000 / Bochs 0xB004←0x3400 / VIA 0x4004←0x3400
+    // ——Linux acpi_power_off 回退同谱），再等待仍未关机 = false 回显
+    // （`shutdown: S5 not honored`——fail-visible 取代静默）。
+    let deadline = ostd::time::now() + 50;
+    while ostd::time::now() < deadline {
+        core::hint::spin_loop();
+    }
+    ostd::hw::ports::write_u16(0x604, 0x2000);
+    ostd::hw::ports::write_u16(0xB004, 0x3400);
+    ostd::hw::ports::write_u16(0x4004, 0x3400);
+    let deadline = ostd::time::now() + 50;
+    while ostd::time::now() < deadline {
+        core::hint::spin_loop();
+    }
+    Some(()) // 已写入仍在运行——命令面回显（取代静默）
 }
 
 /// 矩形命中（px,py ∈ [x, x+w) × [y, y+h)）。
@@ -28800,10 +28837,15 @@ fn deskwin_content_system(st: &DeskWinState) {
     let mut n = 0usize;
     vb[n..n + wp.name.len()].copy_from_slice(wp.name.as_bytes());
     n += wp.name.len();
-    vb[n..n + 8].copy_from_slice(b"  (cmd ");
-    n += 8;
-    vb[n..n + 22].copy_from_slice(b"wallpaper <0-3|name>)");
-    n += 22;
+    // 字面量长度雷收口（M83 排障批——实机 Settings 窗 panic 实录：
+    // b"  (cmd " 7 B 误按 8 / b"wallpaper <0-3|name>)" 21 B 误按 22——
+    // 改按字面量实长写入，零硬编码）。
+    let k1 = b"  (cmd ";
+    vb[n..n + k1.len()].copy_from_slice(k1);
+    n += k1.len();
+    let k2 = b"wallpaper <0-3|name>)";
+    vb[n..n + k2.len()].copy_from_slice(k2);
+    n += k2.len();
     row(b"wallpaper", &vb[..n]);
     // modes（分辨率模式表——setres 校验域同源显示）。
     let mut n = 0usize;
@@ -29552,7 +29594,8 @@ fn deskwin_content_browser(st: &DeskWinState) {
     }
     sb[n] = b' ';
     n += 1;
-    sb[n..n + 6].copy_from_slice(b" bytes ");
+    let kb = b" bytes "; // 字面量长度雷收口（7 B 误按 6——Browser 窗 panic 实录）
+    sb[n..n + kb.len()].copy_from_slice(kb);
     n += 6;
     n += put_dec(&mut sb[n..], br.bytes as u64);
     sb[n] = b' ';
@@ -29715,8 +29758,9 @@ fn deskwin_repaint_region(st: &DeskWinState, x0: i32, y0: i32, w: i32, h: i32) {
 fn fluid_dock_active_dots(st: &DeskWinState) {
     let (_, dock_y, _, slots) = fluid_dock_geometry();
     let dot_y = dock_y + FLUID_DOCK_H - 10;
-    for (i, &sx) in slots.iter().enumerate().take(4) {
-        let big = st.open[i] && st.z[0] == i; // 顶置档（8×8）
+    for (i, &sx) in slots.iter().enumerate().take(FLUID_DOCK_APP_SLOTS) {
+        let wi = DOCK_SLOT_WIN[i]; // 槽→窗映射（Tasks/Browser 活性点）
+        let big = st.open[wi] && st.z[0] == wi; // 顶置档（8×8）
         let dot = if big { 8 } else { 6 };
         let cxa = sx + 24 - dot / 2;
         let dot_h = dot;
@@ -29724,7 +29768,7 @@ fn fluid_dock_active_dots(st: &DeskWinState) {
             for dx in 0..dot {
                 let base = fluid_dock_base(dot_y + dy);
                 let inset = if big { 0 } else { 1 };
-                let lit = st.open[i]
+                let lit = st.open[wi]
                     && dx >= inset
                     && dx < dot - inset
                     && dy >= inset
@@ -29827,35 +29871,36 @@ fn deskwin_button_lane(cx: i32, cy: i32) {
                 // M76：Dock app 槽界 = FLUID_DOCK_APP_SLOTS（4——末槽
                 // close-all 勿入 app 分支；Editor 第五窗无 Dock 槽）。
                 if hi < FLUID_DOCK_APP_SLOTS {
-                    match dock_click_action(st.open[hi], st.z[0] == hi) {
+                    let wi = DOCK_SLOT_WIN[hi]; // 槽→窗映射（Tasks/Browser 入坞）
+                    match dock_click_action(st.open[wi], st.z[0] == wi) {
                         0 => {
                             // 三态①：未开 → 开 + 顶置 + 涟漪。**M81-POLISH**：
                             // 弹簧升入动画武装（首帧沉位 24px → SNAPPY
                             // 收敛——iOS 升入感；子拍步进承载）。
-                            st.open[hi] = true;
-                            deskwin_bump(&mut st, hi);
+                            st.open[wi] = true;
+                            deskwin_bump(&mut st, wi);
                             {
                                 let mut a = WIN_ANIM.lock();
-                                a.win = hi as i8;
+                                a.win = wi as i8;
                                 a.p = 0.0;
                                 a.v = 0.0;
                             }
-                            deskwin_paint_one(hi, &st);
+                            deskwin_paint_one(wi, &st);
                             let _ = crate::fb::fb_compose_tick();
                         }
                         1 => {
                             // 三态②：开而未顶置 → 聚焦抬升（不关——语义
                             // 联动主旨：点击 = 激活而非切换）。
-                            deskwin_bump(&mut st, hi);
-                            deskwin_paint_one(hi, &st);
+                            deskwin_bump(&mut st, wi);
+                            deskwin_paint_one(wi, &st);
                             let _ = crate::fb::fb_compose_tick();
                         }
                         _ => {
                             // 三态③：顶置 → 关闭（再点即收——启动器语义；
                             // z 序摘除尾置 M76 同谱）。
-                            st.open[hi] = false;
-                            deskwin_unbump(&mut st, hi);
-                            let (x, y) = deskwin_clamp_pos(st.x[hi], st.y[hi]);
+                            st.open[wi] = false;
+                            deskwin_unbump(&mut st, wi);
+                            let (x, y) = deskwin_clamp_pos(st.x[wi], st.y[wi]);
                             deskwin_repaint_region(
                                 &st,
                                 x,
