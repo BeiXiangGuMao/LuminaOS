@@ -28818,7 +28818,10 @@ fn deskwin_content_system(st: &DeskWinState) {
         crate::fb::stage_text_fg(value_x, row_y, value, FLUID_TEXT);
         row_y += 24;
     };
-    let mut vb = [0u8; 64];
+    // M83 排障批②：64→128 扩容——windows 行七窗标题累计 65 B 越 64
+    // 界（Browser 入列后实录 panic main.rs:28931——动态长度故首轮扫描
+    // 器未捕获；row 面按实长绘制零截断）。
+    let mut vb = [0u8; 128];
     // display
     let src = crate::fb::fb_source().map(|s| s.name()).unwrap_or("none");
     let mut n = 0usize;
@@ -28923,6 +28926,11 @@ fn deskwin_content_system(st: &DeskWinState) {
     for (i, nm) in DESKWIN_TITLES.iter().enumerate() {
         let on = st.open[i];
         let nm_short = nm.split('-').next().unwrap_or(nm).trim();
+        // 容量守卫：2 + 名 + 1 越界即截断收尾（fail-cosmetic——未来
+        // 加窗零 panic；M83 排障批②）。
+        if n + 2 + nm_short.len() + 1 > vb.len() {
+            break;
+        }
         vb[n] = if on { b'+' } else { b'-' };
         vb[n + 1] = b' ';
         n += 2;
