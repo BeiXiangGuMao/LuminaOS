@@ -8,7 +8,7 @@
 - **笔4：完整 PHY 补丁表 + EP3 中断驱动化（t257）**：①r8153_hw_phy_cfg 十二拍逐行转写（PhyStep 七型枚举 + PHY_PATCH_8153 常量表〔ADC 0x01C0 → PDOWN → V03 门控 EEE → POWER/DOWN 三 RMW → SRAM 阻抗 0x0B13 → PHY_PWR → SRAM LPF/幅度×3 → RESET 旗〕+ PhyShadow 影子寄存器模拟器 + phy_patch_8153 执行器〔Sram 两拍/PLA RMW/mdio〕）；②EP3 阻塞轮询 → 武装/单目收割模型（rtl8152_intr_arm 悬置一次 + rtl8152_intr_peek 事件环单目弹出——ISR 零锁纪律，事件消费归服务拍；mouse/tablet armed 同谱零忙等）；③自检账本 512 件扩容（首割揭雷：FAILMAP 256 件容量被总数 257 越界——T214-SELF 红 → FAILMAP_WORDS 4→8 + DUR_MS 512）。
 - **CI/台账**：SELFTEST **253→257**（t254 rtl8152-dataplane + t255 rtl8152-sim-e2e + t256 rtl8152-phy-txagg-intr + t257 rtl8152-phy-patch-intr）+ 双面板 S8 required **656→675** + longrun **664→683**（M83 十九标记双面入列）+ SELFTEST_EXPECTED **257/257** + 自检账本容量 256→512。
 - **测试实录**：①check 7/7 + clippy 零告警 + xtask 12/12；②S8 多轮——T254-T257 四自检标记恒绿 + T253 浏览器车道恒绿〔帧级分流零扰直证〕+ 败件全既录池内零 NEW-FAIL（残窗族轮转谱）；③ISO v0.64.0 双域 boot-test 与可复现性对账见 RELEASE_NOTES。
-- **排障批（随版）**：实机 Settings/Browser 窗 panic 根修（字面量长度雷三枚——v0.63.0 main.rs:28283 实录 + 扫描器全内核审计归零）+ Dock 七槽（Tasks/Browser 入坞 + 槽→窗映射）+ shutdown S5 未应答回退域（有界等待 + 传统端口三谱 + 显式回显）。
+- **排障批（随版）**：①实机 Settings/Browser 窗 panic 根修（字面量长度雷三枚——v0.63.0 main.rs:28283 实录 + 扫描器全内核审计归零）+ Dock 七槽（Tasks/Browser 入坞 + 槽→窗映射）+ shutdown S5 未应答回退域（有界等待 + 传统端口三谱 + 显式回显）；②**System 窗 windows 行越界根修**（七窗短名累计 65 B 超 vb[64]——v0.64.0 首产件 main.rs:28931 实录；vb 128 扩容 + 容量守卫 + 同族审计归零）。
 - **交付与发布面（v0.64.0 定版）**：workspace 升版 0.63.0→**0.64.0** + `lumina-os-v0.64.0.iso` 双固件 BIOS+UEFI x64 + isohybrid USB 形态（sha256 见 .iso.sha256 三方对账——同树双构建逐字节一致）+ releases/ 三件 + download/ 交付域 + README 数字面刷新（selftest 257/257 + 双面板 675/683 + USB 行 RTL8152 全栈升谱）。
 - **挂账**：真机域 RTL8152 四面实测（up 序列 OCP/数据面 bulk URB/phy_patch_8153 十二拍/EP3 中断通知——QEMU 零覆盖，真机窗口复核）+ RTL_VER 版本判读面（V03 门控 v0 参数承载）+ 承前挂账不变。
 

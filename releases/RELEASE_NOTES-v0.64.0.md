@@ -2,12 +2,12 @@
 
 **M83 开发批——RTL8152 USB 网卡全栈：数据面（rx/tx 聚合 + up 序列 + e1k 帧级端口分流）+ e1000 线路替身模拟域（浏览器经 RTL8152 访问网址 e2e 实证）+ PHY 自协商（MDIO/MMD + 十二拍补丁表）+ TX 多包聚合 + EP3 中断驱动化**
 
-- 发布日期：2026-01-01（含 M83 排障批：实机 Settings/Browser 窗 panic 根修 + Dock 七槽 + shutdown 回退域）
+- 发布日期：2026-01-01（含 M83 排障批①②：实机 Settings/Browser 窗 panic 根修 + **System 窗 windows 行越界根修**〔排障批②——七窗标题累计超 64 B 容量〕+ Dock 七槽 + shutdown 回退域）
 - 前序版本：v0.63.0（tag `v0.63.0`）
 - 本轮 tag：`v0.64.0`
 - ABI：v0.27 维持（零新号）
 - 自检基线：**257/257**（M83 四件入列：t254 `rtl8152-dataplane` + t255 `rtl8152-sim-e2e` + t256 `rtl8152-phy-txagg-intr` + t257 `rtl8152-phy-patch-intr`）；CI 双面板 S8 required **675** + longrun **683**；自检账本容量 256→512 件
-- ISO：`lumina-os-v0.64.0.iso`（14,336 KiB 双固件 BIOS+UEFI x64 + isohybrid USB 形态）sha256 `3e0ccb393ec89e5fa8628e8ae1661c1aa996bb7f8b2426afb42d50579bb6295f`（构建行 = 实文件 = .iso.sha256 三方逐位对账；同树双构建逐字节一致）
+- ISO：`lumina-os-v0.64.0.iso`（14,336 KiB 双固件 BIOS+UEFI x64 + isohybrid USB 形态）sha256 `a7672a091f2c0b53611ac61fb4bad1dea14ec37809de1fed553d8eebf64f619e`（构建行 = 实文件 = .iso.sha256 三方逐位对账；同树双构建逐字节一致）
 
 ## 一、本轮主旨
 
@@ -70,14 +70,17 @@ QEMU 域以 e1000 作线路替身建立模拟域，浏览器经 RTL8152 车道�
 - **Dock 七槽**：Tasks 与 Browser 两窗入坞（新增 tasks/browser 两枚图标
   + 槽→窗映射），解决“软件没出现在桌面或下栏”；
 - **shutdown 回退域**：S5 写入后机器未关机即有界等待 + 传统电源端口
-  三谱回退 + 显式回显，取代静默无反应。
+  三谱回退 + 显式回显，取代静默无反应；
+- **System 窗越界根修（排障批②）**：七窗标题累计 65 B 超 `vb[64]` 容量
+  ——打开 System 窗即 panic（main.rs:28931 实录）；缓冲扩至 128 并加
+  容量守卫，同类小缓冲审计归零。
 
 ## 七、测试实录
 
 - 宿主门禁 check 七段 **7/7 PASS** + clippy 零告警 + xtask 12/12；
 - S8 冒烟多轮：T254-T257 四自检标记恒绿 + T253 浏览器车道恒绿 +
   败件全既录池内零 NEW-FAIL（残窗族轮转谱——机器归因 ROTATION-POOL）；
-- ISO v0.64.0 双域 boot-test：BIOS PASS（167470 ms）+ EFI PASS（181668 ms）
+- ISO v0.64.0 双域 boot-test：BIOS PASS（175689 ms）+ EFI PASS（221261 ms）
   ——判据三阶（census / BOOTPERF / DESKTOP-BEAT×2）见 download/ 日志；
 - 可复现性：同树双构建 sha256 逐字节一致。
 
