@@ -32,12 +32,17 @@ static FF_RIP: AtomicU64 = AtomicU64::new(0);
 /// 自检断言败签名（非异常 vector——x86 异常 vector 界 ≤32，哨兵取满值）。
 const VEC_ASSERT: u32 = 0xFFFF_FFFF;
 
-/// 逐件账单位图字数（M63-LOGARC 笔140——4×64 = 256 件容量定容域，
-/// t 号即件号：bit N-1 = 第 N 件 FAIL 位）。
-const FAILMAP_WORDS: usize = 4;
+/// 逐件账单位图字数（M63-LOGARC 笔140——4×64 = 256 件容量定容域；
+/// **M83-RTL8152DP 笔4 扩容 4→8 字（512 件）**：自检总数 257 越 256
+/// 界——T214-SELF 首割揭雷实录；t 号即件号：bit N-1 = 第 N 件 FAIL 位）。
+const FAILMAP_WORDS: usize = 8;
 /// 逐件账单位图（t214 LEDGER 域事实源——record fail 拍置位，全账
 /// 历史零覆写；dump 面逐件展开行）。全原子——census 无锁纪律同谱。
 static FAILMAP: [AtomicU64; FAILMAP_WORDS] = [
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
     AtomicU64::new(0),
     AtomicU64::new(0),
     AtomicU64::new(0),
@@ -51,7 +56,7 @@ pub fn record(ok: bool) -> u32 {
         PASS_N.fetch_add(1, Ordering::Relaxed);
     } else {
         FAIL_N.fetch_add(1, Ordering::Relaxed);
-        // 逐件账单置位（t 号 → bit——定容界域守卫：t ≤ 256 域，越界
+        // 逐件账单置位（t 号 → bit——定容界域守卫：t ≤ 512 域，越界
         // 件号零置位零扰动 fail-visible 尾随计数面）。
         let t = n as usize;
         if (1..=FAILMAP_WORDS * 64).contains(&t) {
@@ -144,7 +149,7 @@ pub fn write_to(w: &mut impl fmt::Write) {
 // ---------------------------------------------------------------------------
 
 /// 逐件耗时（ms；件号 → 下标 N-1）。u32 上界 ~49 天，单件自检足够。
-static DUR_MS: [AtomicU32; 256] = [const { AtomicU32::new(0) }; 256];
+static DUR_MS: [AtomicU32; 512] = [const { AtomicU32::new(0) }; 512];
 /// 上次 report 时刻（ms；0 = 台账未起——首件耗时含引导前段）。
 static LAST_MS: AtomicU64 = AtomicU64::new(0);
 

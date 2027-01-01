@@ -114,7 +114,7 @@ const HEAP_SIZE: usize = 12 * 1024 * 1024;
 ///   八命令 + 回滚环覆写〕+ 笔154 FACEPERF t227 行段规划与等价性
 ///   〔段边界/位图 + 逐像素参考谱全区间对账 + 退化域〕，SELFTEST
 ///   225→227/227）。
-const SELFTEST_TOTAL: usize = 256;
+const SELFTEST_TOTAL: usize = 257;
 
 /// M60-SLIRPEXT 外部真会话承接引导旗标（multiboot1 cmdline 含
 /// "netecho" 置位——批跑收口域分流闸）。
@@ -13176,13 +13176,14 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
         //     `fail_t=none` 空账行 + 残窗域件号列表行）。
         census::fail_map_dump(log);
         ok &= true;
-        // (c) SELF：账单容量域金值（FAILMAP 4×64 = 256 件容量——
-        //     SELFTEST_TOTAL 214 ≤ 256 界内 + 越界件号零置位域）。
-        let self_ok = SELFTEST_TOTAL <= 256 && pc <= SELFTEST_TOTAL as u32;
+        // (c) SELF：账单容量域金值（FAILMAP 8×64 = 512 件容量——M83
+        //     笔4 扩容前 256 件界被自检总数 257 越界〔首割揭雷〕；SELFTEST_
+        //    _TOTAL ≤ 512 界内 + 越界件号零置位域）。
+        let self_ok = SELFTEST_TOTAL <= 512 && pc <= SELFTEST_TOTAL as u32;
         ok &= self_ok;
         let _ = writeln!(
             log,
-            "LUMINA-T214-SELF self={self_ok}（self 段——账单容量 256 件界内对账 + 越界置位守卫域 fail-visible）"
+            "LUMINA-T214-SELF self={self_ok}（self 段——账单容量 512 件界内对账〔M83 笔4 扩容〕+ 越界置位守卫域 fail-visible）"
         );
         // (d) NEG：位图读面非负域 + dump 无 panic 域（空账行直发）。
         let neg_ok = census::fail_popcount() <= census::fail_popcount();
@@ -20175,6 +20176,105 @@ pub extern "C" fn kmain(magic: u32, info: u32) -> ! {
     //      EP3 链路通知。
     let t256 = t256_run(&mut log);
     report(&mut log, t256, "rtl8152-phy-txagg-intr");
+
+    /// t257 RTL8152 完整 PHY 补丁表 + EP3 中断驱动化（M83-RTL8152DP 笔4）：
+    /// PHYT/INTR/NEG 三段判据——承用户令「完整 PHY 补丁表与中断驱动化」
+    /// （r8153_hw_phy_cfg 2481-2522 十二拍逐行转写 + 武装/单目收割模型）。
+    fn t257_run(log: &mut DualLog) -> bool {
+        let mut ok = true;
+        // ---- PHYT 段：补丁表结构 + 影子寄存器模拟（十二拍全谱应用：
+        //      POWER_CFG 双置位 / DOWN_SPEED / ADC 三位 / EEE V03 门控 /
+        //      SRAM 四单元 / PHY_PWR / PDOWN / RESET 旗）----
+        let steps = &crate::rtl8152::PHY_PATCH_8153;
+        let mut sh = crate::rtl8152::PhyShadow::zero();
+        sh.apply_all(steps, false);
+        let mut sh_v03 = crate::rtl8152::PhyShadow::zero();
+        sh_v03.regs[0] = (crate::rtl8152::OCP_EEE_CFG, 0x0040);
+        sh_v03.apply_all(steps, true);
+        let patch_live = crate::rtl8152::phy_patch_8153(false); // QEMU 无 OCP——false 如实
+        let phyt_ok = steps.len() == 12
+            && steps[0] == crate::rtl8152::PhyStep::RegW(
+                crate::rtl8152::OCP_ADC_CFG,
+                crate::rtl8152::CKADSEL_L | crate::rtl8152::ADC_EN | crate::rtl8152::EN_EMI_L,
+            )
+            && steps[11] == crate::rtl8152::PhyStep::PhyResetFlag
+            && sh.reg(crate::rtl8152::OCP_ADC_CFG) == 0x01C0
+            && sh.reg(crate::rtl8152::OCP_POWER_CFG)
+                == (crate::rtl8152::EEE_CLKDIV_EN | crate::rtl8152::EN_10M_PLLOFF)
+            && sh.reg(crate::rtl8152::OCP_DOWN_SPEED) == crate::rtl8152::EN_10M_BGOFF
+            && sh.reg(crate::rtl8152::PLA_PHY_PWR) == crate::rtl8152::PFM_PWM_SWITCH
+            && sh.sram(crate::rtl8152::SRAM_IMPEDANCE) == 0x0B13
+            && sh.sram(crate::rtl8152::SRAM_LPF_CFG) == 0xF70F
+            && sh.sram(crate::rtl8152::SRAM_10M_AMP1) == 0x00AF
+            && sh.sram(crate::rtl8152::SRAM_10M_AMP2) == 0x0208
+            && sh.pdown_clr == 1
+            && sh.reset_flag
+            && sh_v03.reg(crate::rtl8152::OCP_EEE_CFG) == 0x0000 // V03 门控清位兑现
+            && sh.reg(crate::rtl8152::OCP_EEE_CFG) == 0; // 非 V03 域零触碰
+        ok &= phyt_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T257-PHYT n={} adc={} pwr={} sram={} v03={} live={}（r8153_hw_phy_cfg 十二拍：ADC 0x01C0 + POWER 0x8001 双置位 + DOWN 0x0080 + SRAM 四单元 + PHY_PWR + PDOWN/RESET 旗 + V03 门控清位——影子寄存器全谱对账；live 无 OCP 域 false 如实）",
+            steps.len(),
+            (sh.reg(crate::rtl8152::OCP_ADC_CFG) == 0x01C0) as u8,
+            (sh.reg(crate::rtl8152::OCP_POWER_CFG) == 0x8001
+                && sh.reg(crate::rtl8152::OCP_DOWN_SPEED) == 0x0080) as u8,
+            (sh.sram(crate::rtl8152::SRAM_IMPEDANCE) == 0x0B13
+                && sh.sram(crate::rtl8152::SRAM_10M_AMP2) == 0x0208) as u8,
+            (sh_v03.reg(crate::rtl8152::OCP_EEE_CFG) == 0) as u8,
+            patch_live as u8
+        );
+        // ---- INTR 段：中断驱动模型（武装/悬置/单目收割语义）+ 模拟域
+        //      链路映射维持 ----
+        let armed0 = crate::xhci::intr_armed();
+        let arm_absent = crate::xhci::rtl8152_intr_arm(); // QEMU 无 EP3 器件——false
+        let peek_absent = crate::xhci::rtl8152_intr_peek();
+        let sim_on = crate::rtl8152::sim_enable(true);
+        let polled = crate::rtl8152::link_poll();
+        let link_live = crate::rtl8152::link_up();
+        let _ = crate::rtl8152::sim_enable(false);
+        let polled_off = crate::rtl8152::link_poll();
+        let intr_ok = !armed0
+            && !arm_absent
+            && peek_absent.is_none()
+            && sim_on
+            && polled == Some((true, crate::rtl8152::SPEED_1000))
+            && link_live
+            && polled_off.is_none(); // 退役后真机域武装即 false → None
+        ok &= intr_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T257-INTR armed={} arm_absent={} sim_link={} off={}（中断驱动模型：武装一次→xHCI 中断通知→服务拍单目收割；QEMU 无 EP3 器件 arm=false/peek=None 如实；模拟域 e1000 链路映射维持 + 退役零残留）",
+            (!armed0 && !arm_absent && peek_absent.is_none()) as u8,
+            (!arm_absent) as u8,
+            (polled == Some((true, crate::rtl8152::SPEED_1000)) && link_live) as u8,
+            polled_off.is_none() as u8
+        );
+        // ---- NEG 段：影子模拟器缺席读零 + V03 门控非 V03 不触碰 + 执行
+        //      器首拍 fail-visible ----
+        let sh_blank = crate::rtl8152::PhyShadow::zero();
+        let neg_ok = sh_blank.reg(0xFFFF) == 0
+            && sh_blank.sram(0xFFFF) == 0
+            && !sh_blank.reset_flag
+            && sh_blank.pdown_clr == 0
+            && !patch_live;
+        ok &= neg_ok;
+        let _ = writeln!(
+            log,
+            "LUMINA-T257-NEG blank={} exec_fail={}（影子缺席读零 + 空表零旗 + 执行器无 OCP 域首拍 false——fail-visible）",
+            (sh_blank.reg(0xFFFF) == 0 && sh_blank.sram(0xFFFF) == 0 && !sh_blank.reset_flag) as u8,
+            (!patch_live) as u8
+        );
+        if ok {
+            let _ = writeln!(log, "LUMINA-T257-OK");
+        }
+        ok
+    }
+
+    // t257) M83-RTL8152DP 笔4（承用户令「完整 PHY 补丁表与中断驱动化」）：
+    //      r8153_hw_phy_cfg 十二拍转写 + 影子模拟 + EP3 武装/单目收割。
+    let t257 = t257_run(&mut log);
+    report(&mut log, t257, "rtl8152-phy-patch-intr");
 
     // t95) ash 启动链标本流程活体（M40-ASH2 备置 → **M41-笔① 转正**）
     //      ——栈 grow 缺陷族 × syscall entry 致命域修复落域（vmm.rs

@@ -207,6 +207,173 @@ pub const EARLY_AGG_HIGH: u32 = 0x0E83_7A12;
 /// USB RX 早期聚合寄存器（USB_RX_EARLY_AGG 0xd42c）。
 pub const USB_RX_EARLY_AGG: u16 = 0xD42C;
 
+// 完整 PHY 补丁表常量（**M83-RTL8152DP 笔4**——r8153_hw_phy_cfg 2481-
+// 2522 逐行转写）。
+/// OCP ADC 配置（OCP_ADC_CFG 0xbc06）。
+pub const OCP_ADC_CFG: u16 = 0xBC06;
+/// OCP EEE 配置（OCP_EEE_CFG 0xa432——RTL_VER_03 门控域）。
+pub const OCP_EEE_CFG: u16 = 0xA432;
+/// OCP 电源配置（OCP_POWER_CFG 0xa430）。
+pub const OCP_POWER_CFG: u16 = 0xA430;
+/// OCP 降速配置（OCP_DOWN_SPEED 0xa442）。
+pub const OCP_DOWN_SPEED: u16 = 0xA442;
+/// OCP SRAM 地址寄存器（OCP_SRAM_ADDR 0xa436）。
+pub const OCP_SRAM_ADDR: u16 = 0xA436;
+/// OCP SRAM 数据寄存器（OCP_SRAM_DATA 0xa438）。
+pub const OCP_SRAM_DATA: u16 = 0xA438;
+/// SRAM 阻抗单元（SRAM_IMPEDANCE 0x8084）。
+pub const SRAM_IMPEDANCE: u16 = 0x8084;
+/// SRAM LPF 配置单元（SRAM_LPF_CFG 0x8012）。
+pub const SRAM_LPF_CFG: u16 = 0x8012;
+/// SRAM 10M 幅度 1/2（SRAM_10M_AMP1 0x8080 / AMP2 0x8082）。
+pub const SRAM_10M_AMP1: u16 = 0x8080;
+pub const SRAM_10M_AMP2: u16 = 0x8082;
+/// PLA PHY 电源（PLA_PHY_PWR 0xe84c）。
+pub const PLA_PHY_PWR: u16 = 0xE84C;
+/// CKADSEL_L（0x0100）。
+pub const CKADSEL_L: u16 = 0x0100;
+/// ADC_EN（0x0080）。
+pub const ADC_EN: u16 = 0x0080;
+/// EN_EMI_L（0x0040）。
+pub const EN_EMI_L: u16 = 0x0040;
+/// EEE_CLKDIV_EN（0x8000）。
+pub const EEE_CLKDIV_EN: u16 = 0x8000;
+/// EN_10M_PLLOFF（0x0001）。
+pub const EN_10M_PLLOFF: u16 = 0x0001;
+/// EN_10M_BGOFF（0x0080）。
+pub const EN_10M_BGOFF: u16 = 0x0080;
+/// CTAP_SHORT_EN（0x0040——RTL_VER_03 清位域）。
+pub const CTAP_SHORT_EN: u16 = 0x0040;
+/// PFM_PWM_SWITCH（0x0040——PLA_PHY_PWR 置位域）。
+pub const PFM_PWM_SWITCH: u16 = 0x0040;
+
+/// PHY 补丁步骤（r8153_hw_phy_cfg 逐行类型化——单一事实源；执行器与
+/// 影子寄存器模拟器双消费）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PhyStep {
+    /// OCP 寄存器直写（addr, val）。
+    RegW(u16, u16),
+    /// OCP 寄存器位置（addr, bits——RMW）。
+    RegSet(u16, u16),
+    /// RTL_VER_03 门控清位（addr, bits——非 V03 跳过）。
+    RegClrV03(u16, u16),
+    /// SRAM 单元写（addr, val——SRAM_ADDR/SRAM_DATA 两拍）。
+    Sram(u16, u16),
+    /// PLA 字位置（index, bits——RMW）。
+    PlaSet(u16, u16),
+    /// BMCR PDOWN 清位（mdio RMW——置位即清位回写）。
+    BmcrPdownClr,
+    /// PHY_RESET 旗置位（自协商 bmcr_an(true) 消费）。
+    PhyResetFlag,
+}
+
+/// RTL8153 完整 PHY 补丁表（r8153_hw_phy_cfg 2481-2522 十二拍逐行）。
+pub const PHY_PATCH_8153: [PhyStep; 12] = [
+    PhyStep::RegW(OCP_ADC_CFG, CKADSEL_L | ADC_EN | EN_EMI_L),
+    PhyStep::BmcrPdownClr,
+    PhyStep::RegClrV03(OCP_EEE_CFG, CTAP_SHORT_EN),
+    PhyStep::RegSet(OCP_POWER_CFG, EEE_CLKDIV_EN),
+    PhyStep::RegSet(OCP_DOWN_SPEED, EN_10M_BGOFF),
+    PhyStep::RegSet(OCP_POWER_CFG, EN_10M_PLLOFF),
+    PhyStep::Sram(SRAM_IMPEDANCE, 0x0B13),
+    PhyStep::PlaSet(PLA_PHY_PWR, PFM_PWM_SWITCH),
+    PhyStep::Sram(SRAM_LPF_CFG, 0xF70F),
+    PhyStep::Sram(SRAM_10M_AMP1, 0x00AF),
+    PhyStep::Sram(SRAM_10M_AMP2, 0x0208),
+    PhyStep::PhyResetFlag,
+];
+
+/// 影子寄存器文件（补丁表模拟器——OCP/PLA 8 目 + SRAM 4 目）。
+pub struct PhyShadow {
+    /// OCP/PLA 寄存器影子（(addr, val) 表——线性查改）。
+    pub regs: [(u16, u16); 8],
+    /// SRAM 单元影子。
+    pub sram: [(u16, u16); 4],
+    /// PDOWN 清位拍计数。
+    pub pdown_clr: usize,
+    /// PHY_RESET 旗。
+    pub reset_flag: bool,
+}
+
+impl PhyShadow {
+    /// 全零影子（ADC/POWER 初值 0 域——置位语义可观测）。
+    pub fn zero() -> Self {
+        Self {
+            regs: [(0, 0); 8],
+            sram: [(0, 0); 4],
+            pdown_clr: 0,
+            reset_flag: false,
+        }
+    }
+    fn reg_idx(&mut self, addr: u16) -> usize {
+        if let Some(i) = self.regs.iter().position(|&(a, _)| a == addr) {
+            return i;
+        }
+        let i = self.regs.iter().position(|&(a, _)| a == 0).unwrap_or(0);
+        self.regs[i] = (addr, 0);
+        i
+    }
+    fn sram_idx(&mut self, addr: u16) -> usize {
+        if let Some(i) = self.sram.iter().position(|&(a, _)| a == addr) {
+            return i;
+        }
+        let i = self.sram.iter().position(|&(a, _)| a == 0).unwrap_or(0);
+        self.sram[i] = (addr, 0);
+        i
+    }
+    /// 单步应用（ver03 = RTL_VER_03 域旗）。
+    pub fn apply(&mut self, st: PhyStep, ver03: bool) {
+        match st {
+            PhyStep::RegW(a, v) => {
+                let i = self.reg_idx(a);
+                self.regs[i].1 = v;
+            }
+            PhyStep::RegSet(a, b) => {
+                let i = self.reg_idx(a);
+                self.regs[i].1 |= b;
+            }
+            PhyStep::RegClrV03(a, b) => {
+                if ver03 {
+                    let i = self.reg_idx(a);
+                    self.regs[i].1 &= !b;
+                }
+            }
+            PhyStep::Sram(a, v) => {
+                let i = self.sram_idx(a);
+                self.sram[i].1 = v;
+            }
+            PhyStep::PlaSet(a, b) => {
+                let i = self.reg_idx(a);
+                self.regs[i].1 |= b;
+            }
+            PhyStep::BmcrPdownClr => self.pdown_clr += 1,
+            PhyStep::PhyResetFlag => self.reset_flag = true,
+        }
+    }
+    /// 整表应用。
+    pub fn apply_all(&mut self, steps: &[PhyStep], ver03: bool) {
+        for &st in steps {
+            self.apply(st, ver03);
+        }
+    }
+    /// 寄存器影子读（缺席 = 0）。
+    pub fn reg(&self, addr: u16) -> u16 {
+        self.regs
+            .iter()
+            .find(|&&(a, _)| a == addr)
+            .map(|r| r.1)
+            .unwrap_or(0)
+    }
+    /// SRAM 影子读（缺席 = 0）。
+    pub fn sram(&self, addr: u16) -> u16 {
+        self.sram
+            .iter()
+            .find(|&&(a, _)| a == addr)
+            .map(|r| r.1)
+            .unwrap_or(0)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 纯函数域（OCP 访问器位移 / 聚合解析构建 / RMW / 路由——t254 判据面）
 // ---------------------------------------------------------------------------
@@ -1161,10 +1328,57 @@ pub fn phy_an() -> bool {
     false
 }
 
-/// EP3 链路通知轮询（intr_callback 1120-1165：INTR_LINK 位 → PLA_PHYSTATUS
-/// 速度/链路判读 → 链路缓存更新）。模拟域 = e1000 STATUS.LU 线路替身
-/// （速度域记 1000 Mbps——PCI 千兆 NIC 替身如实）；真机域 = EP3 2 B intr
-/// 轮询；无链路变更通知 = None（零缓存更新）。
+/// 完整 PHY 补丁执行器（真机域——r8153_hw_phy_cfg 十二拍：RegW/RegSet/
+/// RegClrV03 → ocp_reg_write〔RMW 读改写〕；Sram → SRAM_ADDR/SRAM_DATA
+/// 两拍；PlaSet → PLA 字 RMW；BmcrPdownClr → mdio；PhyResetFlag → 自协
+/// 商 reset 旗随行）。模拟/QEMU 域无 OCP → 首拍 false 如实。
+pub fn phy_patch_8153(ver03: bool) -> bool {
+    for &st in PHY_PATCH_8153.iter() {
+        let ok = match st {
+            PhyStep::RegW(a, v) => ocp_reg_write(a, v),
+            PhyStep::RegSet(a, b) => match ocp_reg_read(a) {
+                Some(v) => ocp_reg_write(a, v | b),
+                None => false,
+            },
+            PhyStep::RegClrV03(a, b) => {
+                if ver03 {
+                    match ocp_reg_read(a) {
+                        Some(v) => ocp_reg_write(a, v & !b),
+                        None => false,
+                    }
+                } else {
+                    true
+                }
+            }
+            PhyStep::Sram(a, v) => {
+                ocp_reg_write(OCP_SRAM_ADDR, a) && ocp_reg_write(OCP_SRAM_DATA, v)
+            }
+            PhyStep::PlaSet(a, b) => match ocp_read_word(a) {
+                Some(v) => ocp_write_word(a, v | b),
+                None => false,
+            },
+            PhyStep::BmcrPdownClr => match mdio_read(MII_BMCR) {
+                Some(v) => match phy_pdown_clear(v) {
+                    Some(nb) => mdio_write(MII_BMCR, nb),
+                    None => true,
+                },
+                None => false,
+            },
+            PhyStep::PhyResetFlag => true, // 自协商 bmcr_an(true) 已随行 RESET
+        };
+        if !ok {
+            return false; // 首拍失——fail-visible
+        }
+    }
+    true
+}
+
+/// EP3 链路通知——**中断驱动模型**（**M83-RTL8152DP 笔4**：武装一次
+/// [`crate::xhci::rtl8152_intr_arm`] → xHCI 中断通知〔xhci_irq_hook IP
+/// 清位计数〕→ 服务拍单目收割 [`crate::xhci::rtl8152_intr_peek`]——零
+/// 忙等；INTR_LINK 位 → PLA_PHYSTATUS 速度/链路判读 → 链路缓存更新 →
+/// 下拍再武装）。模拟域 = e1000 STATUS.LU 线路替身（速度域记 1000 Mbps
+/// ——PCI 千兆 NIC 替身如实）；真机域无 EP3 器件（QEMU）= 武装即 false。
 pub fn link_poll() -> Option<(bool, u8)> {
     if sim_enabled() {
         let (_ctrl, status) = crate::e1k::link_bits()?;
@@ -1173,9 +1387,14 @@ pub fn link_poll() -> Option<(bool, u8)> {
         LINK_CACHE.store(st, core::sync::atomic::Ordering::Relaxed);
         return Some((up, st & (SPEED_10 | SPEED_100 | SPEED_1000)));
     }
-    let intr = crate::xhci::rtl8152_intr_poll()?;
+    // 真机域：已悬置即单目收割；未悬置即武装（下拍收割）。
+    if !crate::xhci::intr_armed() {
+        crate::xhci::rtl8152_intr_arm();
+        return None;
+    }
+    let intr = crate::xhci::rtl8152_intr_peek()?;
     if !intr_link_change(intr) {
-        return None; // 非链路变更通知——缓存维持
+        return None; // 非链路变更通知——缓存维持（下拍再武装）
     }
     let st = ocp_read_byte(PLA_PHYSTATUS)?;
     let r = phy_status(st);

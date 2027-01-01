@@ -836,6 +836,9 @@ pub struct XhciDev {
     pub rtl8152_intr_maxpkt: u32,
     /// RTL8152 intr bInterval（描述符驱动）。
     pub rtl8152_intr_interval: u32,
+    /// **M83-RTL8152DP 笔4**：EP3 intr 悬置 TRB 在飞旗（中断驱动模型——
+    /// 武装一次 + 事件环单目收割，零忙等；mouse/tablet armed 同谱）。
+    pub rtl8152_intr_armed: bool,
 }
 
 static STATE_LOCKED: ostd::sync::SpinLock<Option<XhciDev>> = ostd::sync::SpinLock::new(None);
@@ -1206,6 +1209,7 @@ pub fn bring_up(frames: &FrameAllocator) -> Option<XhciDev> {
         rtl8152_intr_ep: 0,
         rtl8152_intr_maxpkt: 0,
         rtl8152_intr_interval: 0,
+        rtl8152_intr_armed: false,
     };
     // (13) EP0/EP1 传输环 + EP1 数据帧 + 输入上下文装配。
     let ep0_ring = frames.alloc()?;
@@ -3549,17 +3553,22 @@ pub fn rtl8152_bulk_rx(bufs: &[u64; 4], len: usize) -> Option<usize> {
     None // 预算耗尽（NAK 域——零帧快径）
 }
 
-/// RTL8152 EP3 IN intr 轮询（**M83-RTL8152DP 笔3**——INTBUFSIZE 2 B：Normal
-/// TRB + 门铃 DB_EP3_IN + Transfer Event〔SUCCESS/SHORT_PACKET 双码〕→ 2 B
-/// 小端读回；器件无链路变更即 NAK → 预算耗尽 None〔零通知快径〕）。
-pub fn rtl8152_intr_poll() -> Option<u16> {
+/// RTL8152 EP3 IN intr **武装**（**M83-RTL8152DP 笔4 中断驱动化**——悬置
+/// TRB 一次击发 + 门铃 DB_EP3_IN，不等待：器件链路变更即中断通知，服务
+/// 拍经 [`rtl8152_intr_peek`] 单目收割〔ISR 零锁纪律——事件消费归服务
+/// 拍，xhci_irq_hook 仅 IP 清位计数〕；mouse/tablet armed 同谱）。
+pub fn rtl8152_intr_arm() -> bool {
     let mut g = STATE_LOCKED.lock();
-    let dev = g.as_mut()?;
-    if dev.rtl8152_slot == 0 || dev.rtl8152_intr_ep == 0 || dev.rtl8152_intr.base == 0 {
-        return None; // 器件/intr 端点缺席——soft 域
-    }
-    if !dev.rtl8152_intr.has_room(1) {
-        return None;
+    let Some(dev) = g.as_mut() else {
+        return false;
+    };
+    if dev.rtl8152_slot == 0
+        || dev.rtl8152_intr_ep == 0
+        || dev.rtl8152_intr.base == 0
+        || dev.rtl8152_intr_armed
+        || !dev.rtl8152_intr.has_room(1)
+    {
+        return false; // 器件/intr 端点缺席或已悬置——soft 域
     }
     let _ = dev.rtl8152_intr.post(
         u32::try_from(dev.rtl8152_intr_data).unwrap_or(0),
@@ -3568,20 +3577,39 @@ pub fn rtl8152_intr_poll() -> Option<u16> {
         (TRB_NORMAL << TRB_TYPE_SHIFT) | TRB_IOC,
     );
     doorbell(dev, dev.rtl8152_slot, DB_EP3_IN);
-    let deadline = ostd::time::now() + XFER_BUDGET;
-    while ostd::time::now() < deadline {
-        if let Some((ty, cc, slot, ep, _param)) = ev_pop(dev) {
-            if ty == TRB_TRANSFER_EVENT && slot == dev.rtl8152_slot && ep == DB_EP3_IN {
-                if cc != CC_SUCCESS && cc != CC_SHORT_PACKET {
-                    return None; // 完成码失配 fail-visible
-                }
-                let lo = frame_rd32(dev.rtl8152_intr_data, 0);
-                return Some((lo & 0xFFFF) as u16);
-            }
-        }
-        core::hint::spin_loop();
+    dev.rtl8152_intr_armed = true;
+    true
+}
+
+/// RTL8152 EP3 IN intr **单目收割**（事件环单目弹出——零忙等：无事件即
+/// None；命中 rtl8152 槽/EP3 的 Transfer Event 即 armed 复位 + 2 B 小端
+/// 读回〔SUCCESS/SHORT_PACKET 双码〕；域外事件单目吞入〔ptr_poll_peek
+/// 同谱——桌面稳态事件环零他源〕）。
+pub fn rtl8152_intr_peek() -> Option<u16> {
+    let mut g = STATE_LOCKED.lock();
+    let dev = g.as_mut()?;
+    if dev.rtl8152_slot == 0 || !dev.rtl8152_intr_armed {
+        return None; // 未悬置——零事件快径
     }
-    None // NAK 域——零链路变更通知
+    let (ty, cc, slot, ep, _param) = ev_pop(dev)?;
+    if ty == TRB_TRANSFER_EVENT && slot == dev.rtl8152_slot && ep == DB_EP3_IN {
+        dev.rtl8152_intr_armed = false; // 收口（完成码任一——下拍再武装）
+        if cc != CC_SUCCESS && cc != CC_SHORT_PACKET {
+            return None; // 完成码失配 fail-visible
+        }
+        let lo = frame_rd32(dev.rtl8152_intr_data, 0);
+        return Some((lo & 0xFFFF) as u16);
+    }
+    None // 域外事件——单目吞入
+}
+
+/// RTL8152 EP3 intr 悬置在飞读面（link_poll 分流判读：已悬置即收割/
+/// 未悬置即武装）。
+pub fn intr_armed() -> bool {
+    STATE_LOCKED
+        .lock()
+        .as_ref()
+        .is_some_and(|d| d.rtl8152_intr_armed)
 }
 
 /// tablet EP1 真件字节流有界轮询（M74-USBPTR——自检域拉取语义：Normal
