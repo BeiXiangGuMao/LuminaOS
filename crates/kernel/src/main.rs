@@ -21636,6 +21636,10 @@ const FLUID_DOCK_ICONS: [&str; 7] = [
     "terminal", "folder", "record", "network", "tasks", "browser", "close",
 ];
 
+/// Dock 槽总数（名册长度单源——M83 排障批③：弹簧/重绘/涟漪/tooltip
+/// 四面旧 5 槽硬编码域随名册驱动，加槽零遗漏）。
+const FLUID_DOCK_SLOTS: usize = FLUID_DOCK_ICONS.len();
+
 /// Dock 悬停标签文案（M74-STREAM 语义联动——hover tooltip 域）。
 const FLUID_DOCK_TIPS: [&str; 7] = [
     "Terminal",
@@ -21704,23 +21708,24 @@ fn fluid_palette_from_bands(y: i32, bands: &[(i32, i32, i32, i32, i32, u32, u32)
 /// 300/30 物理常量驱动：pos = 图标缩放系数〔1.0 = 48px 基档〕，
 /// target = 悬停 1.05 / 常态 1.0；dt = 10ms 子拍距——确定性步进）。
 struct FluidDockSpring {
-    /// 缩放系数当前值（5 槽独立弹簧）。
-    pos: [f64; 5],
+    /// 缩放系数当前值（全槽独立弹簧——M83 排障批③：5→FLUID_DOCK_SLOTS
+    /// 扩容，Tasks/Browser 槽悬停动画入谱）。
+    pos: [f64; FLUID_DOCK_SLOTS],
     /// 速度当前值。
-    vel: [f64; 5],
+    vel: [f64; FLUID_DOCK_SLOTS],
     /// 目标值（hover 档 1.05 / 常态 1.0）。
-    target: [f64; 5],
+    target: [f64; FLUID_DOCK_SLOTS],
     /// 已绘制档位整数尺寸（变更门控——零位移零重绘）。
-    painted: [i32; 5],
+    painted: [i32; FLUID_DOCK_SLOTS],
 }
 
 impl FluidDockSpring {
     const fn new() -> Self {
         FluidDockSpring {
-            pos: [1.0; 5],
-            vel: [0.0; 5],
-            target: [1.0; 5],
-            painted: [48; 5],
+            pos: [1.0; FLUID_DOCK_SLOTS],
+            vel: [0.0; FLUID_DOCK_SLOTS],
+            target: [1.0; FLUID_DOCK_SLOTS],
+            painted: [48; FLUID_DOCK_SLOTS],
         }
     }
 }
@@ -24155,7 +24160,7 @@ fn deskcon_op_cp(con: &mut DeskConState, arg: &[u8]) {
     ) {
         Ok((files, bytes, skipped)) => {
             drop(g);
-            let mut lb = [0u8; 40];
+            let mut lb = [0u8; 48]; // 容量 ≥ 最坏单行累计（批③构造性安全位：3+20+2+20+1=46≤48）
             if files == 0 && skipped > 0 {
                 con.append(b"cp: skipped");
             } else {
@@ -24381,8 +24386,9 @@ fn deskcon_op_mv(con: &mut DeskConState, arg: &[u8]) {
     drop(g);
     if moved {
         if src_is_dir {
-            // 树谱回显（cp 同谱）："ok <f>f"。
-            let mut tb = [0u8; 20];
+            // 树谱回显（cp 同谱）："ok <f>f"。容量 ≥ 最坏单行累计（M83
+            // 排障批③构造性安全位：3+20+1=24≤24——u64 理论最坏域零 panic）。
+            let mut tb = [0u8; 24];
             tb[..3].copy_from_slice(b"ok ");
             let mut tl = 3;
             tl += put_dec(&mut tb[tl..], tree_files);
@@ -25079,7 +25085,8 @@ impl DeskConState {
         // 串口证据行（fail-visible——e2e 判读锚：命令名 + 会话计数）。
         // 前缀 15 B = "LUMINA-DESKCON "（14 字母 + 空格——长度常量单源）。
         const EV_PREFIX: &[u8; 15] = b"LUMINA-DESKCON ";
-        let mut ev = [0u8; 80];
+        // 容量 ≥ 最坏累计（批③构造性安全位：15+48+3+20=86≤88）。
+        let mut ev = [0u8; 88];
         ev[..EV_PREFIX.len()].copy_from_slice(EV_PREFIX);
         let mut n = EV_PREFIX.len();
         let take = name.len().min(48);
@@ -29604,7 +29611,10 @@ fn deskwin_content_browser(st: &DeskWinState) {
     n += 1;
     let kb = b" bytes "; // 字面量长度雷收口（7 B 误按 6——Browser 窗 panic 实录）
     sb[n..n + kb.len()].copy_from_slice(kb);
-    n += 6;
+    // M83 排障批③：增量随 .len() 同步（旧谱 n += 6 残留——拷贝 7 B 但
+    // 计数落后 1，尾空格位被 put_dec 首位覆写，渲染成 "bytes1024" 丢
+    // 分隔空格；拷贝/增量不同步族扫描器II 唯一命中）。
+    n += kb.len();
     n += put_dec(&mut sb[n..], br.bytes as u64);
     sb[n] = b' ';
     n += 1;
@@ -29876,8 +29886,8 @@ fn deskwin_button_lane(cx: i32, cy: i32) {
                     rp.pos = RIPPLE_R0;
                     rp.vel = 0.0;
                 }
-                // M76：Dock app 槽界 = FLUID_DOCK_APP_SLOTS（4——末槽
-                // close-all 勿入 app 分支；Editor 第五窗无 Dock 槽）。
+                // M76→M83 排障批：Dock app 槽界 = FLUID_DOCK_APP_SLOTS
+                // （6——末槽 close-all 勿入 app 分支；Editor 走 open 域）。
                 if hi < FLUID_DOCK_APP_SLOTS {
                     let wi = DOCK_SLOT_WIN[hi]; // 槽→窗映射（Tasks/Browser 入坞）
                     match dock_click_action(st.open[wi], st.z[0] == wi) {
@@ -30115,7 +30125,9 @@ fn desktop_face_paint_dock() {
         FLUID_EDGE_TOP,
         FLUID_EDGE_BOT,
     );
-    for i in 0..5usize {
+    // M83 排障批③：0..5 → 名册长度（七槽全绘——旧谱 Tasks/Browser 两
+    // 槽全量重绘后空置 = 用户观感「图标没出现在下栏」残留成因）。
+    for i in 0..FLUID_DOCK_SLOTS {
         let _ = fluid_dock_icon_paint(i, false);
     }
 }
@@ -30130,9 +30142,9 @@ fn desktop_face_clock() {
     }
     let w = crate::fb::width() as i32;
     let base = fluid_panel_base(23);
-    // 时钟（主文本，右对齐）。
+    // 时钟（主文本，右对齐）。容量 ≥ 最坏累计（批③构造性安全位：3+20+1=24）。
     let secs = ostd::time::now_ms() / 1000;
-    let mut cb = [0u8; 20];
+    let mut cb = [0u8; 24];
     cb[..3].copy_from_slice(b"up ");
     let mut cn = 3;
     cn += put_dec(&mut cb[cn..], secs);
@@ -30148,13 +30160,13 @@ fn desktop_face_clock() {
     let mut n = 0usize;
     tail[n..n + 5].copy_from_slice(b"  ap:");
     n += 5;
-    let mut tn = [0u8; 16];
+    let mut tn = [0u8; 20]; // 批③构造性安全位（u64 最坏 20 位）
     let tnl = put_dec(&mut tn, u64::from(ap));
     tail[n..n + tnl].copy_from_slice(&tn[..tnl]);
     n += tnl;
     tail[n..n + 10].copy_from_slice(b"  compose:");
     n += 10;
-    let mut tk = [0u8; 16];
+    let mut tk = [0u8; 20]; // 批③构造性安全位（u64 最坏 20 位）
     let tkl = put_dec(&mut tk, ticks);
     tail[n..n + tkl].copy_from_slice(&tk[..tkl]);
     n += tkl;
@@ -30276,7 +30288,7 @@ static FLUID_HOVER: core::sync::atomic::AtomicI8 = core::sync::atomic::AtomicI8:
 /// 零重绘零成本）。
 fn fluid_dock_spring_step() {
     let hover = FLUID_HOVER.load(Ordering::Acquire);
-    let mut repaint = [false; 5];
+    let mut repaint = [false; FLUID_DOCK_SLOTS]; // M83 排障批③：5→名册长度
     {
         let mut sp = DOCK_SPRING.lock();
         let FluidDockSpring {
@@ -30407,7 +30419,9 @@ fn fluid_dock_ripple_step() {
         return;
     }
     let slot = rp.slot as usize;
-    if slot >= 5 {
+    if slot >= FLUID_DOCK_SLOTS {
+        // M83 排障批③：5→名册长度（Tasks/Browser 槽涟漪入谱——旧谱
+        // 槽 5/6 点击涟漪即杀 = 无动效）。
         rp.slot = -1;
         return;
     }
@@ -30440,19 +30454,22 @@ fn fluid_dock_ripple_step() {
     }
     let hover = FLUID_HOVER.load(Ordering::Acquire);
     let _ = fluid_dock_icon_paint(slot, hover == slot as i8);
-    // 活性点随行（环带可能掠过点域——恢复域内重盖）。
-    if slot < 4 {
+    // 活性点随行（环带可能掠过点域——恢复域内重盖）。M83 排障批③：
+    // 旧谱 `slot < 4` 直索引窗口（前四槽槽号=窗号巧合域）——七槽谱
+    // 下槽→窗映射承载（Tasks=5/Browser=6 槽的活性点随涟漪重绘）。
+    if slot < FLUID_DOCK_APP_SLOTS {
         let st = DESKWIN.lock();
+        let wi = DOCK_SLOT_WIN[slot]; // 槽→窗映射（app 槽域）
         // 单槽点域局部重绘（全量活性点重绘的等价子域——环带 bbox 内）。
         let dot_y = dock_y + FLUID_DOCK_H - 10;
-        let big = st.open[slot] && st.z[0] == slot;
+        let big = st.open[wi] && st.z[0] == wi;
         let dot = if big { 8 } else { 6 };
         let cxa = slots[slot] + 24 - dot / 2;
         let inset = if big { 0 } else { 1 };
         for dy in 0..dot {
             for dx in 0..dot {
                 let base = fluid_dock_base(dot_y + dy);
-                let lit = st.open[slot]
+                let lit = st.open[wi]
                     && dx >= inset
                     && dx < dot - inset
                     && dy >= inset
@@ -30501,11 +30518,13 @@ fn desktop_input_poll() {
         let hit = fluid_dock_hover_hit(cx, cy);
         let prev = FLUID_HOVER.swap(hit, Ordering::AcqRel);
         if prev != hit {
-            if prev >= 0 && (prev as usize) < 5 {
+            // M83 排障批③：tooltip 闸 5→名册长度（Tasks/Browser 槽悬停
+            // 提示入谱——旧谱槽 5/6 悬停无提示无弹簧拉升）。
+            if prev >= 0 && (prev as usize) < FLUID_DOCK_SLOTS {
                 // 离槽：tooltip 区域恢复（数学重放）+ 目标归位（弹簧回落）。
                 fluid_dock_tooltip_clear(prev as usize);
             }
-            if hit >= 0 && (hit as usize) < 5 {
+            if hit >= 0 && (hit as usize) < FLUID_DOCK_SLOTS {
                 // 入槽：tooltip 绘制（动态取色）+ 目标 1.05（弹簧拉升——
                 // 下子拍步进起动画）。
                 let _ = fluid_dock_tooltip_paint(hit as usize);

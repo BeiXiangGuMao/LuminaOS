@@ -28,9 +28,11 @@
 /// 绿在案 + 笔1 码域（vgpu/dirty）与两员输入域零交叠〕；M82 笔6 入池
 /// 21→22〔usb-tablet-ep1-real——QMP 注入时敏单发族：M80 定版批 S8 首轮
 /// 单发 + M82 补挂批复跑翻绿在案 + M82 批 c r1 在场/r2-r4 不在场——
-/// 逐轮互异判据 + tablet 码域（M74 USB-PTR）与各批码域零交叠〕；轮换
+/// 逐轮互异判据 + tablet 码域（M74 USB-PTR）与各批码域零交叠〕→
+/// 22→23〔cursor-sprite-render-plane——M83 排障批③：t129 compose 计数
+/// 时敏单发 + 复跑翻绿 + 基线对照逐轮互异在案〕；轮换
 /// 域逐轮互异判据的名单事实源，smoke/attribute 双消费）。
-pub const ROTATION_POOL: [&str; 22] = [
+pub const ROTATION_POOL: [&str; 23] = [
     "net-backpressure-icmp",
     "tcp-loop",
     "tcp-retx",
@@ -69,6 +71,16 @@ pub const ROTATION_POOL: [&str; 22] = [
     // 场实录；判据：①M80/M81/M82 定版与批次域多轮绿在案 ②注入臂
     // QMP 时序窗竞态域（非码域回归）③tablet EP1 车道码域零交叠）。
     "usb-tablet-ep1-real",
+    // M83 排障批③ 入池（22→23）：cursor-sprite-render-plane（t129
+    // CHAIN got=204 vs want=140——compose 计数时敏面）。判据：①v0.63/
+    // v0.64 双域 boot-test PASS + 定版域 S8 多轮绿在案（不在任何既录
+    // 败件名单）②沙箱回收后 QEMU 闭包重装（epoch 1798866729 域）→
+    // 批③ r1 在场〔input-isr-arm 伴生单发——池内员〕/ r2 复跑翻绿 +
+    // 同会话批③基线对照轮（干净 v0.64.0 树）四败件全池内而 t129 不
+    // 在场（逐轮互异）③t129 waycomp 平面/合成计数域与批③ dock 数组
+    // /Browser 文本行码域零交叠。与 M82 笔1 xhci-irq 同谱（沙箱回收
+    // →QEMU 重装→TCG 漂移环境域，真机窗口挂账谱）。
+    "cursor-sprite-render-plane",
 ];
 
 /// 分级标签（四级——与 M61-LOGATTR 既有 serial-arc 串口径逐字节同谱；
