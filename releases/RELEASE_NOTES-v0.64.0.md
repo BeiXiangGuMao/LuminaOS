@@ -2,12 +2,12 @@
 
 **M83 开发批——RTL8152 USB 网卡全栈：数据面（rx/tx 聚合 + up 序列 + e1k 帧级端口分流）+ e1000 线路替身模拟域（浏览器经 RTL8152 访问网址 e2e 实证）+ PHY 自协商（MDIO/MMD + 十二拍补丁表）+ TX 多包聚合 + EP3 中断驱动化**
 
-- 发布日期：2026-01-01（含 M83 排障批①②：实机 Settings/Browser 窗 panic 根修 + **System 窗 windows 行越界根修**〔排障批②——七窗标题累计超 64 B 容量〕+ Dock 七槽 + shutdown 回退域）
+- 发布日期：2026-01-01（含 M83 排障批①②③：实机 Settings/Browser 窗 panic 根修 + **System 窗 windows 行越界根修**〔批②——七窗标题累计超 64 B 容量〕+ Dock 七槽 + shutdown 回退域 + **全命令面/渲染面系统审计**〔批③——Dock 七槽谱四面 5 槽残留根修 + Browser 状态行增量失同步根修〕）
 - 前序版本：v0.63.0（tag `v0.63.0`）
 - 本轮 tag：`v0.64.0`
 - ABI：v0.27 维持（零新号）
 - 自检基线：**257/257**（M83 四件入列：t254 `rtl8152-dataplane` + t255 `rtl8152-sim-e2e` + t256 `rtl8152-phy-txagg-intr` + t257 `rtl8152-phy-patch-intr`）；CI 双面板 S8 required **675** + longrun **683**；自检账本容量 256→512 件
-- ISO：`lumina-os-v0.64.0.iso`（14,336 KiB 双固件 BIOS+UEFI x64 + isohybrid USB 形态）sha256 `a7672a091f2c0b53611ac61fb4bad1dea14ec37809de1fed553d8eebf64f619e`（构建行 = 实文件 = .iso.sha256 三方逐位对账；同树双构建逐字节一致）
+- ISO：`lumina-os-v0.64.0.iso`（15,360 KiB 双固件 BIOS+UEFI x64 + isohybrid USB 形态）sha256 `03cac8890a5fec1360335f1cd2791b47c8bc8f138441268b2804b36cd924ed67`（构建行 = 实文件 = .iso.sha256 三方逐位对账；同树双构建逐字节一致）
 
 ## 一、本轮主旨
 
@@ -73,20 +73,42 @@ QEMU 域以 e1000 作线路替身建立模拟域，浏览器经 RTL8152 车道�
   三谱回退 + 显式回显，取代静默无反应；
 - **System 窗越界根修（排障批②）**：七窗标题累计 65 B 超 `vb[64]` 容量
   ——打开 System 窗即 panic（main.rs:28931 实录）；缓冲扩至 128 并加
-  容量守卫，同类小缓冲审计归零。
+  容量守卫，同类小缓冲审计归零；
+- **全命令面/渲染面系统审计（排障批③）**：审计器两枚（累计越界族 +
+  拷贝/增量失同步族）全内核扫描，人工核毕 20+16 命中 → 两真族根修：
+  ① **Browser 窗状态行增量失同步**——`b" bytes "` 拷贝已按 7 B 但计
+  数器残留 `n += 6`，尾空格被字节计数首位覆写渲染成 `bytes1024` 丢分隔
+  空格，改 `n += kb.len()` 同步；② **Dock 七槽谱四面 5 槽残留**——
+  批①扩名册/几何/点击/活性点四链后，绘制环（`0..5`）、悬停弹簧四数
+  组（`[f64; 5]`）、点击涟漪闸（`slot >= 5` 即杀 + 活性点 `slot < 4` 直
+  索引窗号巧合域）、tooltip 闸（`< 5`）四面仍按旧五槽——全量重绘后
+  Tasks/Browser 图标空置、悬停无提示无弹簧、点击无涟漪；新立
+  `FLUID_DOCK_SLOTS` 名册长度单源常量四面统一（含活性点改
+  DOCK_SLOT_WIN 映射承载）；另构造性安全位六处（cp/mv/证据行/时钟
+  缓冲容量 ≥ u64 最坏单行累计）；残窗池 22→23（cursor-sprite-
+  render-plane 入池——复跑翻绿 + 基线对照逐轮互异 + 码域零交叠三判据）。
+  命令面 32 命令全核：网络三命令预算有界无卡死族，七窗内容函数全界内。
 
 ## 七、测试实录
 
 - 宿主门禁 check 七段 **7/7 PASS** + clippy 零告警 + xtask 12/12；
-- S8 冒烟多轮：T254-T257 四自检标记恒绿 + T253 浏览器车道恒绿 +
-  败件全既录池内零 NEW-FAIL（残窗族轮转谱——机器归因 ROTATION-POOL）；
-- ISO v0.64.0 双域 boot-test：BIOS PASS（175689 ms）+ EFI PASS（221261 ms）
-  ——判据三阶（census / BOOTPERF / DESKTOP-BEAT×2）见 download/ 日志；
-- 可复现性：同树双构建 sha256 逐字节一致。
+- S8 冒烟四轮 + 基线对照轮：T254-T257 四自检标记恒绿 + T225（dock
+  slots=7）/T247 四段恒绿 + 败件全既录池内零 NEW-FAIL（批③轮含干净
+  v0.64.0 基线对照轮四败件全池内——逐轮互异环境域轮转谱，机器归因
+  ROTATION-POOL）；
+- ISO v0.64.0 双域 boot-test：BIOS PASS（169082 ms）+ EFI PASS
+  （227990 ms）——判据三阶（census / BOOTPERF / DESKTOP-BEAT×2）见
+  download/ 日志；
+- 可复现性：同树双构建 sha256 逐字节一致（03cac889 ×2）。
 
 ## 八、挂账
 
+- 真机域七槽 Dock 实测（图标全绘/悬停 tooltip/弹簧拉升/涟漪/双击
+  tasks 槽活性点映射——S8 自检域不含 GUI 运行时行为面，QEMU 无头域
+  零覆盖，VMware 窗口复核）；
 - 真机域 RTL8152 四面实测（up 序列 OCP / 数据面 bulk URB / 十二拍
   PHY 补丁 / EP3 中断通知）——QEMU 零覆盖，真机窗口复核；
 - RTL_VER 版本判读面（V03 门控 v0 以参数承载）；
+- 字面量长度雷扫描器 + 失同步扫描器入库 xtask lint 门禁候选（S5c
+  扩面）；
 - 承前挂账不变（GPU 硬件队列 / 实机域复核 / S8 严格绿轮域）。
