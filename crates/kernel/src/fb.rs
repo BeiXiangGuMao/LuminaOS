@@ -246,6 +246,27 @@ pub fn reconfig(w: u16, h: u16) -> bool {
     FB_W.store(u32::from(w), Ordering::Release);
     FB_H.store(u32::from(h), Ordering::Release);
     FB_STRIDE.store(u32::from(w) * 4, Ordering::Release);
+    // M84 排障批④：**stage 域双同步**。旧谱 reconfig 只更 LFB 三原子：
+    // ① STAGE_STRIDE 残留旧几何 → stage 画布按旧 stride 排布 = setres
+    //   后全链重涂整屏错位；② SURFACES 表 stage 层 bounds 残留旧几何 →
+    //   compose blend 旧界外像素不入样（透明 → 黑域）= 界外整块黑屏。
+    // t247 RES 段只断言几何读数、切换间零重涂零合成——双病灶判官盲区
+    // （System 窗实机 panic 同谱），实机 setres 显形。
+    STAGE_STRIDE.store(u32::from(w) * 4, Ordering::Release);
+    {
+        let mut table = SURFACES.lock();
+        let _ = table.update(
+            STAGE_LAYER_ID,
+            Rect {
+                x: 0,
+                y: 0,
+                w: u32::from(w),
+                h: u32::from(h),
+            },
+            true,
+            0,
+        );
+    }
     true
 }
 
@@ -1577,9 +1598,13 @@ fn stage_addr(pages: u64, byte_off: u64) -> Option<usize> {
     Some((phys + (byte_off & 0xFFF)) as usize)
 }
 
-/// stage 像素读（合成执行器消费面；(x,y) 须屏内——compose 交盒裁剪保证）。
+/// stage 像素读（合成执行器消费面；(x,y) 须屏内——compose 交盒裁剪保证；
+/// M84 排障批④加屏域上界钳制——越界读回绕位回 0，与 write 侧对称）。
 #[inline]
 fn stage_px_read(pages: u64, stride: u32, x: i32, y: i32) -> u32 {
+    if x < 0 || y < 0 || x as u32 >= width() || y as u32 >= height() {
+        return 0;
+    }
     let off = (y as u64) * stride as u64 + (x as u64) * 4;
     let Some(addr) = stage_addr(pages, off) else {
         return 0;
@@ -1620,6 +1645,14 @@ pub fn stage_px_write(x: i32, y: i32, color: u32) {
     if pages == 0 || x < 0 || y < 0 {
         return;
     }
+    // M84 排障批④：屏域上界钳制。旧谱仅按页缓冲界（LFB_BYTES ≥ 可见
+    // 面积——小分辨率域页界远大于屏面）裁剪，x 越屏宽的像素**回绕写
+    // 入下一行**（页界内偏移恒可写）——涟漪环右缘 / 越缘文本条带即此
+    // 谱。越可见区一律静默丢弃（负坐标同语义；几何单一事实源 = 运行
+    // 时 FB_W/FB_H，回退常量域与 compose 交盒同谱）。
+    if x as u32 >= width() || y as u32 >= height() {
+        return;
+    }
     let stride = stage_stride_now();
     let off = (y as u64) * stride as u64 + (x as u64) * 4;
     if let Some(addr) = stage_addr(pages, off) {
@@ -1653,17 +1686,27 @@ pub fn stage_fill_rect_batch(x: i32, y: i32, w: i32, h: i32, color: u32) -> u64 
     if pages == 0 || x < 0 || y < 0 || w <= 0 || h <= 0 {
         return 0;
     }
+    // M84 排障批④：屏域几何单源（行下缘跳过 + 段宽屏界钳制——旧谱
+    // 仅页界裁剪，越屏宽段回绕写入下行与 stage_px_write 同谱）。
+    let fb_w = width() as i64;
+    let fb_h = height() as i64;
+    if x as i64 >= fb_w || y as i64 >= fb_h {
+        return 0;
+    }
     let stride = stage_stride_now() as i64;
     let max_off = (pages as i64) * 4096;
     let mut n = 0u64;
     for dy in 0..h {
         let yy = y + dy;
+        if yy as i64 >= fb_h {
+            continue; // 行越屏下缘（页内但屏外）
+        }
         let row_off = yy as i64 * stride + x as i64 * 4;
         if row_off < 0 || row_off >= max_off {
             continue; // 行越域（屏外）静默裁剪——px_write 同语义
         }
         let mut px0 = 0i64; // 段内相对起点
-        let px_end = w as i64;
+        let px_end = (w as i64).min(fb_w - x as i64); // 段宽屏界钳制
         while px0 < px_end {
             let off0 = row_off + px0 * 4;
             if off0 >= max_off {
@@ -1707,6 +1750,12 @@ pub fn stage_blend_span_batch(x: i32, y: i32, w: i32, h: i32, rgb: u32, alpha: u
     if pages == 0 || x < 0 || y < 0 || w <= 0 || h <= 0 {
         return 0;
     }
+    // M84 排障批④：屏域几何单源（同 stage_fill_rect_batch 谱）。
+    let fb_w = width() as i64;
+    let fb_h = height() as i64;
+    if x as i64 >= fb_w || y as i64 >= fb_h {
+        return 0;
+    }
     let stride = stage_stride_now() as i64;
     let max_off = (pages as i64) * 4096;
     let a = alpha.min(255);
@@ -1722,12 +1771,15 @@ pub fn stage_blend_span_batch(x: i32, y: i32, w: i32, h: i32, rgb: u32, alpha: u
     let mut n = 0u64;
     for dy in 0..h {
         let yy = y + dy;
+        if yy as i64 >= fb_h {
+            continue; // 行越屏下缘（页内但屏外）
+        }
         let row_off = yy as i64 * stride + x as i64 * 4;
         if row_off < 0 || row_off >= max_off {
             continue;
         }
         let mut px0 = 0i64;
-        let px_end = w as i64;
+        let px_end = (w as i64).min(fb_w - x as i64); // 段宽屏界钳制
         while px0 < px_end {
             let off0 = row_off + px0 * 4;
             if off0 >= max_off {

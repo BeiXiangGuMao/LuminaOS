@@ -23175,7 +23175,9 @@ fn deskcon_op_netstat(con: &mut DeskConState) {
         con.append(&ib[..j]);
     }
     // 计数行（第二行——计账面）。
-    let mut cb = [0u8; DESKCON_LINE];
+    // M84 排障批④构造性安全位：cb 扩容 96→112（最坏 3+20+7+20+6+20+
+    // 6+20 = 102——四计数全 u64 最坏界；批③ cp/mv/ev/clock 同族漏网）。
+    let mut cb = [0u8; 112];
     let mut m = 0usize;
     cb[m..m + 3].copy_from_slice(b"syn");
     m += 3;
@@ -23500,7 +23502,10 @@ fn deskcon_op_ls(con: &mut DeskConState, arg: &[u8]) {
                         return;
                     }
                     for e in entries.iter() {
-                        let mut lb = [0u8; 56];
+                        // M84 排障批④构造性安全位：lb 扩容 56→64（最坏
+                        // 2+40 名 + 1 空格 + put_dec ≤20 位 + 'B' = 64 精确
+                        // 界——大文件/脏元数据尺寸域零 panic）。
+                        let mut lb = [0u8; 64];
                         let nb = e.name.as_bytes();
                         let take = nb.len().min(40);
                         lb[0] = if e.kind.is_dir() { b'd' } else { b'f' };
@@ -24430,7 +24435,7 @@ const DESKCON_HIST: usize = 8;
 
 /// 命令名册 + 参数谱（M76-DEPTH 单一事实源：help 清单 / help <cmd>
 /// 用法行 / Tab 补全候选三面同源）。
-const DESKCON_CMDS: [(&[u8], &[u8]); 32] = [
+const DESKCON_CMDS: [(&[u8], &[u8]); 33] = [
     (b"help", b"help [cmd] -- command list / usage"),
     (b"ver", b"ver -- version"),
     (b"uptime", b"uptime -- seconds since boot"),
@@ -24469,9 +24474,11 @@ const DESKCON_CMDS: [(&[u8], &[u8]); 32] = [
     (b"shutdown", b"shutdown -- acpi s5 poweroff"),
     (
         b"open",
-        b"open <app> -- terminal/files/system/network/editor",
+        b"open <app> -- terminal/files/system/network/editor/tasks/browser",
     ),
     (b"edit", b"edit <file> -- open editor"),
+    // M84 排障批④：tasks 用法条目随行（命令实装 + help 名册三面同步）。
+    (b"tasks", b"tasks -- open task manager window"),
 ];
 
 /// `open` 命令 app 名册（M76-DEPTH 补全候选面 + 派发映射面）。
@@ -25069,6 +25076,20 @@ impl DeskConState {
                 } else if desked_load_path(self, args) {
                     desked_open_window();
                 }
+            }
+            // M84 排障批④：`tasks` 命令实装——help 名册第三行宣传已久但
+            // 派发缺失 → 输入 tasks 落 `_` 域回「unknown:tasks」（用户报
+            // 「还是有报错啥的」直系：宣传的命令却报错）。语义 = 任务管
+            // 理器窗快捷开窗（`open tasks` 同构——态变更零渲染，泵尾拍
+            // 窗效位消费；DESKCON_CMDS 用法条目随行）。
+            b"tasks" => {
+                {
+                    let mut st = DESKWIN.lock();
+                    st.open[5] = true;
+                    deskwin_bump(&mut st, 5);
+                }
+                DESKCON_WIN_DIRTY.fetch_or(1 << 5, Ordering::AcqRel);
+                self.append(b"ok");
             }
             _ => {
                 let mut n = 0;
@@ -28988,8 +29009,12 @@ fn deskwin_content_tasks(st: &DeskWinState) {
         m += put_dec(&mut vb[m..], r.id as u64);
         vb[m..m + 2].copy_from_slice(b"  ");
         m += 2;
-        vb[m..m + r.name.len()].copy_from_slice(r.name.as_bytes());
-        m += r.name.len();
+        // M84 排障批④：动态名容量守卫（fail-cosmetic——新任务长名零
+        // panic；当前最长 52<96 但无结构性界，守卫谱与批② windows 行
+        // 同构）。
+        let ntake = r.name.len().min(vb.len().saturating_sub(m + 2 + 6));
+        vb[m..m + ntake].copy_from_slice(&r.name.as_bytes()[..ntake]);
+        m += ntake;
         vb[m..m + 2].copy_from_slice(b"  ");
         m += 2;
         let tag = task_state_tag(r.state);
@@ -30460,7 +30485,7 @@ fn fluid_dock_ripple_step() {
     if slot < FLUID_DOCK_APP_SLOTS {
         let st = DESKWIN.lock();
         let wi = DOCK_SLOT_WIN[slot]; // 槽→窗映射（app 槽域）
-        // 单槽点域局部重绘（全量活性点重绘的等价子域——环带 bbox 内）。
+                                      // 单槽点域局部重绘（全量活性点重绘的等价子域——环带 bbox 内）。
         let dot_y = dock_y + FLUID_DOCK_H - 10;
         let big = st.open[wi] && st.z[0] == wi;
         let dot = if big { 8 } else { 6 };

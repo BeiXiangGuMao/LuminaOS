@@ -308,7 +308,9 @@ LUMINA-FAIL-EXIT code=1
 
     #[test]
     fn rotation_pool_shape() {
-        assert_eq!(ROTATION_POOL.len(), 22);
+        // M83 批③ cursor-sprite-render-plane 入池 22→23 随行（批③漏更断言
+        // ——M84 批④补齐）。
+        assert_eq!(ROTATION_POOL.len(), 23);
         let mut sorted = ROTATION_POOL;
         sorted.sort_unstable();
         let uniq = sorted.windows(2).all(|w| w[0] != w[1]);
@@ -328,7 +330,7 @@ LUMINA-FAIL-EXIT code=1
         let (fails, _) = scan_serial(SERIAL);
         let ev = evidence(SERIAL, &fails);
         let joined = ev.join("\n");
-        assert!(joined.contains("fail=hygiene-batch pool[4]22"));
+        assert!(joined.contains("fail=hygiene-batch pool[4]23"));
         assert!(joined.contains("[FAIL] hygiene-batch")); // ①本体
         assert!(joined.contains("LUMINA-T112-WAKE")); // ②最近前驱标记
         assert!(joined.contains("LUMINA-CENSUS n8")); // ③夹逼窗
@@ -343,6 +345,6 @@ LUMINA-FAIL-EXIT code=1
             pool_verdict("brand-new-item"),
             "NEW（既录名单外——首割候选）"
         );
-        assert_eq!(pool_verdict("tcp-loop"), "pool[1]22");
+        assert_eq!(pool_verdict("tcp-loop"), "pool[1]23");
     }
 }
